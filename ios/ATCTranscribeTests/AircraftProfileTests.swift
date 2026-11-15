@@ -46,4 +46,49 @@ final class AircraftProfileTests: XCTestCase {
         UserDefaults.standard.set(Data("not json".utf8), forKey: AircraftStore.storageKey)
         XCTAssertTrue(AircraftStore.load().isEmpty)
     }
+
+    // MARK: powerplant (engine-sound listener)
+
+    func testProfileSavedBeforePowerplantStillDecodes() throws {
+        let legacy = Data(#"[{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","callsign":"N1","type":"C172"}]"#.utf8)
+        let decoded = try JSONDecoder().decode([AircraftProfile].self, from: legacy)
+        XCTAssertEqual(decoded.count, 1)
+        XCTAssertNil(decoded[0].powerplant, "no engine description means the listener stays off")
+    }
+
+    func testPowerplantRoundTrip() {
+        var bonanza = seneca()
+        bonanza.powerplant = PowerplantSpec(engineCount: 2, cylinders: 6, propBlades: 3,
+                                            gearRatio: 1.0, rpmMin: 600, rpmMax: 2_700, induction: .injected)
+        AircraftStore.save([bonanza])
+        XCTAssertEqual(AircraftStore.load().first?.powerplant, bonanza.powerplant)
+    }
+
+    func testPartialPowerplantDecodesDefaults() throws {
+        let partial = Data(#"{"cylinders":6}"#.utf8)
+        let spec = try JSONDecoder().decode(PowerplantSpec.self, from: partial)
+        XCTAssertEqual(spec.cylinders, 6)
+        XCTAssertEqual(spec.propBlades, 2)
+        XCTAssertEqual(spec.gearRatio, 1.0)
+        XCTAssertEqual(spec.induction, .carbureted)
+    }
+
+    func testPowerplantValidation() {
+        XCTAssertTrue(PowerplantSpec().isValid)
+        XCTAssertTrue(PowerplantSpec(cylinders: 6, propBlades: 3, gearRatio: 0.667, rpmMax: 3_400).isValid,
+                      "GTSIO-520")
+        XCTAssertTrue(PowerplantSpec(gearRatio: 1 / 2.43, rpmMin: 1_400, rpmMax: 5_800).isValid, "Rotax 912")
+        XCTAssertEqual(PowerplantSpec(cylinders: 5).problems(), [.cylinders])
+        XCTAssertEqual(PowerplantSpec(propBlades: 6).problems(), [.blades])
+        XCTAssertEqual(PowerplantSpec(gearRatio: 2.43).problems(), [.gearRatio], "ratio is prop/crank, not crank/prop")
+        XCTAssertEqual(PowerplantSpec(gearRatio: .nan).problems(), [.gearRatio])
+        XCTAssertEqual(PowerplantSpec(rpmMin: 2_700, rpmMax: 2_700).problems(), [.rpmRange])
+        XCTAssertEqual(PowerplantSpec(engineCount: 3).problems(), [.engineCount])
+    }
+
+    func testPowerplantOrders() {
+        XCTAssertEqual(PowerplantSpec().firingOrder, 2)
+        XCTAssertEqual(PowerplantSpec(cylinders: 6).firingOrder, 3)
+        XCTAssertEqual(PowerplantSpec(propBlades: 3, gearRatio: 0.667).bladePassOrder, 2.001, accuracy: 1e-9)
+    }
 }

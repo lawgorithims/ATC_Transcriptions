@@ -55,6 +55,27 @@ settings:
     #
     # SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) COMMSIGHT_TRANSCRIPTION
     # ===============================================================================
+    # ==================== ENGINE LISTENER GATE -- see Core/Features.swift ====================
+    # The engine-sound listener (mag-check assist + in-flight roughness advisory) opens the microphone
+    # too, so it needs the SAME two plist entries as transcription -- but is its own product decision:
+    # it must ship without the transcription UI, and its mic dialog must talk about the engine.
+    #
+    # TO ENABLE, add OBELISK_ENGINE_LISTENER to the compilation conditions (alongside
+    # COMMSIGHT_TRANSCRIPTION if both are on) AND uncomment NSMicrophoneUsageDescription in the app
+    # target's info.properties, choosing the ENGINE-ONLY purpose string when transcription is off.
+    # Do NOT uncomment UIBackgroundModes: audio for an engine-only build -- the listener stops when the
+    # app leaves the screen, so the mode would be unused (App Review asks). TranscriptionGateTests
+    # asserts both rules.
+    #
+    # ⚠️ Measured 2026-11-14: setting the condition HERE, at settings.base, loses the Debug config's
+    # DEBUG symbol even with $(inherited) -- every `#if DEBUG` test hook then fails to compile
+    # (FlightRecorder.forceSampleForTests, GPSIntegrityMonitor.forcing). Set it per config instead:
+    #   configs:
+    #     Debug:   { SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG OBELISK_ENGINE_LISTENER }
+    #     Release: { SWIFT_ACTIVE_COMPILATION_CONDITIONS: OBELISK_ENGINE_LISTENER }
+    # (The transcription flip above has the same trap.) Verified this way from the command line:
+    #   xcodebuild test ... SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG OBELISK_ENGINE_LISTENER"
+    # ===============================================================================
     # ==================== CLOUD SYNC BLOCK -- see Core/Features.swift ====================
     # Syncs the logbook and the note library across the pilot's own devices through THEIR private
     # CloudKit database. Off by default, for a different reason than transcription: CloudKit needs an
@@ -236,6 +257,10 @@ targets:
         # COMMSIGHT_TRANSCRIPTION to SWIFT_ACTIVE_COMPILATION_CONDITIONS, then `xcodegen generate`.
         #
         # NSMicrophoneUsageDescription: "Obelisk uses the microphone to capture and transcribe live ATC audio."
+        #
+        # ENGINE-LISTENER-ONLY build (OBELISK_ENGINE_LISTENER without COMMSIGHT_TRANSCRIPTION) -- use this
+        # string instead; TranscriptionGateTests checks it says "engine" and not "transcribe":
+        # NSMicrophoneUsageDescription: "Obelisk listens to your engine during the run-up and in flight to flag rough running. The audio is analysed on this device and never recorded or sent anywhere."
         # =======================================================================================
         # Connecting to a Stratux receiver on the local Wi-Fi (audio sidecar + traffic/GPS web API) needs
         # the local-network permission (iOS 14+) and a cleartext-local ATS exception (the link is http/ws
@@ -278,7 +303,8 @@ targets:
         # `audio` keeps a capture session alive when backgrounded. In the EFB-only build nothing can
         # start a session at all -- AppModel.start() is reachable only from the power button, which the
         # gate hides -- so the entitlement would be unused, and an unused background mode is something
-        # App Review asks about. Restore together with NSMicrophoneUsageDescription above.
+        # App Review asks about. Restore together with NSMicrophoneUsageDescription above -- for TRANSCRIPTION
+        # only; an engine-listener-only build leaves this commented (the listener stops in the background).
         #
         # UIBackgroundModes:
         #   - audio

@@ -48,6 +48,35 @@ enum Features {
     static let transcription = false
     #endif
 
+    /// Whether the engine-sound listener (mag-check assist and in-flight roughness advisory) is built in.
+    ///
+    /// # Why it has its OWN gate rather than riding on `transcription`
+    ///
+    /// It needs exactly the same two Info.plist entries — the microphone purpose string and the
+    /// `audio` background mode — and for exactly the same reason they cannot be a runtime flag (see
+    /// above). But it is a different product decision: shipping it must not ship ATC transcription,
+    /// its model downloads and its UI, and the permission dialog must describe listening to the
+    /// engine, not transcribing radio. So the microphone purpose string is required when EITHER gate
+    /// is on (`microphoneCompiledIn`). The `audio` background mode is NOT: the listener stops when the
+    /// app leaves the screen (battery), so only transcription needs it (`backgroundAudioCompiledIn`).
+    /// `TranscriptionGateTests` asserts both rules.
+    ///
+    /// Same polarity: absent by default, named for what it enables.
+    #if OBELISK_ENGINE_LISTENER
+    static let engineListener = true
+    #else
+    static let engineListener = false
+    #endif
+
+    /// Whether any compiled-in feature may open the microphone. The Info.plist must declare
+    /// `NSMicrophoneUsageDescription` exactly when this is true.
+    static let microphoneCompiledIn = transcription || engineListener
+
+    /// Whether any compiled-in feature keeps audio running in the background. The Info.plist must
+    /// declare the `audio` background mode exactly when this is true. Transcription only: the engine
+    /// listener releases the microphone when the app leaves the screen.
+    static let backgroundAudioCompiledIn = transcription
+
     /// Whether cloud sync of the logbook and the note library is switched on.
     ///
     /// # Why this is COMPILE-time too, for a different reason than transcription
@@ -86,8 +115,9 @@ enum Features {
     /// exactly — a mismatch is a runtime failure on the first sync, not a build error.
     static let cloudSyncContainerID = "iCloud.com.flycommsight.atctranscribe"
 
-    /// The Info.plist keys that exist **only** to serve transcription, asserted against
-    /// `transcription` by `TranscriptionGateTests`.
+    /// The Info.plist keys that exist **only** to serve the microphone features, asserted against
+    /// `microphoneCompiledIn` by `TranscriptionGateTests`. (The name predates the engine listener;
+    /// it is kept because the tests and the project.yml comments refer to it.)
     ///
     /// `NSLocalNetworkUsageDescription` is deliberately NOT here: the Stratux ADS-B traffic + GPS
     /// link is an EFB feature that needs it, so it stays in every build. Deleting it as part of

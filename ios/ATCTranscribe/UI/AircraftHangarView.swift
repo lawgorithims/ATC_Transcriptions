@@ -52,6 +52,7 @@ struct AircraftHangarView: View {
                 }
                 addButton(p)
                 OwnshipIconPickerCard()
+                if Features.engineListener { EngineSoundHangarCard() }
                 Card(title: "What these numbers do") {
                     Text("Cruise speed and fuel burn drive the flight-plan strip's ETE, ETA and fuel. "
                          + "Glide ratio ranks the nearest airports after an engine failure. Approach "

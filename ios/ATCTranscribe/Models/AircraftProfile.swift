@@ -86,6 +86,11 @@ struct AircraftProfile: Codable, Equatable, Identifiable {
     /// When they last practised it.
     var turnbackSetOn: Date?
 
+    /// Engines and props, for the engine-sound listener (see `PowerplantSpec`). nil = not described,
+    /// and the listener stays off for this aircraft: it cannot find the engine's lines without the
+    /// cylinder and blade counts, and it never assumes them.
+    var powerplant: PowerplantSpec?
+
     /// Can this aircraft alight on water at all?
     var canLandOnWater: Bool { waterOps != nil }
     /// Can it use a conventional runway? Everything except a straight floatplane.

@@ -21,6 +21,9 @@ struct ATCTranscribeApp: App {
     // premature.
     @StateObject private var account = AccountStore()
     @StateObject private var cloudSync = CloudSyncHost()      // logbook + notes across the pilot's devices
+    // Engine-sound listener (mag check + in-flight roughness advisory). Inert unless the
+    // OBELISK_ENGINE_LISTENER gate is compiled in: every entry point checks Features.engineListener.
+    @StateObject private var engineListener = EngineListener.shared
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -73,6 +76,8 @@ struct ATCTranscribeApp: App {
                 .environmentObject(entitlements)        // tier/capability gate (see EntitlementStore)
                 .environmentObject(account)             // optional sign-in (Settings -> Account)
                 .onAppear {
+                    engineListener.context = model
+                    engineListener.tick()
                     // Tag each battery sample with what the app is doing (transcription/map/GPS/Stratux).
                     battery.snapshotProvider = { [weak model] in model?.batterySnapshot ?? .placeholder }
                     // So an involuntary sign-out can wait for the wheels to stop — see
@@ -89,6 +94,7 @@ struct ATCTranscribeApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     battery.setForegrounded(phase == .active)
+                    engineListener.setForeground(phase == .active)
                     if phase == .active {
                         // Re-resolve on foreground: a subscription can lapse, renew or be refunded
                         // while the app is backgrounded, and from M3 StoreKit reports that here.
