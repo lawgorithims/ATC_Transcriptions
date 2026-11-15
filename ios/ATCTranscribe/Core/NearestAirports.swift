@@ -439,7 +439,7 @@ enum NearestAirports {
         let usable = runways.filter { r in
             guard !r.isHelipad, !r.isFailed else { return false }
             if r.surface.uppercased() == "WATER" { return situation.acceptsWater }
-            // A NON-WATER RUNWAY AT A SEAPLANE BASE IS NOT AN AEROPLANE RUNWAY. NASR lists 11 of
+            // A NON-WATER RUNWAY AT A SEAPLANE BASE IS NOT AN AIRPLANE RUNWAY. NASR lists 11 of
             // them as turf, gravel, concrete or snow; at a water landing area that is a beach, a
             // ramp or a ski strip, not a field. The site type is the stronger signal in this
             // direction, so a landplane is never sent to a seaplane base — which is also the

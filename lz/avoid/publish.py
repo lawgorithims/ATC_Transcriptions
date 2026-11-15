@@ -91,7 +91,7 @@ pretty_name: Obelisk where-not-to-go map (contiguous US)
 ---
 # Where not to go — contiguous US
 
-One byte per ~30 m pixel (Web Mercator z8–z12), each bit a reason NOT to put an aeroplane down:
+One byte per ~30 m pixel (Web Mercator z8–z12), each bit a reason NOT to put an airplane down:
 power lines and utility poles, towers/turbines/obstacles, solar farms, orchards/vineyards/hop poles,
 ground steeper than {meta['slope_threshold_deg']}° at 30 m, and optionally water, built-up areas and trees
 (stored to z11, ~60 m: a z12 pixel's land cover is its z11 parent pixel's).

@@ -26,7 +26,7 @@ struct AvoidLegend: View {
                     Text(title).font(.dsLabelS).foregroundStyle(palette.text)
                 }
             }
-            Text("Shows only where NOT to put the aeroplane down — never where to land. Not mapped anywhere: "
+            Text("Shows only where NOT to put the airplane down — never where to land. Not mapped anywhere: "
                  + "distribution and farm wires, fences, ditches, crops. Unshaded ground is not safe ground. "
                  + "Power lines: the national HIFLD layer (to Sept 2024), which lacks about 1 in 8 known "
                  + "transmission lines; solar: plants of 1 MW and up.")

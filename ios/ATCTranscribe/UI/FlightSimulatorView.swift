@@ -4,7 +4,7 @@ import SwiftUI
 ///
 /// A developer diagnostic, reached only through the unlocked Settings section — the same buried route as
 /// the clearance test bench. It publishes a FAKE position, which is why arming is refused outright
-/// whenever a real aeroplane could be involved, and why a red banner rides above every other chrome for
+/// whenever a real airplane could be involved, and why a red banner rides above every other chrome for
 /// as long as it is armed.
 ///
 /// The controls exist to make the guidance MISBEHAVE on purpose: dial in a vertical offset and the
@@ -132,7 +132,7 @@ struct FlightSimulatorView: View {
                     .buttonStyle(.plain).accessibilityIdentifier("sim-speed-\(Int(m))")
                 }
             }
-            Text("The multiplier scales FLIGHT time, never ground speed — the advisory must keep describing the aeroplane, not the clock.")
+            Text("The multiplier scales FLIGHT time, never ground speed — the advisory must keep describing the airplane, not the clock.")
                 .font(.system(size: 9)).foregroundStyle(p.textDim)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -236,7 +236,7 @@ struct FlightSimulatorView: View {
 /// The banner that makes a simulated position impossible to mistake for a real one.
 ///
 /// Non-dismissible and in the alarm colour, because the failure mode it guards against is a pilot
-/// glancing at an ownship symbol that is not where the aeroplane is. It carries its own disarm so the
+/// glancing at an ownship symbol that is not where the airplane is. It carries its own disarm so the
 /// way out is always one tap from wherever the position is being displayed.
 struct SimulatedGPSBanner: View {
     @ObservedObject var deviceLocation: DeviceLocation

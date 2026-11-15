@@ -990,7 +990,7 @@ final class AppModel: ObservableObject {
     }
 
     /// The national "where not to go" map (`AvoidMap`). On by default: it draws only once the pilot has
-    /// downloaded it, and it only ever says where NOT to put an aeroplane down.
+    /// downloaded it, and it only ever says where NOT to put an airplane down.
     @Published var showAvoidMap = (UserDefaults.standard.object(forKey: "atc.map.avoid") as? Bool) ?? true {
         didSet { UserDefaults.standard.set(showAvoidMap, forKey: "atc.map.avoid") }
     }
@@ -1775,13 +1775,13 @@ final class AppModel: ObservableObject {
             flightPlan = FlightPlan(departure: "KBOS", destination: "KPVD",   // auto-frames zoomed-in over
                                     route: ["BOS", "PVD"])                     // Boston Class B + Providence Class C
         }
-        // QA/UI-test: park a simulated aeroplane at a point and height and hold it there
+        // QA/UI-test: park a simulated airplane at a point and height and hold it there
         // (`--hold-ownship 32.2894 -106.9219 16000`). The Simulator's own location supplies a position
         // with NO usable altitude, so every layer that spends height — the glide footprint above all —
         // is untestable there; this is the only way to drive one deterministically.
         //
         // DEBUG ONLY, on purpose. Every other launch affordance here opens a screen; this one publishes
-        // a POSITION, and a position the aeroplane is not at is the one piece of wrong information this
+        // a POSITION, and a position the airplane is not at is the one piece of wrong information this
         // app must never be able to show a pilot. Release builds do not contain this branch at all.
         // (`isSimulating` is published throughout regardless, so even here it is never mistaken for
         // real — see `DeviceLocation.holdSimulation`.)
@@ -1791,7 +1791,7 @@ final class AppModel: ObservableObject {
             let here = Coord(lat: lat, lon: lon)
             // Optional TRACK and GROUND SPEED, e.g. `--hold-ownship 37.21 -90.42 16000 30 300`.
             // Added for the convective alert, which has two branches: with no velocity it can only test
-            // where the aeroplane IS, so the projection — the half that warns BEFORE the storm, and the
+            // where the airplane IS, so the projection — the half that warns BEFORE the storm, and the
             // whole point of the feature — was undrivable in the running app and testable only in
             // isolation. A non-numeric next argument (the following flag) simply reads as absent.
             let track = (i + 4 < args.count) ? Double(args[i + 4]) : nil
@@ -1870,7 +1870,7 @@ final class AppModel: ObservableObject {
         // screenshot/UI-test: seed synthetic storm cells on the demo corridor and switch both alert
         // sources on. `demoStormMode` suppresses the two live pollers (see `syncConvective` and
         // `syncRadarCells`) so a real AWC or MRMS fetch cannot land on top of them mid-screenshot.
-        // Pair with `--hold-ownship 42.5 -77.0 39000 270 300` to put an aeroplane on a track into one
+        // Pair with `--hold-ownship 42.5 -77.0 39000 270 300` to put an airplane on a track into one
         // of them; without a position the alert has nothing to project and the cells draw unemphasised.
         if args.contains("--demo-storms") {
             demoStormMode = true
@@ -1893,7 +1893,7 @@ final class AppModel: ObservableObject {
             aircraft = Aircraft.demoTargets()
             aircraftUpdatedAt = Date()
         }
-        // screenshot/demo: the flown track behind the aeroplane (`--demo-track`). Laid back along
+        // screenshot/demo: the flown track behind the airplane (`--demo-track`). Laid back along
         // the reciprocal of `--hold-ownship`'s track, because a held position has no history of its
         // own — see `Breadcrumb.demoTrail`. Without hold-ownship there is nothing to anchor it to,
         // so it does nothing rather than inventing a position.
@@ -1906,7 +1906,7 @@ final class AppModel: ObservableObject {
         // screenshot/demo: file the ILS 08L approach into KATL as the active plan (`--demo-approach`),
         // so the route drawn on the chart is the approach being flown rather than an enroute leg.
         // Pair with `--preview-plate KATL 00026IL8L.PDF`, which puts the plate itself on the map, and
-        // with `--hold-ownship 33.649 -84.60 3000 95 150` to sit the aeroplane on final between BAZAR
+        // with `--hold-ownship 33.649 -84.60 3000 95 150` to sit the airplane on final between BAZAR
         // and SCHEL. The four fixes are the published ones, west to east down the 095 course.
         if args.contains("--demo-approach") {
             flightPlan = FlightPlan(departure: "KCLT", destination: "KATL",
@@ -3473,7 +3473,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Everything that must hold before a fake position may be published. The bar is deliberately
-    /// "could this possibly be a real aeroplane?", not "is a real fix present" — a pilot at a desk has a
+    /// "could this possibly be a real airplane?", not "is a real fix present" — a pilot at a desk has a
     /// perfectly good fix and must still be able to test, while an aircraft taxiing must be refused.
     func simulatorRefusal() -> SimRefusal? {
         if !diagnosticsEnabled { return .diagnosticsOff }
@@ -4251,16 +4251,16 @@ final class AppModel: ObservableObject {
     ///
     /// ⚠️ WHY THESE ARE TWO METHODS AND NOT A FLAG ON ONE. `saveAircraft` ends in
     /// `selectAircraft`, which overwrites the filed plan's callsign and aircraft type. That is right
-    /// when the pilot adds an aeroplane from the flight-plan strip — they added it to fly it — and
+    /// when the pilot adds an airplane from the flight-plan strip — they added it to fly it — and
     /// wrong when they correct a landing distance in a settings list, which would silently re-file
-    /// the plan for whichever aeroplane they happened to tap. Managing the hangar is not choosing
-    /// today's aeroplane, and a pilot mid-flight must be able to fix a typo without touching either.
+    /// the plan for whichever airplane they happened to tap. Managing the hangar is not choosing
+    /// today's airplane, and a pilot mid-flight must be able to fix a typo without touching either.
     ///
-    /// THE ONE CASE THE PLAN MUST STILL FOLLOW is a corrected tail number on the aeroplane that is
+    /// THE ONE CASE THE PLAN MUST STILL FOLLOW is a corrected tail number on the airplane that is
     /// already filed. `selectedAircraft` matches the plan to a profile BY CALLSIGN, not by id, so
     /// renaming "N8925T" to "N8925Q" would otherwise leave the plan pointing at a callsign no
     /// profile has: the strip's checkmark would vanish and the trip stats would quietly drop back to
-    /// "–" with nothing to explain it. Same aeroplane, corrected tail, so the plan is corrected too.
+    /// "–" with nothing to explain it. Same airplane, corrected tail, so the plan is corrected too.
     func updateAircraft(_ profile: AircraftProfile) {
         guard !profile.isEmpty else { return }                            // param check (rule 7)
         guard let i = aircraftProfiles.firstIndex(where: { $0.id == profile.id }) else {
@@ -4275,7 +4275,7 @@ final class AppModel: ObservableObject {
             selectAircraft(profile)        // carries a corrected tail onto the filed plan, + stats
         } else {
             // Cheap, and it covers the case where this edit changed WHICH profile the plan resolves
-            // to — a callsign edited to match the filed one hands the stats a different aeroplane.
+            // to — a callsign edited to match the filed one hands the stats a different airplane.
             refreshTripStats()
         }
     }

@@ -162,6 +162,6 @@ final class NewChromeUITests: XCTestCase {
         XCTAssertTrue(app.sliders["bench-altitude"].waitForExistence(timeout: 10),
                       "no altitude control")
         XCTAssertTrue(app.sliders["bench-heading"].exists, "no heading control")
-        XCTAssertTrue(el(app, "bench-place").exists, "no way to place the aeroplane")
+        XCTAssertTrue(el(app, "bench-place").exists, "no way to place the airplane")
     }
 }

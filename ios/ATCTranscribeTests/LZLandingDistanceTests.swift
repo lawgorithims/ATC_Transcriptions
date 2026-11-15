@@ -5,7 +5,7 @@ import XCTest
 ///
 /// WHAT THIS DIMENSION MAY AND MAY NOT CLAIM. A 10 m fact cell does not know how LONG a field is,
 /// so "will it fit" is not answerable at pixel level — that is the site finder's question. What
-/// landing distance legitimately says here is how much MARGINAL ground an aeroplane can use at all:
+/// landing distance legitimately says here is how much MARGINAL ground an airplane can use at all:
 /// one needing 2,600 ft over a 50 ft obstacle cannot treat brush the way one needing 900 ft can.
 /// These tests pin that boundary in both directions — the scaling happens, and it does not leak
 /// into the hazard term or move the top of the scale.
@@ -40,14 +40,14 @@ final class LZLandingDistanceTests: XCTestCase {
     // MARK: - the borrowed speed
 
     /// ⚠️ THE BUG THIS REPLACED. The compiler read `bestGlideKts` AS Vref. They are different
-    /// speeds — best glide is flown well above approach speed — so an aeroplane that glides at 90
+    /// speeds — best glide is flown well above approach speed — so an airplane that glides at 90
     /// and crosses the fence at 55 was scored as though it touched down at 90.
     ///
     /// It erred SAFE (a faster assumed touchdown tolerates less surface and slope), which is exactly
     /// why nobody noticed: nothing on screen looked wrong. This asserts the two fields now have
     /// visibly different effects, so the borrowing cannot come back unseen.
     func testVrefIsReadFromVrefAndNotFromBestGlide() throws {
-        // Same aeroplane, same Vref; only the best-glide speed differs. Best glide does not enter
+        // Same airplane, same Vref; only the best-glide speed differs. Best glide does not enter
         // the score at all, so nothing may move.
         let slowGlide = try compiled(plane(vref: 55, over50: 1600, vbg: 65))
         let fastGlide = try compiled(plane(vref: 55, over50: 1600, vbg: 110))
@@ -63,27 +63,27 @@ final class LZLandingDistanceTests: XCTestCase {
 
     // MARK: - what distance scales
 
-    /// A long-landing aeroplane gets LESS out of marginal ground. Brush is the clearest case: it is
+    /// A long-landing airplane gets LESS out of marginal ground. Brush is the clearest case: it is
     /// usable at all only when you can afford the roll.
-    func testALongLandingAeroplaneGetsLessFromMarginalGround() throws {
+    func testALongLandingAirplaneGetsLessFromMarginalGround() throws {
         let cub = try compiled(plane(vref: 45, over50: 500))
         let twin = try compiled(plane(vref: 90, over50: 3400))
 
         for surface in [LZPack.classBrush, LZPack.classOpenSoft, LZPack.classBarrenRough] {
             XCTAssertGreaterThan(utility(cub, surface), utility(twin, surface),
-                                 "\(LZPack.className(surface)): the long-landing aeroplane was not "
+                                 "\(LZPack.className(surface)): the long-landing airplane was not "
                                  + "penalised on marginal ground")
         }
     }
 
     /// ...but the TOP of the scale does not move. Firm open ground is the best ground there is for
-    /// everything that flies, and if it slid around per aeroplane the pilot would have no fixed
+    /// everything that flies, and if it slid around per airplane the pilot would have no fixed
     /// reference for what "good" means.
-    func testTheBestGroundIsTheSameForEveryAeroplane() throws {
+    func testTheBestGroundIsTheSameForEveryAirplane() throws {
         let cub = try compiled(plane(vref: 45, over50: 500))
         let twin = try compiled(plane(vref: 90, over50: 3400))
         XCTAssertEqual(utility(cub, LZPack.classOpenFirm), utility(twin, LZPack.classOpenFirm),
-                       "firm open ground moved when the aeroplane changed")
+                       "firm open ground moved when the airplane changed")
     }
 
     /// Distance must NOT touch the hazard term. A tower is equally lethal to a Cub and a Malibu, and
@@ -100,18 +100,18 @@ final class LZLandingDistanceTests: XCTestCase {
         }
     }
 
-    /// An aeroplane at the reference distance must score exactly as the default table does, or the
+    /// An airplane at the reference distance must score exactly as the default table does, or the
     /// model has quietly re-baselined every published weight.
-    func testTheReferenceAeroplaneIsUnchanged() throws {
+    func testTheReferenceAirplaneIsUnchanged() throws {
         let atReference = try compiled(plane(vref: 65, over50: 1600))
         let noProfile = try compiled(nil)
         XCTAssertEqual(atReference.surfaceLUT, noProfile.surfaceLUT,
-                       "an aeroplane at the reference numbers is not the default aeroplane")
+                       "an airplane at the reference numbers is not the default airplane")
     }
 
     // MARK: - bounds and identity
 
-    /// A ground roll typed in metres, a zero, a negative — none may invent an aeroplane that lands
+    /// A ground roll typed in metres, a zero, a negative — none may invent an airplane that lands
     /// anywhere or one that cannot land at all.
     func testAbsurdDistancesAreClamped() throws {
         for bad in [0.0, -1.0, 5.0, 1_000_000.0, .infinity, .nan] {
@@ -124,7 +124,7 @@ final class LZLandingDistanceTests: XCTestCase {
     }
 
     /// The signature must move with landing distance. Without it the compiler builds a different LUT
-    /// and the map serves the PREVIOUS aeroplane's cached tiles under the same URL — the same class
+    /// and the map serves the PREVIOUS airplane's cached tiles under the same URL — the same class
     /// of staleness the pack fingerprint exists to prevent.
     func testTheSignatureFollowsLandingDistance() throws {
         let short = try compiled(plane(vref: 65, over50: 900))
@@ -192,7 +192,7 @@ final class LZLandingDistanceTests: XCTestCase {
         let compiledFt = LZSiteFinder.bookLandingDistanceFt(for: heli)
         XCTAssertEqual(compiledFt, LZSiteFinder.rotorcraftBookFt)
         // The compiled ruleset must be a DIFFERENT one from the same airframe read as fixed-wing,
-        // or the map is still painting the aeroplane's answer under the helicopter's name.
+        // or the map is still painting the airplane's answer under the helicopter's name.
         var asFixedWing = heli
         asFixedWing.isRotorcraft = nil
         XCTAssertNotEqual(try compiled(heli).signature, try compiled(asFixedWing).signature,

@@ -172,7 +172,7 @@ enum LZGlideField {
     ///
     /// `groundFt` is the terrain under the AIRCRAFT, used as the reference surface. Without it the
     /// reserve is silently treated as an MSL altitude, so over ground at 5,000 ft the footprint
-    /// stretches to where the aeroplane would be AT ground level — and the whole outer edge then
+    /// stretches to where the airplane would be AT ground level — and the whole outer edge then
     /// trips the terrain-interception test and paints as "blocked", as though a ridge ran right
     /// around the glide. The edge of a glide is not an obstruction; it is simply the edge.
     ///
@@ -180,7 +180,7 @@ enum LZGlideField {
     /// direction: it under-states reach rather than over-stating it.
     ///
     /// A reading AT OR ABOVE the aircraft is also ignored, and that case is not hypothetical: the
-    /// terrain grid is MAX-aggregated, so an aeroplane flying near a peak routinely sits "below"
+    /// terrain grid is MAX-aggregated, so an airplane flying near a peak routinely sits "below"
     /// its own cell. Using that as the reference makes the usable height negative and blanks the
     /// entire footprint. The range is only a SWEEP BOUND — the per-station terrain test, with its
     /// buffer and its ownship-cell rule, is what actually decides reachability — so being generous

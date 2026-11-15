@@ -410,7 +410,7 @@ bash Tools/uitests.sh ATCTranscribeUITests/MapControlsUITests   # one class, or 
 > or Xcode's per-user run-destination picker — which is why this is a script and a guard.
 
 > **The LZ ranked-list test needs its pack.** `LZLayerUITests.testTheRankedListNamesSeveralDistinctPlaces`
-> holds the aeroplane over KLRU and needs the `n33w107` cell installed in that Simulator; without it
+> holds the airplane over KLRU and needs the `n33w107` cell installed in that Simulator; without it
 > the search honestly finds nothing and the test skips, naming the fix. Cell names mark a cell's
 > **north-west** corner and run one degree south, so KLRU at 32.29°N is in `n33w107`, not in any
 > `n32w107` (which does not exist). Install it with:

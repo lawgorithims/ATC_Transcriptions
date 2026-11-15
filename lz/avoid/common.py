@@ -1,7 +1,7 @@
 """Shared definitions for the CONUS "where not to go" map (avoid map, v1).
 
 WHAT IT IS. One byte per pixel on the Web Mercator z12 grid (~30 m at mid-latitudes), each bit a
-reason NOT to put an aeroplane down there. It paints only avoid reasons. Unpainted ground is not
+reason NOT to put an airplane down there. It paints only avoid reasons. Unpainted ground is not
 endorsed: distribution wires, fences, ditches, crops and surface condition are not mapped
 anywhere public. It is built from national sources once per night, and is lean: one byte where the
 landability packs carried seven planes.

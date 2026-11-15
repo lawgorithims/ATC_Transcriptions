@@ -3,7 +3,7 @@ import XCTest
 
 /// Between-fix smoothing for the ownship symbol.
 ///
-/// The thing under test draws the aeroplane where the receiver has not yet said it is, so most of
+/// The thing under test draws the airplane where the receiver has not yet said it is, so most of
 /// these are about the bounds on that rather than about the smoothing: how far it will project, how
 /// slow is too slow to project at all, and what it does when the next fix disagrees.
 ///
@@ -55,9 +55,9 @@ final class OwnshipMotionTests: XCTestCase {
                        "it holds at the projection cap, not wherever the clock took it")
     }
 
-    /// Below taxi speed the reported course is noise. Projecting along it makes a parked aeroplane
+    /// Below taxi speed the reported course is noise. Projecting along it makes a parked airplane
     /// wander, which is worse than a symbol that sits still — because it sits still in real life.
-    func testAParkedAeroplaneDoesNotDrift() {
+    func testAParkedAirplaneDoesNotDrift() {
         var m = OwnshipMotion()
         m.ingest(home, trackDeg: 90, speedKt: 2, at: t0)
         _ = m.position(at: t0)
@@ -91,7 +91,7 @@ final class OwnshipMotionTests: XCTestCase {
         XCTAssertLessThan(moved, 0.05, "but it must not teleport onto it")
     }
 
-    /// ⚠️ AND A LARGE ONE IS NOT EASED. A resumed app or a recovered signal puts the aeroplane
+    /// ⚠️ AND A LARGE ONE IS NOT EASED. A resumed app or a recovered signal puts the airplane
     /// somewhere else entirely; crawling the symbol there would have the pilot watch it drift across
     /// the chart for seconds while the real aircraft is already at the far end.
     func testALargeCorrectionSnaps() {

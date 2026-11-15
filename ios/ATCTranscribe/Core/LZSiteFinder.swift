@@ -1,6 +1,6 @@
 import Foundation
 
-/// Finds the best REACHABLE ground to put an aeroplane down on, and measures how much of it there is
+/// Finds the best REACHABLE ground to put an airplane down on, and measures how much of it there is
 /// in a straight line.
 ///
 /// =============================================================================================
@@ -100,7 +100,7 @@ enum LZSiteFinder {
         }
     }
 
-    /// What this aeroplane needs on unprepared ground, in metres — the same figure the shading's
+    /// What this airplane needs on unprepared ground, in metres — the same figure the shading's
     /// extent cap uses, so the list and the map cannot disagree about what "too short" means.
     static func requiredRunMetres(for aircraft: AircraftProfile?) -> Double {
         bookLandingDistanceFt(for: aircraft) * 0.3048 * unpreparedFactor
@@ -163,12 +163,12 @@ enum LZSiteFinder {
         var scored: [(coord: Coord, info: LZSampleInfo, arrival: LZEnergyClass,
                       bearing: Double, distance: Double)] = []
         // ⚠️ THE SCAN STEP BOUNDS THE SMALLEST FIELD THAT CAN BE FOUND. A fixed 0.25 NM step is
-        // 463 m, so a 600 m field — perfectly adequate for a short-landing aeroplane — falls
+        // 463 m, so a 600 m field — perfectly adequate for a short-landing airplane — falls
         // BETWEEN stations and is never sampled at all. The failure is silent and it is worst for
         // exactly the aircraft with the most options.
         //
-        // So the step follows the aeroplane: never more than half the run it needs, so no
-        // qualifying field can be stepped over. Floored so a very short-landing aeroplane cannot
+        // So the step follows the airplane: never more than half the run it needs, so no
+        // qualifying field can be stepped over. Floored so a very short-landing airplane cannot
         // turn this into a raster scan, and the whole sweep is capped besides.
         let stepNm = max(0.05, min(0.25, input.requiredRunMetres / 2.0 / metresPerNm))
         let byRange = Int(field.maxRangeNm / stepNm) + 1
@@ -240,7 +240,7 @@ enum LZSiteFinder {
     ///
     /// Walks BOTH ways from the point so the measurement is of the ground, not of where the walk
     /// happened to start. Headings are tried into wind first, because that is the direction an
-    /// aeroplane would actually use and a long run across a 25 kt wind is not the better option.
+    /// airplane would actually use and a long run across a 25 kt wind is not the better option.
     static func longestRun(through centre: Coord, preferInto windFromDeg: Double?,
                            sample: Sampler) -> (metres: Double, headingDeg: Double) {
         var best = (metres: 0.0, headingDeg: 0.0)
@@ -311,7 +311,7 @@ enum LZSiteFinder {
     ///
     /// ⚠️ THIS TERM WAS DESIGNED, PROMISED ON SCREEN, AND NEVER WIRED. `Input.headingDeg` was
     /// assembled by the panel, carried through the whole search and read by nothing — the ranked
-    /// list came out identical whichever way the aeroplane pointed, while the glide bench told the
+    /// list came out identical whichever way the airplane pointed, while the glide bench told the
     /// pilot in as many words that heading changed the answer.
     ///
     /// Kept deliberately WEAK, at the same 0.15 magnitude as the wind-alignment tiebreak, for the

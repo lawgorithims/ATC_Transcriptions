@@ -17,7 +17,7 @@ final class DemoTrafficTests: XCTestCase {
             XCTAssertNotNil(ac.coordinate, "\(ac.hex) has no position — it would draw nowhere")
             XCTAssertNotNil(ac.trackDeg, "\(ac.hex) has no track; the chevron carries heading")
             XCTAssertNotNil(ac.altBaroFt, "\(ac.hex) has no altitude")
-            XCTAssertFalse(ac.onGround, "a parked aeroplane is not the traffic this is staging")
+            XCTAssertFalse(ac.onGround, "a parked airplane is not the traffic this is staging")
         }
         XCTAssertEqual(Set(targets.map(\.hex)).count, targets.count, "duplicate ICAO addresses")
     }
@@ -35,7 +35,7 @@ final class DemoTrafficTests: XCTestCase {
         }
     }
 
-    /// The chevron shows where an aeroplane is GOING, so a sky of targets all on one heading, or
+    /// The chevron shows where an airplane is GOING, so a sky of targets all on one heading, or
     /// all at one level, demonstrates nothing. This is a marketing asset's whole job.
     func testTheContactsAreSpreadInTrackAndAltitude() {
         let targets = Aircraft.demoTargets()
@@ -60,20 +60,20 @@ final class DemoTrafficTests: XCTestCase {
 
 /// `Breadcrumb.demoTrail` — the flown-track seam behind `--demo-track`.
 ///
-/// The trail is the one thing on the map that says an aeroplane has BEEN somewhere rather than
+/// The trail is the one thing on the map that says an airplane has BEEN somewhere rather than
 /// merely being somewhere, and `--hold-ownship` holds a position by definition, so there is no
 /// movement to leave one. This draws the history a held position cannot have.
 final class DemoTrailTests: XCTestCase {
 
     private let here = Coord(lat: 42.5, lon: -77.0)
 
-    /// The newest point is the aeroplane. A trail that ends anywhere else is a trail behind
+    /// The newest point is the airplane. A trail that ends anywhere else is a trail behind
     /// somebody else, and it reads as a second aircraft rather than as where this one has been.
-    func testTheTrailEndsAtTheAeroplane() {
+    func testTheTrailEndsAtTheAirplane() {
         let trail = Breadcrumb.demoTrail(to: here, trackDeg: 270)
         let last = try! XCTUnwrap(trail.last)
-        XCTAssertEqual(last.lat, here.lat, accuracy: 0.02, "the trail does not end at the aeroplane")
-        XCTAssertEqual(last.lon, here.lon, accuracy: 0.02, "the trail does not end at the aeroplane")
+        XCTAssertEqual(last.lat, here.lat, accuracy: 0.02, "the trail does not end at the airplane")
+        XCTAssertEqual(last.lon, here.lon, accuracy: 0.02, "the trail does not end at the airplane")
     }
 
     /// Laid back along the RECIPROCAL: flying west, the history is to the east.

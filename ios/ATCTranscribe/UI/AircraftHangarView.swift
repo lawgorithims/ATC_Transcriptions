@@ -5,20 +5,20 @@ import SwiftUI
 /// ⚠️ WHY THIS VIEW EXISTS, BECAUSE THE EDITOR ALREADY DID. `AircraftSheet` has always handled add
 /// and edit alike, and `AppModel.saveAircraft` has always updated by id. What was missing was any
 /// way to REACH it. The one route was the flight-plan strip's callsign menu, whose "Edit …" entry
-/// appears for `selectedAircraft` alone — so editing any other aeroplane in the hangar meant
+/// appears for `selectedAircraft` alone — so editing any other airplane in the hangar meant
 /// selecting it first, and `selectAircraft` overwrites the filed plan's callsign and aircraft type.
 /// The pilot had to change their flight plan to correct a landing distance. Reported from the air
-/// as "there is no way to edit an aircraft once it is saved", which was true of every aeroplane
+/// as "there is no way to edit an aircraft once it is saved", which was true of every airplane
 /// except the one being flown.
 ///
 /// Presented TWO ways and has to work in both: pushed from Settings → Aircraft, and as a sheet from
 /// the flight-plan strip's "Manage aircraft…". The caller owns the NavigationStack and the Done
 /// button, as `SettingsSheet.categoryPage` already does for every other settings page.
 ///
-/// ⚠️ FILING IS DELIBERATELY NOT OFFERED HERE. Which aeroplane is flying today is a flight-plan
+/// ⚠️ FILING IS DELIBERATELY NOT OFFERED HERE. Which airplane is flying today is a flight-plan
 /// decision and belongs to the strip; a settings page that could silently re-file the plan is how a
 /// pilot ends up airborne under a callsign they did not choose. The FILED chip is shown even so,
-/// because editing the filed aeroplane is the one case that does reach the plan — a corrected tail
+/// because editing the filed airplane is the one case that does reach the plan — a corrected tail
 /// number follows it (see `AppModel.updateAircraft`).
 struct AircraftHangarView: View {
     @EnvironmentObject var model: AppModel
@@ -28,7 +28,7 @@ struct AircraftHangarView: View {
     @State private var editing: AircraftProfile?
 
     /// At the cap `AppModel.saveAircraft` rejects a new profile outright and says nothing. That was
-    /// survivable while the hangar was invisible; on a screen that lists the aeroplanes, a button
+    /// survivable while the hangar was invisible; on a screen that lists the airplanes, a button
     /// that silently does nothing is worse than one that is plainly unavailable.
     private var isFull: Bool { model.aircraftProfiles.count >= AircraftStore.maxProfiles }
 
@@ -58,7 +58,7 @@ struct AircraftHangarView: View {
                          + "Glide ratio ranks the nearest airports after an engine failure. Approach "
                          + "speed and landing distance decide how much rough ground the off-field "
                          + "layer will offer you. Every one of them falls back to a deliberately "
-                         + "conservative default when it is blank — safe, but not your aeroplane.")
+                         + "conservative default when it is blank.")
                         .font(.dsLabelS).foregroundStyle(p.textDim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -70,7 +70,7 @@ struct AircraftHangarView: View {
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("aircraft-hangar")
         // ⚠️ `filesOnSave: false` is the whole reason this screen is safe to open mid-flight: a
-        // correction made here must not re-file the plan for whichever aeroplane the pilot tapped.
+        // correction made here must not re-file the plan for whichever airplane the pilot tapped.
         .sheet(item: $editing) { a in
             AircraftSheet(profile: a, filesOnSave: false).environmentObject(model)
         }
@@ -78,7 +78,7 @@ struct AircraftHangarView: View {
 
     // MARK: rows
 
-    /// One aeroplane. The whole row is the button — a pencil affordance on a list whose only action
+    /// One airplane. The whole row is the button — a pencil affordance on a list whose only action
     /// is "open this one" is a second thing to aim at for no added meaning.
     private func row(_ a: AircraftProfile, _ p: Palette) -> some View {
         let filed = model.selectedAircraft?.id == a.id
@@ -105,7 +105,7 @@ struct AircraftHangarView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if !gaps.isEmpty {
                         // Named in terms of what is affected, not which field is nil: "glide ratio"
-                        // is a thing the pilot knows about their aeroplane, `glideRatio` is not.
+                        // is a thing the pilot knows about their airplane, `glideRatio` is not.
                         Text("Using defaults for \(gaps.joined(separator: ", "))")
                             .font(.dsLabelS).foregroundStyle(p.warn)
                             .fixedSize(horizontal: false, vertical: true)

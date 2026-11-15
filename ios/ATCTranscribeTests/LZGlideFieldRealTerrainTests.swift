@@ -4,7 +4,7 @@ import XCTest
 /// The energy engine against the app's REAL bundled terrain grid, over the pilot cell.
 ///
 /// `LZGlideFieldTests` pins the maths on synthetic surfaces whose answers are known by hand. This
-/// asks the question that actually matters: put an aeroplane over Las Cruces with the Organ
+/// asks the question that actually matters: put an airplane over Las Cruces with the Organ
 /// Mountains 8 NM east, and does the footprint say what a pilot standing there would say?
 ///
 /// Skips when the bundled grid is absent so a stripped checkout does not fail the suite.
@@ -55,7 +55,7 @@ final class LZGlideFieldRealTerrainTests: XCTestCase {
     /// ground east of KLRU first FALLS (4,455 ft at the field to 3,898 ft in the Rio Grande valley)
     /// and only climbs past ~15 NM, so the Organ crest sits far further out than it looks on a
     /// chart. From 7,000 ft the footprint is 2.3 NM and never reaches the mountains at all — an
-    /// earlier version of this test asserted a block that no aeroplane at that altitude could
+    /// earlier version of this test asserted a block that no airplane at that altitude could
     /// possibly see.
     func testOrganMountainsBlockTheEasternSectorsButNotTheValley() throws {
         let f = try field(altFt: 16000)

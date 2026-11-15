@@ -21,7 +21,7 @@ WHAT PROBLEM IT SOLVES
     and one is not, and the difference is not a recommendation, it is risk.
 
 AIRCRAFT-AGNOSTIC BY CONSTRUCTION
-    The mask below is the loosest defensible reading of "could any light aeroplane conceivably use
+    The mask below is the loosest defensible reading of "could any light airplane conceivably use
     this": not water, wetland, forest, dense development or snow, and not absurdly steep. It is
     deliberately MORE permissive than any aircraft's own rules, which makes the published extent an
     UPPER BOUND on usable run. The device may cut it down with its own vetoes; it can never widen
@@ -52,7 +52,7 @@ except ImportError:
     sys.exit("numpy is required: python3 -m pip install numpy")
 
 
-# Classes an aeroplane could conceivably put down on. Deliberately generous — see the module note.
+# Classes an airplane could conceivably put down on. Deliberately generous — see the module note.
 OPEN_CLASSES = (
     C.CLASS_OPEN_FIRM, C.CLASS_OPEN_SOFT, C.CLASS_CROP,
     C.CLASS_BRUSH, C.CLASS_BARREN_ROUGH, C.CLASS_DEVELOPED_OPEN,

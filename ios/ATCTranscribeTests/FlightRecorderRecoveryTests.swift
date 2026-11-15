@@ -94,7 +94,7 @@ final class FlightRecorderRecoveryTests: XCTestCase {
         XCTAssertGreaterThan(flight.distanceNM, 0)
         XCTAssertEqual(flight.aircraftCallsign, "N123AB", "it keeps the tail it was recorded under")
         // ⚠️ Ends at the last breadcrumb, not at `Date()`. The app was shut in between, and billing
-        // that time to the flight would put hours the aeroplane spent parked into the logbook.
+        // that time to the flight would put hours the airplane spent parked into the logbook.
         XCTAssertEqual(flight.endedAt.timeIntervalSince1970, lastPointAt.timeIntervalSince1970,
                        accuracy: 0.001)
         XCTAssertLessThan(flight.durationSec, 60, "a short recording stays a short flight")

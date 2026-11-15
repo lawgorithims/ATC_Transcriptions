@@ -45,7 +45,7 @@ final class LZDemoFlightTests: XCTestCase {
 
     /// ⚠️ THE INVARIANT. Never hand back a point the layer cannot score. A pack's bounding rectangle
     /// is a rectangle; the data inside it is not — a 1-degree cell fills only ~82% of its own box —
-    /// so geometry alone would put the aeroplane over blank ground often enough to ruin a demo, and
+    /// so geometry alone would put the airplane over blank ground often enough to ruin a demo, and
     /// the audience cannot tell that from a broken layer.
     func testItOnlyEverDropsWhereTheLayerHasAnAnswer() throws {
         // Data only in the north-east quadrant of the pack; everywhere else the sampler knows nothing.
@@ -66,7 +66,7 @@ final class LZDemoFlightTests: XCTestCase {
         XCTAssertGreaterThan(asked, 20, "the sampler was barely consulted — is it checking at all?")
     }
 
-    /// Nothing scores anywhere: a real answer, not an arbitrary drop. Silently parking the aeroplane
+    /// Nothing scores anywhere: a real answer, not an arbitrary drop. Silently parking the airplane
     /// somewhere blank is exactly the outcome this type exists to prevent.
     func testGroundThatScoresNowhereYieldsNoDropAtAll() throws {
         let m = LZPackStore.Mounted(reader: try XCTUnwrap(fixtureReader()), rect: rect())

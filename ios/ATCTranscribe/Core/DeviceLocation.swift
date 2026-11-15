@@ -250,15 +250,15 @@ extension DeviceLocation {
         tickSimulation()                       // publish immediately rather than after the first tick
     }
 
-    /// Park a simulated aeroplane at one point and hold it there — no approach, no motion, just a
+    /// Park a simulated airplane at one point and hold it there — no approach, no motion, just a
     /// position and a height that stay put. `startSimulation` needs an `ApproachSimulator`, and so
     /// needs an activated approach; the layers that consume ownship ENERGY (the glide footprint) need
     /// only a fix, and pinning them to an approach makes them untestable and unable to be demonstrated.
     ///
     /// Publishes through `publish` like every other simulated fix, so `isSimulating` is set and every
     /// SIM indicator in the app lights up. Ground speed is zero, which makes `courseUsable` false —
-    /// correct, since a stationary aeroplane has no track.
-    /// `headingDeg` sets the track the fix reports. It is optional because a PARKED aeroplane has
+    /// correct, since a stationary airplane has no track.
+    /// `headingDeg` sets the track the fix reports. It is optional because a PARKED airplane has
     /// no track — ground speed is zero and `courseUsable` is correctly false — but the glide bench
     /// needs one: the footprint is wind-distorted and therefore directional, and the approach
     /// planner picks a landing direction relative to where you are pointed. Passing nil keeps the
@@ -315,7 +315,7 @@ extension DeviceLocation {
         guard isSimulating, !simPaused, var s = sim else { return }
         // The multiplier scales FLIGHT time per wall-clock tick. Ground speed itself is never scaled —
         // it is what `requiredVerticalSpeedFpm` consumes, and inflating it would make the advisory
-        // describe an aeroplane nobody is flying.
+        // describe an airplane nobody is flying.
         let sample = s.step(dt: Self.simTickS * simSpeedMultiplier)
         sim = s
         simSample = sample

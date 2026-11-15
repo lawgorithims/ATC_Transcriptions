@@ -44,13 +44,13 @@ struct MapHostView: View {
     /// The device position the map plots. ⚠️ IT IS NO LONGER GATED ON INTEGRITY, AND THAT IS THE FIX
     /// FOR A REPORTED IN-FLIGHT FAULT: this returned nil whenever the monitor reached `.unreliable`,
     /// so an ordinary signal dip — accuracy past 100 m, or 30 s between fixes in a turn — deleted the
-    /// aeroplane and its track from both engines at once.
+    /// airplane and its track from both engines at once.
     ///
     /// The state still reaches the engines, through `ownshipIntegrity` and `ownshipAccuracyM` beside
     /// this: a coarse fix draws the amber symbol, a suspect one the red, and both carry the 1-sigma
     /// accuracy ring that shows exactly how much the position could be out by. Those styles already
     /// existed and were unreachable, because the only states they were built for were the states that
-    /// removed the symbol they were drawn on. A pilot who can see a red aeroplane inside a 300 m ring
+    /// removed the symbol they were drawn on. A pilot who can see a red airplane inside a 300 m ring
     /// knows more than one who can see nothing at all.
     private var trustedDeviceCoord: Coord? { deviceCoord }
     /// Ownship for the engines: a FRESH, FIXED Stratux fix still wins (the aircraft's own receiver),
@@ -68,7 +68,7 @@ struct MapHostView: View {
     private var stratuxHasFix: Bool { model.stratuxOwnshipTrusted }
     /// Ground speed for the ownship smoother — the merged value, but only when whoever is driving the
     /// symbol vouches for it. `OwnshipMotion` dead-reckons ALONG this between fixes, and projecting
-    /// along a speed nobody stands behind is how a parked aeroplane starts to wander off its stand.
+    /// along a speed nobody stands behind is how a parked airplane starts to wander off its stand.
     private var ownshipSpeedKt: Double? {
         guard stratuxHasFix || gpsIntegrity.speedUsable else { return nil }
         return GPSReadout.merge(stratux: model.freshStratuxGPS, device: model.deviceLocation.fix).groundSpeedKt
@@ -255,7 +255,7 @@ struct MapHostView: View {
         .onReceive(model.flightRecorder.$trail) { breadcrumb = $0.map { Coord(lat: $0.lat, lon: $0.lon) } }
         .onReceive(model.rainViewer.$tileTemplate) { radarTemplate = $0 }   // feed the map engines the current frame
         .onReceive(model.windAloft.$fieldSet) { windFields = $0 }           // and the wind particles their grid
-        // Bind the aircraft-agnostic fact pack to THIS pilot's aeroplane. Recompiling produces a new
+        // Bind the aircraft-agnostic fact pack to THIS pilot's airplane. Recompiling produces a new
         // signature, hence a new tile URL, hence a clean cache — so switching aircraft visibly re-tints
         // the map rather than leaving stale scores on screen. Cheap when nothing changed (the controller
         // gates on a key of aircraft + theme + pack count), and re-mounted when the layer is switched on

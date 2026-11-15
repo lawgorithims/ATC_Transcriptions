@@ -36,7 +36,7 @@ struct SettingsSheet: View {
                         }
                     }
                     // Asked for directly: "need a way to edit the plane details in the settings".
-                    // First of the non-transcription rows because on an EFB the aeroplane is the
+                    // First of the non-transcription rows because on an EFB the airplane is the
                     // subject — and because with transcription gated off it becomes the first row.
                     categoryLink("Aircraft", "airplane", aircraftSubtitle, id: "settings-cat-aircraft") {
                         AircraftHangarView().environmentObject(model)
@@ -89,12 +89,12 @@ struct SettingsSheet: View {
         .preferredColorScheme(model.theme.colorScheme)
     }
 
-    /// Says how many aeroplanes are on file, and names the filed one — a subtitle reading "3
+    /// Says how many airplanes are on file, and names the filed one — a subtitle reading "3
     /// aircraft" tells the pilot the list is worth opening, which "Performance · glide · turn-back"
     /// does not.
     private var aircraftSubtitle: String {
         let n = model.aircraftProfiles.count
-        guard n > 0 else { return "Add the aeroplane you fly · performance · glide" }
+        guard n > 0 else { return "Add the airplane you fly · performance · glide" }
         let filed = model.selectedAircraft?.callsign
         let plural = n == 1 ? "1 aircraft" : "\(n) aircraft"
         return filed.map { "\(plural) · \($0) filed" } ?? plural
@@ -590,7 +590,7 @@ struct SettingsSheet: View {
                         }
                     }
                     .accessibilityIdentifier("settings-flight-simulator")
-                    // Parks a hypothetical aeroplane over ground with landability data so the
+                    // Parks a hypothetical airplane over ground with landability data so the
                     // emergency path can be shown at a desk. Also publishes a FAKE position, and
                     // sits here for the same reason the simulator does.
                     NavigationLink {
@@ -604,7 +604,7 @@ struct SettingsSheet: View {
                         }
                     }
                     .accessibilityIdentifier("settings-demo-flight")
-                    // Drag the aeroplane anywhere, set height and heading, watch the glide answer
+                    // Drag the airplane anywhere, set height and heading, watch the glide answer
                     // change. Publishes a FAKE position — same door, same refusals.
                     NavigationLink {
                         GlideBenchView(deviceLocation: model.deviceLocation).environmentObject(model)

@@ -3,7 +3,7 @@ import SwiftUI
 /// The minima block, answered.
 ///
 /// A printed minima table asks the pilot to hold four things at once: which row the approach they are
-/// flying is on, which column their aeroplane's approach category is, which of the plate's notes are in
+/// flying is on, which column their airplane's approach category is, which of the plate's notes are in
 /// force today, and what arithmetic each of those notes demands. All four are done under load, on the
 /// approach, in the dark. This view does the reading and the arithmetic and shows ONE altitude and ONE
 /// visibility — and then, in small type underneath, exactly where they came from, because a number that

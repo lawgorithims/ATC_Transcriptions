@@ -22,7 +22,7 @@ import Foundation
 struct ApproachSimulator: Equatable {
 
     /// What the aircraft is doing. `intercept` is the interesting one: level at the FAF crossing
-    /// altitude, waiting for the descending path to come down to it — which is how the aeroplane meets
+    /// altitude, waiting for the descending path to come down to it — which is how the airplane meets
     /// the glidepath in reality and the only way the capture transition gets exercised.
     enum Phase: String, Equatable, CaseIterable {
         case descent, intercept, onPath, levelAtFloor, missed, finished
@@ -78,7 +78,7 @@ struct ApproachSimulator: Equatable {
     static let interceptMarginFpm = 400.0
 
     /// A sensible place to begin: just OUTSIDE the point where the descending path crosses the floor the
-    /// aircraft would be holding. Start inside that and the aeroplane is already above the path and
+    /// aircraft would be holding. Start inside that and the airplane is already above the path and
     /// descends onto it from above, which happens but is not the picture the approach is flown to.
     static func defaultStartNm(profile: ApproachProfile) -> Double {
         let outer = profile.stations.first?.distanceToThresholdNm ?? 10

@@ -139,7 +139,7 @@ extension ConvectiveCell {
     /// * a **LINE TS** — a two-point squall line with no interior and no stated tops, which exercises
     ///   both the polyline path and the dash in the altitude block.
     ///
-    /// Positions are fixed, not relative to the aeroplane: a demo that moves with the ownship cannot be
+    /// Positions are fixed, not relative to the airplane: a demo that moves with the ownship cannot be
     /// screenshotted twice the same way.
     static func demoCells(now: Date = Date()) -> [ConvectiveCell] {
         /// A box `halfNm` to a side about (lat, lon), with longitude scaled for the parallel so the demo
@@ -251,7 +251,7 @@ struct ConvectiveThreat: Identifiable, Equatable, Sendable {
 /// Two questions, in the pilot's terms: *am I going to fly into that*, and *am I going to pass closer to
 /// it than I should*. Both are asked of the aircraft's **projected track**, not its present position, and
 /// of the **cell's projected position**, not where the bulletin found it — a 45 kt line and a 250 kt
-/// aeroplane close on each other at nearly 300 kt, so a check that holds either one still is not a check.
+/// airplane close on each other at nearly 300 kt, so a check that holds either one still is not a check.
 ///
 /// # Thresholds, and where they come from
 ///
@@ -294,7 +294,7 @@ enum ConvectiveAlert {
     /// Projection granularity. 30 s at 250 kt is ~2 NM of travel, fine against a 20 NM radius.
     static let stepSeconds = 30.0
     /// Below this there is no meaningful track to project, so only the aircraft's present position is
-    /// tested. Taxiing and holding both land here, and a parked aeroplane should not be told it is about
+    /// tested. Taxiing and holding both land here, and a parked airplane should not be told it is about
     /// to penetrate anything.
     static let minGroundSpeedKt = 30.0
     /// A cell's position is extrapolated from a vector measured some minutes ago, and the extrapolation is
@@ -498,7 +498,7 @@ enum ConvectiveAlert {
         let ring = Array(cell.polygon.prefix(maxVertices))
 
         // No usable track: test where the aircraft is, now, and nothing more. Still worth doing — a
-        // parked aeroplane under a cell should say so, it just must not claim an encounter time.
+        // parked airplane under a cell should say so, it just must not claim an encounter time.
         let gs = ownship.groundSpeedKt ?? 0
         guard let track = ownship.trackDeg, gs >= minGroundSpeedKt else {
             let advanced = advance(ring, of: cell, byMinutes: ageMin)
@@ -514,7 +514,7 @@ enum ConvectiveAlert {
 
         // Both move, so the whole window is walked: the breach and the penetration are recorded
         // separately and the loop does NOT stop at the first of them. Closing speed here is the sum of
-        // two vectors — a 250 kt aeroplane and a 45 kt line can be closing at nearly 300 kt — which is
+        // two vectors — a 250 kt airplane and a 45 kt line can be closing at nearly 300 kt — which is
         // why neither one may be held still.
         var breachMin: Double?
         var penetrationMin: Double?

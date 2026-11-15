@@ -82,7 +82,7 @@ final class ApproachSimulatorTests: XCTestCase {
         }
     }
 
-    /// The aeroplane meets the glidepath from BELOW, holding the published floor until the descending
+    /// The airplane meets the glidepath from BELOW, holding the published floor until the descending
     /// path comes down to it. Capturing from above would be a different manoeuvre and a wrong picture.
     func testTheGlidepathIsInterceptedFromBelow() {
         let profile = ilsProfile()

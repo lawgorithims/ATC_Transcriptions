@@ -8,7 +8,7 @@ import UIKit
 /// ⚠️ EVERY SHAPE MUST POINT EAST AT ZERO ROTATION. Both engines pre-bake `rot = course - 90`, the
 /// convention the original SF "airplane" glyph satisfied by pointing right. The shapes are authored
 /// nose-UP (easier to read and to compare with the design mock-up) and turned to nose-east in
-/// `points(_:)`; a shape that skipped that turn would put the aeroplane 90° off its track.
+/// `points(_:)`; a shape that skipped that turn would put the airplane 90° off its track.
 enum OwnshipIconStyle: String, CaseIterable, Identifiable {
     case arrowhead, disc, highWing, lowWing, jet, ring
 

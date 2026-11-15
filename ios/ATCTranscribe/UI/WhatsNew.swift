@@ -57,7 +57,7 @@ enum WhatsNew {
                 WhatsNewHighlight(
                     icon: "location.north.fill",
                     title: "Other traffic points where it is going",
-                    detail: "Other aircraft draw as a small orange chevron turned to their track, instead of a large orange disc. A disc tells you where an aeroplane is; a chevron tells you where it is going, which is the part you need when deciding whether it is a factor. They are smaller too, so traffic in the circuit no longer hides the chart underneath it."),
+                    detail: "Other aircraft draw as a small orange chevron turned to their track, instead of a large orange disc. A disc tells you where an airplane is; a chevron tells you where it is going, which is the part you need when deciding whether it is a factor. They are smaller too, so traffic in the circuit no longer hides the chart underneath it."),
                 WhatsNewHighlight(
                     icon: "iphone",
                     title: "The panels fit on an iPhone",
@@ -85,7 +85,7 @@ enum WhatsNew {
                 WhatsNewHighlight(
                     icon: "map",
                     title: "Airport diagrams know where they are",
-                    detail: "Every airport diagram was a georeference miss, which hid ownship, ADS-B traffic and \u{201c}Overlay on map\u{201d} on the one chart you read while the aeroplane is moving on the ground. 890 of 925 diagrams now carry a georeference, so the taxi chart shows where you actually are."),
+                    detail: "Every airport diagram was a georeference miss, which hid ownship, ADS-B traffic and \u{201c}Overlay on map\u{201d} on the one chart you read while the airplane is moving on the ground. 890 of 925 diagrams now carry a georeference, so the taxi chart shows where you actually are."),
                 WhatsNewHighlight(
                     icon: "arrow.triangle.turn.up.right.diamond",
                     title: "Approach plates sit straight",
@@ -113,7 +113,7 @@ enum WhatsNew {
                 WhatsNewHighlight(
                     icon: "lock.rotation",
                     title: "You are not signed out in the air",
-                    detail: "Backgrounding the app at altitude and coming back could find the account gone: a refused refresh cleared the stored credential wherever the aeroplane happened to be. The server\u{2019}s verdict is now applied only once the aircraft is stopped, so a signed-in pilot stays signed in until the wheels stop \u{2014} and it still lands on the first refresh after that, with or without a connection."),
+                    detail: "Backgrounding the app at altitude and coming back could find the account gone: a refused refresh cleared the stored credential wherever the airplane happened to be. The server\u{2019}s verdict is now applied only once the aircraft is stopped, so a signed-in pilot stays signed in until the wheels stop \u{2014} and it still lands on the first refresh after that, with or without a connection."),
             ]),
         ReleaseNote(
             build: 112, version: "1.0", headline: "The where-not-to-go map arrives in pieces",
@@ -133,7 +133,7 @@ enum WhatsNew {
                 WhatsNewHighlight(
                     icon: "nosign",
                     title: "Where not to go — the whole contiguous US",
-                    detail: "A new map layer marks the ground you should NOT put an aeroplane down on: power lines, towers and other charted obstacles, wind turbines, solar farms, orchards, vineyards and hop yards, and steep ground. Trees, water and built-up areas can be added with a second switch. It covers the lower 48 (Settings › Downloads › Where not to go — about 1.5 GB, fetched in parts so a dropped connection costs only one) and works offline. It never shows where to land: distribution and farm wires, fences, ditches and crops are not mapped anywhere public, so unshaded ground is not safe ground. Power lines come from the national HIFLD layer, which stopped updating in September 2024 and, tested against independently mapped lines, lacks about one in eight; small solar plants are missing too. Runways the FAA lists are left clear. Draws on the new GPU map."),
+                    detail: "A new map layer marks the ground you should NOT put an airplane down on: power lines, towers and other charted obstacles, wind turbines, solar farms, orchards, vineyards and hop yards, and steep ground. Trees, water and built-up areas can be added with a second switch. It covers the lower 48 (Settings › Downloads › Where not to go — about 1.5 GB, fetched in parts so a dropped connection costs only one) and works offline. It never shows where to land: distribution and farm wires, fences, ditches and crops are not mapped anywhere public, so unshaded ground is not safe ground. Power lines come from the national HIFLD layer, which stopped updating in September 2024 and, tested against independently mapped lines, lacks about one in eight; small solar plants are missing too. Runways the FAA lists are left clear. Draws on the new GPU map."),
                 WhatsNewHighlight(
                     icon: "arrow.uturn.backward.circle",
                     title: "Your turn-back altitude, in a takeoff briefing",
@@ -217,11 +217,11 @@ enum WhatsNew {
                 WhatsNewHighlight(
                     icon: "square.grid.3x3.square",
                     title: "Room to land now changes the colour",
-                    detail: "A 60-metre patch of perfect flat cropland ringed by forest used to score exactly like the middle of a mile-wide field — same surface, same slope, same colour. The packs now measure the longest open run through every point, and your landing distance decides what counts as enough. Ground too short for your aeroplane is excluded outright; ground that is tight is capped. Packs built before this still score exactly as they did."),
+                    detail: "A 60-metre patch of perfect flat cropland ringed by forest used to score exactly like the middle of a mile-wide field — same surface, same slope, same colour. The packs now measure the longest open run through every point, and your landing distance decides what counts as enough. Ground too short for your airplane is excluded outright; ground that is tight is capped. Packs built before this still score exactly as they did."),
                 WhatsNewHighlight(
                     icon: "dice",
                     title: "A demo flight, for showing someone",
-                    detail: "Under the developer section: parks a hypothetical aeroplane over ground you actually have data for, at a height with something to glide to, and hands you the emergency button. Everything about it is the real path — a real point checked against the real scoring, and the real button. It refuses to arm if anything is moving, if a Stratux is connected, or while a flight is recording, and the position is marked fabricated on every screen while it is on."),
+                    detail: "Under the developer section: parks a hypothetical airplane over ground you actually have data for, at a height with something to glide to, and hands you the emergency button. Everything about it is the real path — a real point checked against the real scoring, and the real button. It refuses to arm if anything is moving, if a Stratux is connected, or while a flight is recording, and the position is marked fabricated on every screen while it is on."),
             ]),
         ReleaseNote(
             build: 106, version: "1.0", headline: "Off-field landability, now something you can actually download",
@@ -233,7 +233,7 @@ enum WhatsNew {
                 WhatsNewHighlight(
                     icon: "airplane.departure",
                     title: "Your landing numbers now change the map",
-                    detail: "The aircraft editor takes your approach speed and your POH landing distance over a 50 ft obstacle. Give it those and the same ground scores differently: an aeroplane needing 2,600 ft cannot use rough or soft ground the way one needing 900 ft can, and the shading says so. Firm open ground scores the same for everything that flies, so the top of the scale stays put — what changes is how much of the marginal ground below it is worth considering. Ask for the total over a 50 ft obstacle rather than the ground roll, because an unprepared field usually has a fence or trees at the approach end."),
+                    detail: "The aircraft editor takes your approach speed and your POH landing distance over a 50 ft obstacle. Give it those and the same ground scores differently: an airplane needing 2,600 ft cannot use rough or soft ground the way one needing 900 ft can, and the shading says so. Firm open ground scores the same for everything that flies, so the top of the scale stays put — what changes is how much of the marginal ground below it is worth considering. Ask for the total over a 50 ft obstacle rather than the ground roll, because an unprepared field usually has a fence or trees at the approach end."),
                 WhatsNewHighlight(
                     icon: "speedometer",
                     title: "A correction: approach speed was being read from best glide",
@@ -276,7 +276,7 @@ enum WhatsNew {
                     detail: "A live glide footprint swept against the terrain grid, shaded by how you would arrive: reachable, marginal, blocked by rising ground — and ground you would arrive at with more height than you can shed, which is a different problem from not reaching it at all. It is drawn from your present altitude and updates as you fly; with no trusted position or altitude it draws nothing and says why, rather than leaving a footprint on screen that describes a situation that has passed."),
                 WhatsNewHighlight(
                     icon: "square.grid.3x3.square",
-                    title: "Off-field landability, scored for your aeroplane (preview)",
+                    title: "Off-field landability, scored for your airplane (preview)",
                     detail: "Groundwork for a terrain layer that scores open ground the way a forced landing would care about: surface, slope, roughness, and a hazard field built from charted obstacles (roads only in New Mexico cells; transmission lines were never included — corrected in build 110). The data is aircraft-agnostic and the scoring is not — your glide ratio and best-glide speed re-tint the same ground, so switching aircraft visibly changes the map. Tapping a cell lists the rules behind its score by name. NOT YET USABLE IN THIS BUILD: it needs a regional data pack, and there is no way to download one yet — the switch is present and will stay dark. Turning it on tells you that, rather than showing you an unchanged map. The glide energy bands above need no pack and work now. ADVISORY ONLY when it does arrive: it scores candidate ground, never a landing recommendation, and surface condition, fences, livestock and current obstructions are not modelled."),
             ]),
         ReleaseNote(
@@ -337,7 +337,7 @@ enum WhatsNew {
                 WhatsNewHighlight(
                     icon: "chart.line.downtrend.xyaxis",
                     title: "A vertical profile for the approach you are flying",
-                    detail: "Load an approach and a side-on view of the final segment appears above the map, with your aeroplane drawn in it. It reads left to right the way the profile on a plate does: the published path, every fix with its crossing altitude, the FAF and the missed approach point, and the ground underneath. Instead of comparing a DME distance against a printed altitude while flying, you can see whether you are on the path, above it or below it — and by how many feet. A precision approach draws its glidepath as a solid line; a non-precision one draws its crossing altitudes as steps, because those are limits you descend within rather than a beam you track. Decision altitudes and MDAs are not in the coded procedure, so the profile never prints one — the plate is still the authority for minimums."),
+                    detail: "Load an approach and a side-on view of the final segment appears above the map, with your airplane drawn in it. It reads left to right the way the profile on a plate does: the published path, every fix with its crossing altitude, the FAF and the missed approach point, and the ground underneath. Instead of comparing a DME distance against a printed altitude while flying, you can see whether you are on the path, above it or below it — and by how many feet. A precision approach draws its glidepath as a solid line; a non-precision one draws its crossing altitudes as steps, because those are limits you descend within rather than a beam you track. Decision altitudes and MDAs are not in the coded procedure, so the profile never prints one — the plate is still the authority for minimums."),
                 WhatsNewHighlight(
                     icon: "airplane.circle",
                     title: "Fixed: online traffic never appeared if you own a Stratux",

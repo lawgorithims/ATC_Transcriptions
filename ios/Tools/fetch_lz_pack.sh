@@ -2,7 +2,7 @@
 #
 # Install a landability pack into a Simulator so the LZ tests can actually run.
 #
-# WHY THIS EXISTS. `LZLayerUITests.testTheRankedListNamesSeveralDistinctPlaces` holds the aeroplane
+# WHY THIS EXISTS. `LZLayerUITests.testTheRankedListNamesSeveralDistinctPlaces` holds the airplane
 # over KLRU (32.2894 / -106.9219) and asserts the ranked list names at least three distinct places.
 # It was failing on a green iPad with "only 0 candidate(s)", which reads exactly like the search
 # regression the test was written to catch — and was not one. The Simulator had a pack installed, so

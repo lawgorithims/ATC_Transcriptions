@@ -136,7 +136,7 @@ final class LZGlidePlanTests: XCTestCase {
     }
 
     /// Wind must change the ENERGY, not just the direction. Each leg carries its own ratio, because
-    /// a downwind leg and a final are not the same aeroplane.
+    /// a downwind leg and a final are not the same airplane.
     func testEachLegCarriesItsOwnWindAdjustedRatio() throws {
         let p = try XCTUnwrap(plan(cand: candidate(runHeading: 0), windFrom: 0, windKts: 30))
         let fin = try XCTUnwrap(p.legs.first { $0.kind == .final })

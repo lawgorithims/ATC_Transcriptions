@@ -3,7 +3,7 @@ import UIKit
 @testable import ATCTranscribe
 
 /// Both chart engines rotate ownship by `course - 90`, so every shape must point EAST unrotated.
-/// A shape that pointed up would draw the pilot's aeroplane 90° off its real track.
+/// A shape that pointed up would draw the pilot's airplane 90° off its real track.
 final class OwnshipIconTests: XCTestCase {
 
     func testDefaultIsArrowhead() {

@@ -22,7 +22,7 @@ import Foundation
 /// It plans a normal circuit: a run-in to a key position abeam the ground, a downwind, a base, and a
 /// final laid along the measured run and pointed into whatever wind there is. It budgets height for
 /// every leg at the wind-adjusted glide ratio for THAT leg's heading, because a downwind leg and a
-/// final are not the same aeroplane.
+/// final are not the same airplane.
 ///
 /// It will not plan a straight-in to unsurveyed ground from a great distance. Arriving with a
 /// circuit in hand is what lets a pilot look at the field before committing, and looking is the only
@@ -107,7 +107,7 @@ struct LZGlidePlan: Equatable {
 
 enum LZGlidePlanner {
 
-    /// Circuit geometry. Deliberately a small, normal pattern — this is an aeroplane without an
+    /// Circuit geometry. Deliberately a small, normal pattern — this is an airplane without an
     /// engine, and a wide airfield-sized circuit spends height it does not have.
     static let patternHeightFt = 800.0            // above the ground at the key position
     static let downwindOffsetNm = 0.45            // abeam distance from the landing run
@@ -169,7 +169,7 @@ enum LZGlidePlanner {
         }
 
         // 2. THE CIRCUIT, BUILT BACKWARDS FROM THE GROUND. Every height is derived from where the
-        //    aeroplane must end up, never from where it happens to start.
+        //    airplane must end up, never from where it happens to start.
         let ratioFor: (Double) -> Double = { heading in
             windAdjustedRatio(glideRatio, bestGlideKts: bestGlideKts, headingDeg: heading,
                               windFromDeg: windFromDeg, windKts: windKts)
@@ -183,7 +183,7 @@ enum LZGlidePlanner {
         // draws correctly, and every leg joins the next. It is simply the other circuit, and nothing
         // on screen distinguishes them. Left-hand is the default a pilot flies without being told.
         //
-        // Read it as: base is flown 90° to the LEFT of the landing direction, so the aeroplane turns
+        // Read it as: base is flown 90° to the LEFT of the landing direction, so the airplane turns
         // left from downwind onto base and left again onto final.
         let baseHeading = normalise(finalHeading + 90)
         let baseStart = Geo.point(from: finalStart, bearingDeg: reciprocal(baseHeading),
@@ -300,7 +300,7 @@ enum LZGlidePlanner {
     /// Pick the end of a bidirectional run that gives the best headwind, and report the component.
     ///
     /// ⚠️ A run has no direction. Treating `runHeadingDeg` as the landing direction would land
-    /// downwind half the time, on unprepared ground, in an aeroplane with no way to go around.
+    /// downwind half the time, on unprepared ground, in an airplane with no way to go around.
     static func intoWind(runHeadingDeg: Double, windFromDeg: Double?,
                          windKts: Double?) -> (headingDeg: Double, headwindKts: Double) {
         let a = normalise(runHeadingDeg)
@@ -318,7 +318,7 @@ enum LZGlidePlanner {
 
     /// The same wind rule the energy footprint and the airport list use — `GlideAllowance.windScale`,
     /// headwind charged, tailwind never credited — so the plan and the shading cannot disagree about
-    /// how far the aeroplane goes.
+    /// how far the airplane goes.
     static func windAdjustedRatio(_ ratio: Double, bestGlideKts: Double, headingDeg: Double,
                                   windFromDeg: Double?, windKts: Double?) -> Double {
         let vbg = bestGlideKts > 0 ? bestGlideKts : LZGlideField.defaultBestGlideKts

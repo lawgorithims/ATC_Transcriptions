@@ -10,10 +10,10 @@ struct AircraftSheet: View {
     let profile: AircraftProfile
     /// Whether saving also FILES this aircraft on the flight plan.
     ///
-    /// True from the flight-plan strip, where picking an aeroplane means flying it. False from the
+    /// True from the flight-plan strip, where picking an airplane means flying it. False from the
     /// hangar list, where the pilot is correcting their records and the filed plan must not change
     /// under them — see `AppModel.updateAircraft`, and the one exception it makes for a corrected
-    /// tail number on the aeroplane already filed.
+    /// tail number on the airplane already filed.
     var filesOnSave = true
 
     @State private var callsign = ""
@@ -96,7 +96,7 @@ struct AircraftSheet: View {
                             }
                             .accessibilityIdentifier("aircraft-is-rotorcraft")
                             Text(isRotorcraft
-                                 ? "Autorotation descends far more steeply than any aeroplane but "
+                                 ? "Autorotation descends far more steeply than any airplane but "
                                    + "touches down in a fraction of the ground, so the landing "
                                    + "distance below is replaced with a rotorcraft minimum of about "
                                    + "\(Int(LZSiteFinder.rotorcraftBookFt)) ft — not by your POH "
@@ -280,7 +280,7 @@ struct AircraftSheet: View {
         updated.isRotorcraft = isRotorcraft ? true : nil
         updated.waterOps = waterOps
         // The pilot's own turn-back number. Out of band → nil (= "land ahead"), never a guess: below
-        // 300 ft no light aeroplane turns back; above 3,000 ft it is no longer a takeoff decision.
+        // 300 ft no light airplane turns back; above 3,000 ft it is no longer a takeoff decision.
         updated.turnbackMinimumFtAGL = isRotorcraft ? nil
             : Int(turnbackText.filter(\.isNumber)).flatMap { $0 >= 300 && $0 <= 3_000 ? $0 : nil }
         let da = Int(turnbackDAText.filter { $0.isNumber || $0 == "-" })
@@ -288,7 +288,7 @@ struct AircraftSheet: View {
             : da.flatMap { $0 >= -2_000 && $0 <= 15_000 ? $0 : nil }
         updated.turnbackSetOn = (updated.turnbackMinimumFtAGL != nil && turnbackPractised) ? turnbackDate : nil
         // ⚠️ A ROTORCRAFT CARRIES NO FIXED-WING LANDING DISTANCE. Autorotation touches down in a
-        // fraction of the ground an aeroplane needs, so keeping a book over-50-ft figure here would
+        // fraction of the ground an airplane needs, so keeping a book over-50-ft figure here would
         // make the landability layer demand a runway's worth of open ground from a helicopter.
         if isRotorcraft { updated.landingOver50Ft = nil }
         updated.powerplant = powerplantFromForm()

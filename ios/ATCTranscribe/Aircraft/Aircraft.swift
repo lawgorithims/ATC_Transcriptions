@@ -58,7 +58,7 @@ struct Aircraft: Identifiable, Equatable, Sendable {
     /// showing the app in use had an empty sky in it — and an empty sky is exactly what a broken
     /// feed looks like, which is the thing `ADSBService` works hardest to tell you apart from.
     ///
-    /// Positions are FIXED, not relative to the aeroplane, for the same reason `demoCells` fixes
+    /// Positions are FIXED, not relative to the airplane, for the same reason `demoCells` fixes
     /// its own: a demo that moves with the ownship cannot be screenshotted twice the same way.
     /// Tracks and levels are spread on purpose — the chevron carries heading, so six targets all
     /// pointing one way would show off nothing and read as a rendering fault.

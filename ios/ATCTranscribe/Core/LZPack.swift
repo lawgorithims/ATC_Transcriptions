@@ -150,7 +150,7 @@ enum LZPack {
     static let extentStepM = 10.0
 
     /// 255 does NOT mean 2550 m. It means "at least 2550 m", which is more room than any light
-    /// aeroplane can use, so it is a complete answer rather than a truncated one. Callers comparing
+    /// airplane can use, so it is a complete answer rather than a truncated one. Callers comparing
     /// against a required landing distance must treat it as sufficient, never as an exact length.
     static let extentSaturated: UInt8 = 255
 
@@ -406,7 +406,7 @@ final class LZPackStore {
     ///
     /// Falls back to the whole world when the pack is empty or the query fails — degraded to the
     /// old per-tile-query behaviour, which is slow but correct. Fast-but-wrong is not a trade worth
-    /// making with the ground under an aeroplane.
+    /// making with the ground under an airplane.
     static func coveredRect(_ r: MBTilesReader) -> MKMapRect {
         guard let e = r.tileExtent(z: r.minZoom) else { return .world }
         let a = tileRect(z: r.minZoom, x: e.minX, y: e.minY)

@@ -423,7 +423,7 @@ CLASS_NAMES = {
     CLASS_SNOW_ICE: "snow_ice",
 }
 
-# Overview aggregation keeps the WORST child. Higher rank = worse place to put an aeroplane.
+# Overview aggregation keeps the WORST child. Higher rank = worse place to put an airplane.
 # `unknown` ranks above the good classes deliberately: "we do not know" must not be diluted by
 # three confident neighbours when four cells collapse into one.
 CLASS_SEVERITY = {
@@ -495,7 +495,7 @@ AGGREGATION = {
 }
 
 # Longest open run through a cell, 10 m per step (exactly one grid cell, so no quantisation error),
-# saturating at 2550 m. 255 means "more room than any light aeroplane can use" — a complete answer
+# saturating at 2550 m. 255 means "more room than any light airplane can use" — a complete answer
 # rather than a truncated one. Mirrored by LZPack.extentStepM on the device.
 EXTENT_STEP_M = 10.0
 EXTENT_MAX_M = 255 * EXTENT_STEP_M

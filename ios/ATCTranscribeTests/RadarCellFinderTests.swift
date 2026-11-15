@@ -244,7 +244,7 @@ final class RadarCellFinderTests: XCTestCase {
 
     /// ⚠️ THE SIGN TEST. The field is moved EAST, so it is travelling toward 090 and therefore coming
     /// FROM 270. `movingFromDeg` must read ~270. Get this backwards and the alert fires for the
-    /// aeroplane safely behind a storm and stays silent for the one flying into it.
+    /// airplane safely behind a storm and stays silent for the one flying into it.
     func testAFieldMovedEastReadsAsComingFromTheWest() throws {
         // At the equator a 0.01° cell is 0.6 NM each way. 20 cells east = 12 NM in 10 minutes = 72 kt,
         // so use 12 cells = 7.2 NM in 10 min = 43 kt.

@@ -61,7 +61,7 @@ final class GPSIntegrityTests: XCTestCase {
 
     /// The reported in-flight fault, as a test. A single blown accuracy estimate is what CoreLocation
     /// emits while re-acquiring — under a wing in a turn, on a constellation handover — and it used to
-    /// reach `.unreliable` on its own, which deleted the aeroplane, the track, the glide ring, terrain
+    /// reach `.unreliable` on its own, which deleted the airplane, the track, the glide ring, terrain
     /// AGL and the storm alert until the next good fix.
     func testOneBadReadingDoesNotCondemnTheFix() {
         let m = GPSIntegrityMonitor()

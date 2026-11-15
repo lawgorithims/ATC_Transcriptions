@@ -33,7 +33,7 @@ struct MapLibreChartView: UIViewRepresentable {
     var ownshipAccuracyM: Double? = nil
     var ownshipIntegrity: GPSIntegrityState = .unknown
     /// Ground speed, for the between-fix dead reckoning — see `OwnshipMotion`. nil or slow means the
-    /// symbol simply sits on its last fix, which is the right answer for a parked aeroplane.
+    /// symbol simply sits on its last fix, which is the right answer for a parked airplane.
     var ownshipSpeedKt: Double? = nil
     var traffic: [Aircraft] = []
     /// Stations whose weather is deteriorating fast (chart markers). See `WxTrendPin`.
@@ -1823,7 +1823,7 @@ struct MapLibreChartView: UIViewRepresentable {
         /// ownship cell, so a stationary aircraft re-tessellates nothing between sweeps.
         func updateLZEnergy(_ bands: [LZEnergyBand], on map: MLNMapView) {
             guard let src = map.style?.source(withIdentifier: "lz-energy") as? MLNShapeSource else { return }
-            // ⚠️ THE FOOTPRINT IS SLID FROM WHERE IT WAS COMPUTED TO WHERE THE AEROPLANE IS DRAWN.
+            // ⚠️ THE FOOTPRINT IS SLID FROM WHERE IT WAS COMPUTED TO WHERE THE AIRPLANE IS DRAWN.
             // The sweep is a 64-ray march over the terrain grid and runs every five seconds; at 140 kt
             // the aircraft is a quarter of a mile further on by the time the next one lands. So the
             // bands used to sit still while the symbol moved, then jump — "the glide bars move
@@ -1862,7 +1862,7 @@ struct MapLibreChartView: UIViewRepresentable {
         }
 
         /// How far to slide the energy footprint: from the position its sweep was computed at to the
-        /// position the aeroplane is currently being DRAWN at (the smoothed one, so the bands ride
+        /// position the airplane is currently being DRAWN at (the smoothed one, so the bands ride
         /// with the symbol rather than with the raw fix). Zero whenever either end is missing.
         ///
         /// A plain degree offset, not a geodesic translation: over the fraction of a mile this ever
@@ -2578,7 +2578,7 @@ struct MapLibreChartView: UIViewRepresentable {
         var inOwnAccuracy: Double?
         var inOwnIntegrity: GPSIntegrityState = .unknown
         var inOwnSpeedKt: Double?
-        /// Between-fix interpolation for the aeroplane symbol — see `OwnshipMotion`.
+        /// Between-fix interpolation for the airplane symbol — see `OwnshipMotion`.
         private var ownMotion = OwnshipMotion()
         private var ownshipLink: CADisplayLink?
         /// Style image the ownship feature last pointed at; nil after a style (re)load, which drops images.
@@ -2624,7 +2624,7 @@ struct MapLibreChartView: UIViewRepresentable {
             // ⚠️ THE SYMBOL AND THE RING ARE NO LONGER GATED BY ONE SIGNATURE, AND THAT WAS HALF THE
             // JERK. `qJit` is a ~12 m dead band and `qDeg` a 3° one. They exist for the RING — a
             // 64-point polygon that must not be rebuilt for a metre of jitter at 1 Hz — but they were
-            // applied to the aeroplane too, so the symbol could only move in 12 m steps and could only
+            // applied to the airplane too, so the symbol could only move in 12 m steps and could only
             // turn in 3° steps. The ring keeps its dead band below; the symbol is one point feature
             // and costs nothing, so it is free to move whenever it has moved.
             ownMotion.ingest(Coord(lat: coord.latitude, lon: coord.longitude),
@@ -2639,14 +2639,14 @@ struct MapLibreChartView: UIViewRepresentable {
             updateAccuracyRing(coord, accuracyM: accuracyM, integrity: integrity, on: map)
         }
 
-        /// Draw the aeroplane at the smoother's current position. One point feature — cheap enough to
+        /// Draw the airplane at the smoother's current position. One point feature — cheap enough to
         /// run at display rate, which is the other half of the fix: between deliveries the symbol is
         /// dead-reckoned forward rather than sitting still and then teleporting. See `OwnshipMotion`.
         private func renderOwnshipSymbol(on map: MLNMapView) {
             guard let src = map.style?.source(withIdentifier: "ownship") as? MLNShapeSource,
                   let here = ownMotion.position(at: Date()) else { return }
             // ⚠️ DO NOT REWRITE THE SOURCE WHEN NOTHING MOVED. The link ticks 30 times a second for as
-            // long as there is a fix, and a parked or settled aeroplane would otherwise upload the same
+            // long as there is a fix, and a parked or settled airplane would otherwise upload the same
             // point feature thirty times a second for the whole flight. Half a metre is far below what
             // a pixel can show at any usable chart scale, so this costs nothing visible and takes the
             // idle case to zero work. The course is in the test too: a turn moves the symbol's glyph
@@ -2654,7 +2654,7 @@ struct MapLibreChartView: UIViewRepresentable {
             let moved = lastDrawnOwnship.map { Geo.nmBetween($0, here) >= 0.00027 } ?? true   // ~0.5 m
             let turned = lastDrawnCourse != lastOwnCourse
             // The image is in the test as well: an integrity change, or a new shape from Settings,
-            // must reach a parked aeroplane that is neither moving nor turning.
+            // must reach a parked airplane that is neither moving nor turning.
             let iconStyle = OwnshipIconStyle.current
             let img = Self.ownshipImageName(lastOwnIntegrity, style: iconStyle)
             guard moved || turned || img != lastDrawnOwnImg else { return }
@@ -2672,7 +2672,7 @@ struct MapLibreChartView: UIViewRepresentable {
 
         /// A display link, not a timer: it ticks in step with the compositor, so the motion is smooth
         /// at whatever rate the screen is actually running and costs nothing extra on a ProMotion
-        /// panel. 30 fps is plenty for an aeroplane and halves the wakeups.
+        /// panel. 30 fps is plenty for an airplane and halves the wakeups.
         private func startOwnshipDisplayLink() {
             guard ownshipLink == nil else { return }
             let link = CADisplayLink(target: self, selector: #selector(tickOwnship))
@@ -2689,7 +2689,7 @@ struct MapLibreChartView: UIViewRepresentable {
         @objc private func tickOwnship() {
             guard let map else { return }
             renderOwnshipSymbol(on: map)
-            // Slide the glide footprint with the symbol — but only once the aeroplane has actually
+            // Slide the glide footprint with the symbol — but only once the airplane has actually
             // moved far enough to be worth rebuilding a few hundred polygons for. At 140 kt that is
             // about twice a second; parked it is never, which is the behaviour that matters for
             // battery on a layer a pilot may leave on for a whole flight.

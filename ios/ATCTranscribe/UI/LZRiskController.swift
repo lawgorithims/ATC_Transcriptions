@@ -7,7 +7,7 @@ import SwiftUI
 /// WHERE THE AIRCRAFT ENTERS
 /// The pack is aircraft-agnostic. This is the object that binds it to an aircraft, and it does so
 /// by RECOMPILING — producing a new signature, hence a new tile URL template, hence a clean cache.
-/// Switching aeroplanes visibly re-tints the map, which is deliberate: it is the clearest possible
+/// Switching airplanes visibly re-tints the map, which is deliberate: it is the clearest possible
 /// statement that the same ground is not equally landable for everything that flies.
 ///
 /// WHY A SEPARATE OBJECT AND NOT AppModel
@@ -152,9 +152,9 @@ final class LZRiskController: ObservableObject {
 
     /// Current arrival-energy bands, or empty when the layer has nothing trustworthy to draw.
     @Published private(set) var energyBands: [LZEnergyBand] = []
-    /// WHERE the bands above were computed from. The sweep runs every five seconds and the aeroplane
+    /// WHERE the bands above were computed from. The sweep runs every five seconds and the airplane
     /// does not wait — at 140 kt it is a quarter of a mile further on before the next one lands — so
-    /// the map slides the footprint from this anchor to where the aeroplane is being drawn. Without it
+    /// the map slides the footprint from this anchor to where the airplane is being drawn. Without it
     /// the bands sat still and then jumped, which is what "the glide bars move independently" looked
     /// like from the cockpit. nil whenever there are no bands.
     @Published private(set) var energyAnchor: Coord?

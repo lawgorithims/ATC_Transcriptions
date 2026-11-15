@@ -75,7 +75,7 @@ final class ConvectiveAlertTests: XCTestCase {
     func testACellOutrunningTheAircraftIsNotAThreat() {
         XCTAssertNil(ConvectiveAlert.threat(cell: cell(eastNm: 90, fromDeg: 270, kt: 150),
                                             ownship: ownship(kt: 100), now: t0),
-                     "a cell receding at 150 kt from a 100 kt aeroplane can never be reached")
+                     "a cell receding at 150 kt from a 100 kt airplane can never be reached")
     }
 
     func testMovingTowardIsTheReciprocalOfMovingFrom() throws {
@@ -145,7 +145,7 @@ final class ConvectiveAlertTests: XCTestCase {
                        "50 kt IS the floor — the two numbers agree at an ordinary wind")
         XCTAssertEqual(ConvectiveAlert.requiredClearanceFt(topWindKt: 90), 9_000)
         XCTAssertEqual(ConvectiveAlert.requiredClearanceFt(topWindKt: 135), 13_500,
-                       "a jet-core top asks for more air than most aeroplanes have")
+                       "a jet-core top asks for more air than most airplanes have")
     }
 
     /// ⚠️ THE ONE PROPERTY THE WHOLE RULE RESTS ON. A wind that is absent, calm, negative or not a number
@@ -185,7 +185,7 @@ final class ConvectiveAlertTests: XCTestCase {
 
     /// The wind is asked for once PER CELL, at that cell's own top — not once for the aircraft. Two cells
     /// in the same snapshot can have tops 10,000 ft apart in flows that differ by 100 kt, and a single
-    /// sample taken at the aeroplane's level would answer the wrong question for both of them.
+    /// sample taken at the airplane's level would answer the wrong question for both of them.
     func testTheWindIsAskedForPerCellAtThatCellsOwnTop() {
         var askedTops: [String: Double] = [:]
         let tall = cell(eastNm: 30, tops: 30_000, id: "WST-1C")

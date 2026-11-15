@@ -3,7 +3,7 @@ import SwiftUI
 /// The rehearsal: fly the plan, look at where it ends up, and only then decide.
 ///
 /// WHY A REHEARSAL AND NOT A LIVE "GO THERE" BUTTON. Selecting a patch of unsurveyed ground and
-/// having the aeroplane's guidance immediately point at it is one tap away from a commitment nobody
+/// having the airplane's guidance immediately point at it is one tap away from a commitment nobody
 /// examined. Flying it first answers the question that actually matters — does this close from where
 /// I am, with this wind, at this height — and it answers it before anything on the map changes.
 ///
@@ -204,7 +204,7 @@ struct LZGlidePlanSheet: View {
             .accessibilityIdentifier("glideplan-arm")
 
             Text(isArmed
-                 ? "Armed. The track is drawn on the map. This does not fly the aeroplane and it "
+                 ? "Armed. The track is drawn on the map. This does not fly the airplane and it "
                    + "does not make the ground any more known than it was."
                  : "Arming draws the track on the map so you can fly it. Nothing changes until you "
                    + "press it.")
