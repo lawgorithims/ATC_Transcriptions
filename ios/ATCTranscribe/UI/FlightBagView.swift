@@ -12,6 +12,7 @@ struct FlightBagView: View {
     var currentAirport: String?
     @Environment(\.dismiss) private var dismiss
     @State private var confirmRegion: String?
+    @ObservedObject private var faraim = FARAIMLibrary.shared
 
     var body: some View {
         NavigationStack {
@@ -21,6 +22,7 @@ struct FlightBagView: View {
                 routeSection
                 if let apt = currentAirport, !Procedures.forAirport(apt).isEmpty { airportSection(apt) }
                 regionSection
+                referenceSection
                 cacheSection
             }
             .scrollContentBackground(.hidden)
@@ -146,6 +148,31 @@ struct FlightBagView: View {
             }
         } header: { Text("Region bundles") } footer: {
             Text("Region bundles cover hundreds of airports — large downloads, best done on Wi-Fi.")
+        }
+    }
+
+    // MARK: reference
+
+    /// The FAR/AIM lives beside the plates: it is the other thing a pilot packs before a flight.
+    private var referenceSection: some View {
+        let lib = faraim
+        let summary: String = {
+            var bits: [String] = []
+            if let aim = lib.aim { bits.append(aim.edition) }
+            let n = lib.parts.count
+            if n > 0 { bits.append("\(n) FAR part\(n == 1 ? "" : "s")") }
+            return bits.isEmpty ? "Not downloaded" : bits.joined(separator: " · ")
+        }()
+        return Section("Reference") {
+            NavigationLink {
+                FARAIMView()
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("FAR/AIM", systemImage: "book.pages").foregroundStyle(model.palette.text)
+                    Text(summary).font(.dsLabelS).foregroundStyle(model.palette.textDim).lineLimit(2)
+                }
+            }
+            .accessibilityIdentifier("flightbag-faraim")
         }
     }
 
