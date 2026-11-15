@@ -375,7 +375,8 @@ enum RadarCellFinder {
     }
 
     /// Recover the field's translation by maximising the overlap of the two frames' convective masks
-    /// over every plausible shift.
+    /// over every plausible shift. `isEcho` replaces the convective-top test with any other per-value
+    /// mask (e.g. reflectivity ≥ 20 dBZ for the rain nowcast); nil keeps the echo-top behaviour.
     ///
     /// # Why not track each cell's centroid, which is the obvious thing
     ///
@@ -420,7 +421,8 @@ enum RadarCellFinder {
     /// exists and is larger than the fraction used for a stated vector.
     static func fieldMotion(current: Grib2Decoder.Window, currentAt: Date,
                             previous: Grib2Decoder.Window, previousAt: Date,
-                            config: Config = Config()) -> FieldMotion? {
+                            config: Config = Config(),
+                            isEcho: (@Sendable (Float) -> Bool)? = nil) -> FieldMotion? {
         assert(config.maxStormKt > 0, "RadarCellFinder: storm speed cap must be positive")
         assert(config.minMotionKt >= 0, "RadarCellFinder: negative motion floor")
         let dt = currentAt.timeIntervalSince(previousAt)
@@ -448,10 +450,15 @@ enum RadarCellFinder {
         let maxDi = min(Int((reachNm / nmPerCol).rounded(.up)), current.ni - 1)
         guard maxDj >= 1, maxDi >= 1 else { return nil }
 
+        // What counts as "echo" in the mask. Default: a convective echo top (this type's own product).
+        // `RainNowcast` passes a reflectivity threshold instead, so the same correlation tracks ordinary
+        // rain. NaN (no data) is never echo, whichever predicate is used.
         let floorFt = config.minTopsFtMSL
+        let unitToFeet = config.unitToFeet
+        let echo: (Float) -> Bool = isEcho ?? { v in v > 0 && Double(v) * unitToFeet >= floorFt }
         func convective(_ w: Grib2Decoder.Window, _ k: Int) -> Bool {
             let v = w.values[k]
-            return v.isFinite && v > 0 && Double(v) * config.unitToFeet >= floorFt
+            return v.isFinite && echo(v)
         }
 
         // The current frame's convective points, subsampled to a bounded list.

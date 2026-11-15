@@ -201,6 +201,17 @@ struct MapLayersPanel: View {
                     .padding(.leading, 30)
                     .accessibilityIdentifier("layers-radarcells-note")
             }
+            layerToggle($model.rainNowcastEnabled, "Rain in the next hour", "cloud.drizzle", p,
+                        id: "layer-rainnowcast")
+            if model.rainNowcastEnabled {
+                Text("Reads NOAA MRMS radar, measures which way the rain is moving, and gives start "
+                     + "and stop times for the next hour at your position or any point you tap (US "
+                     + "only). Warns when rain is about to reach you. Costs about 1 MB each refresh "
+                     + "— roughly 12 MB an hour.")
+                    .font(.dsLabelS).foregroundStyle(p.textDim)
+                    .padding(.leading, 30)
+                    .accessibilityIdentifier("layers-rainnowcast-note")
+            }
             layerToggle($model.showWindAloft, "Winds aloft (animated)", "wind", p, id: "layer-wind")
             // Striped stretches of the FILED route with no runway in glide at the filed
             // altitude — the map half of the flight-plan strip's OUT OF GLIDE cell.

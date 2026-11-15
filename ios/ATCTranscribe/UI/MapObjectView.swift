@@ -206,6 +206,8 @@ struct MapObjectView: View {
                 }
             }
             if o.kind == .convective, let c = o.cell { convectiveVerdict(c) }
+            // A dropped point is most often "what is the weather doing HERE": lead with the next hour.
+            if o.kind == .userPoint, model.rainNowcastEnabled { RainNowcastSection(coord: o.coord) }
             infoSection(o)
             if o.kind == .hazard { hazardFooter }
             if o.kind == .tfr { tfrFooter }
@@ -341,7 +343,9 @@ struct MapObjectView: View {
             .accessibilityIdentifier("weather-subtabs")
         }
         switch wxTab {
-        case .current:    currentWxSection(o); trendSection(o)
+        case .current:
+            if model.rainNowcastEnabled { RainNowcastSection(coord: o.coord) }
+            currentWxSection(o); trendSection(o)
         case .taf:        tafSection(o)
         case .forecast:   forecastSection(o)
         case .historical: historicalWxSection(o)

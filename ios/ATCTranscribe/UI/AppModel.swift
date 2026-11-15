@@ -1426,6 +1426,30 @@ final class AppModel: ObservableObject {
         }
     }
     private var radarCellService: MRMSEchoTopService!
+
+    // Rain in the next hour, read off MRMS reflectivity and extrapolated along the measured echo motion.
+    // Ownship is polled; any tapped point is answered on demand through `rainNowcast(at:)`. See
+    // `RainNowcastService` for the data cost (~1 MB per refresh, ~12 MB/hour) and `RainNowcast` for the
+    // method. Defaults ON: it is passive (a card row and an advisory banner), US-only, and has its own switch.
+    @Published var rainNowcastEnabled =
+        UserDefaults.standard.object(forKey: "atc.wx.rainnowcast") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(rainNowcastEnabled, forKey: "atc.wx.rainnowcast")
+            guard didFinishInit, rainNowcastEnabled != oldValue else { return }
+            if !rainNowcastEnabled { ownshipRainNowcast = nil }
+            syncRainNowcast()
+        }
+    }
+    @Published private(set) var ownshipRainNowcast: RainNowcast.Result?
+    /// The start minute the pilot dismissed the banner for. Re-arms once the forecast stops calling for a
+    /// start (rain arrived, or the threat went away), so the NEXT shower still gets a banner.
+    @Published private var rainBannerDismissed = false
+    private var rainNowcastService: RainNowcastService!
+    private var lastRainNowcastCenter: Coord?
+    private static let rainNowcastRecentreNm: Double = 5
+    /// Banner lead time: rain forecast to start within this many minutes, and not already raining.
+    static let rainBannerLeadMin = 15
+
     /// Ownship position last handed to the MRMS poller. Coarser than the alert's own recompute edge —
     /// the service only needs to know when the aircraft is leaving the window it decoded.
     private var lastRadarCellCenter: Coord?
@@ -1707,6 +1731,10 @@ final class AppModel: ObservableObject {
             onStatus: { [weak self] status in
                 Task { @MainActor in self?.radarCellStatus = status }
             })
+
+        rainNowcastService = RainNowcastService(onOwnship: { [weak self] result in
+            Task { @MainActor in self?.applyOwnshipRainNowcast(result) }
+        })
 
         if diagnosticRecovered {
             NSLog("Obelisk: restored the real flight plan after an interrupted test bench.")
@@ -4736,12 +4764,74 @@ final class AppModel: ObservableObject {
             await service?.setCenter(here)
             await service?.sync(enabled: active)
         }
+        // Every edge that reconciles the echo-top poller (launch, foreground/background, thermal, plan)
+        // is also an edge for the rain nowcast, so it rides along rather than adding a call at each site.
+        syncRainNowcast()
+    }
+
+    private var rainNowcastActive: Bool {
+        scenePhaseActive && !thermalSerious && rainNowcastEnabled && !demoStormMode
+    }
+
+    func syncRainNowcast() {
+        let active = rainNowcastActive
+        let service = rainNowcastService
+        let here = active ? presentPosition : nil
+        lastRainNowcastCenter = here
+        Task {
+            await service?.setOwnship(here)
+            await service?.sync(enabled: active)
+        }
+    }
+
+    /// Keep the nowcast's ownship current. Finer than the echo-top edge: the answer is about THIS spot.
+    private func maybeRecentreRainNowcast() {
+        guard rainNowcastActive, let here = presentPosition else { return }
+        if let last = lastRainNowcastCenter,
+           Geo.nmBetween(last, here) < Self.rainNowcastRecentreNm { return }
+        lastRainNowcastCenter = here
+        let service = rainNowcastService
+        Task { await service?.setOwnship(here) }
+    }
+
+    /// The next hour at any point (card requests). Answered from cached radar when possible.
+    func rainNowcast(at coord: Coord) async -> RainNowcast.Result {
+        guard rainNowcastEnabled, let service = rainNowcastService else {
+            return .unavailable("Rain nowcast is off (Map layers)")
+        }
+        return await service.nowcast(at: coord)
+    }
+
+    private func applyOwnshipRainNowcast(_ result: RainNowcast.Result) {
+        guard rainNowcastEnabled else { return }
+        ownshipRainNowcast = result
+        if case .starts = result.status { return }
+        rainBannerDismissed = false               // re-arm for the next shower
+    }
+
+    /// What the console banner shows: a start inside the lead time, not dismissed, and never on top of
+    /// a storm warning, which is the advisory with a deadline.
+    var rainNowcastBanner: RainNowcast.Result? {
+        guard rainNowcastEnabled, !rainBannerDismissed, convectiveThreats.isEmpty,
+              let r = ownshipRainNowcast, case let .starts(inMin, _) = r.status,
+              inMin <= Self.rainBannerLeadMin else { return nil }
+        return r
+    }
+
+    func dismissRainBanner() { rainBannerDismissed = true }
+
+    /// Open the dropped-point card at the aircraft, whose Weather section carries the full hour.
+    func openOwnshipRainCard() {
+        guard let here = presentPosition else { return }
+        let obj = IdentifiedObject(kind: .userPoint, ident: UserPoint.token(here), coord: here, onRoute: false)
+        widgetStore.mapProbe = MapProbeResult(id: "rain-\(UUID().uuidString)", objects: [obj])
     }
 
     /// Hand the MRMS poller the ownship position when the aircraft has moved enough to matter. The
     /// service decides for itself whether that is far enough to re-window; this only keeps the main
     /// actor from awaiting an actor hop on every GPS tick.
     private func maybeRecentreRadarCells() {
+        maybeRecentreRainNowcast()
         guard radarCellsActive, let here = presentPosition else { return }
         if let last = lastRadarCellCenter,
            Geo.nmBetween(last, here) < Self.radarCellRecentreNm { return }

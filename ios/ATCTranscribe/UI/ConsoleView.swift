@@ -310,6 +310,14 @@ struct ConsoleView: View {
                     }
                     .transition(Self.barTransition)
                 }
+                // Rain about to start over the aircraft. Below the storm warning (the model already hides
+                // it while one is up) and above the awareness banners: it has a time on it.
+                if let rain = model.rainNowcastBanner {
+                    RainNowcastBanner(result: rain, palette: model.palette,
+                                      onOpen: { model.openOwnshipRainCard() },
+                                      onDismiss: { model.dismissRainBanner() })
+                        .transition(Self.barTransition)
+                }
                 if let sug = model.efbSuggestion { efbSuggestionBanner(sug) }
                 if let hz = model.hazardAlert, !hz.isEmpty { hazardBanner(hz) }
                 // A SIMULATED position outranks every other advisory in this stack: any of them may be
