@@ -151,9 +151,10 @@ struct ConsoleView: View {
         // `save()` or `discard()`, so the flight stays in the pending slot on disk and silently
         // reappears at the NEXT launch — which reads, to the pilot who just flew it, exactly like the
         // logbook having dropped their flight. Save and Discard are the only two outcomes, and both
-        // are one tap away.
+        // are one tap away — plus, over a LIVE recording, the X that closes it and keeps recording
+        // (nothing pending is left behind then: the recorder has not stopped).
         .sheet(item: $model.pendingLoggedFlight) { flight in   // recording stopped → save-to-logbook prompt
-            SaveFlightSheet(flight: flight).environmentObject(model)
+            SaveFlightSheet(flight: flight, live: model.flightRecorder.isRecording).environmentObject(model)
                 .interactiveDismissDisabled()
         }
         // The pulsing search highlight lives only while ITS object card is the active probe. When that card

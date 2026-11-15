@@ -94,6 +94,68 @@ final class LogbookSaveFeedbackTests: XCTestCase {
         XCTAssertNil(model.transientMessage, "a visible sheet needs no toast beside it")
     }
 
+    // MARK: - a mistaken tap on REC can be backed out of
+
+    private func liveRecorder(points: Int = 6) -> FlightRecorder {
+        let r = recorder()
+        var i = 0
+        r.fixProvider = {
+            i += 1
+            return BreadcrumbFix(coord: Coord(lat: 33.0 + Double(i) * 0.0017, lon: -97.0),
+                                 altFt: 3_500, speedKt: 110, track: 0, source: .device)
+        }
+        r.startRecording(aircraftCallsign: "N123AB")
+        for _ in 0..<points { r.forceSampleForTests() }
+        return r
+    }
+
+    /// REC on a running recording opens the save sheet WITHOUT stopping it — the sheet's X depends
+    /// on there still being a recording to go back to.
+    func testTappingRecordOpensTheSheetAndKeepsRecording() {
+        let r = liveRecorder()
+        let model = AppModel(flightRecorder: r)
+        let points = r.trail.count
+
+        model.toggleFlightRecording()
+
+        XCTAssertNotNil(model.pendingLoggedFlight, "the save sheet opens")
+        XCTAssertTrue(r.isRecording, "but the recording is still running underneath it")
+        XCTAssertEqual(r.trail.count, points, "and nothing was cut from the trail")
+    }
+
+    /// The X: back to the map, still recording, the trail still growing, nothing pending on disk.
+    func testClosingTheSheetCarriesOnRecording() {
+        let r = liveRecorder()
+        let model = AppModel(flightRecorder: r)
+        model.toggleFlightRecording()
+
+        model.keepRecording()
+
+        XCTAssertNil(model.pendingLoggedFlight, "the sheet is gone")
+        XCTAssertTrue(r.isRecording, "the flight carries on")
+        // AppModel wired the recorder to its own GPS merge, which has no fix in a test; feed one.
+        r.fixProvider = { BreadcrumbFix(coord: Coord(lat: 33.5, lon: -97.0), altFt: 3_500,
+                                        speedKt: 110, track: 0, source: .device) }
+        let before = r.trail.count
+        r.forceSampleForTests()
+        XCTAssertEqual(r.trail.count, before + 1, "and keeps laying down breadcrumbs")
+        XCTAssertNil(FlightRecorder(directory: dir).recoveredPendingSave,
+                     "no half-saved flight is left to resurface at the next launch")
+    }
+
+    /// Discard from the sheet stops the live recorder too — a discarded flight must not keep recording.
+    func testDiscardingFromTheSheetStopsTheRecording() {
+        let r = liveRecorder()
+        let model = AppModel(flightRecorder: r)
+        model.toggleFlightRecording()
+
+        model.discardFlight()
+
+        XCTAssertFalse(r.isRecording, "the recorder stopped")
+        XCTAssertNil(model.pendingLoggedFlight)
+        XCTAssertTrue(model.transientMessage?.text.contains("discarded") == true)
+    }
+
     // MARK: - the message slot itself
 
     /// ⚠️ ONE SLOT AND THE NEWEST WINS. A queue would make a pilot wait out stale sentences to reach

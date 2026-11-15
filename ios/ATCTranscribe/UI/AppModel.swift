@@ -3827,7 +3827,17 @@ final class AppModel: ObservableObject {
             return
         }
         if flightRecorder.isRecording {
-            finishRecording(flightRecorder.stopRecording())
+            // ⚠️ THE SHEET OPENS OVER A RECORDING THAT IS STILL RUNNING. REC sits among the map
+            // controls, and stopping on the first tap meant a stray touch ended the flight with no
+            // way back — the sheet offered only Save or Discard (reported: "what if I clicked it by
+            // accident and just want to go back to the map"). Now the sheet's X is that way back
+            // (`keepRecording`), and only Save or Discard stops the recorder. A recording that
+            // caught nothing still stops at once and says so: there is nothing to go back to.
+            if let preview = flightRecorder.previewFlight() {
+                pendingLoggedFlight = preview
+            } else {
+                finishRecording(flightRecorder.stopRecording())
+            }
         } else {
             deviceLocation.start()
             flightRecorder.startRecording(aircraftCallsign: selectedAircraft?.callsign)
@@ -3847,6 +3857,41 @@ final class AppModel: ObservableObject {
         say("Nothing to save — no GPS fix was recorded for that flight.",
             icon: "location.slash", tone: .warn)
     }
+    /// The save sheet's X: close it and carry on recording, as if REC had never been tapped. Only
+    /// offered over a live recording; a recovered or already-stopped flight has nothing to return to.
+    func keepRecording() {
+        assert(flightRecorder.isRecording, "keepRecording: no live recording to go back to")
+        pendingLoggedFlight = nil
+    }
+
+    /// Log the flight with the pilot's edits. A live recording is closed off HERE rather than when
+    /// the sheet opened, so the minutes spent on the sheet are in the logbook too; a flight that was
+    /// already stopped (recovered after a crash) is saved as reviewed.
+    func saveFlight(_ reviewed: LoggedFlight, callsign: String, type: String, notes: String) {
+        var f = (flightRecorder.isRecording ? flightRecorder.stopRecording() : nil) ?? reviewed
+        f.aircraftCallsign = callsign.isEmpty ? nil : callsign
+        f.aircraftType = type.isEmpty ? nil : type
+        f.notes = notes
+        logbook.add(f)
+        flightRecorder.clearPendingSave()
+        pendingLoggedFlight = nil
+        assert(!flightRecorder.isRecording, "saveFlight: the recorder must be stopped")
+        // The sheet closing is not an answer. "Did my flight save?" was the reported doubt, and a
+        // dismissed sheet looks identical whether it saved or discarded — so it says which.
+        say("Flight saved to the logbook.", icon: "checkmark.circle", tone: .good)
+    }
+
+    /// Throw the flight away — stopping the recorder first if it is still running.
+    func discardFlight() {
+        if flightRecorder.isRecording { _ = flightRecorder.stopRecording() }
+        flightRecorder.clearPendingSave()
+        pendingLoggedFlight = nil
+        assert(!flightRecorder.isRecording, "discardFlight: the recorder must be stopped")
+        // Confirms the destructive choice took effect, for the same reason: the pilot who meant to
+        // save and hit the wrong one should find that out now and not at the next launch.
+        say("Flight discarded — not added to the logbook.", icon: "trash", tone: .neutral)
+    }
+
     /// Carry on recording into a flight the app died in the middle of. The trail, the distance and the
     /// stop list are already back in memory — this just restarts the sampler and lets it keep appending.
     func resumeRecoveredRecording() {

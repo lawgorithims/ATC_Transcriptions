@@ -158,6 +158,17 @@ private struct ActiveRecording: Codable {
         return flight
     }
 
+    /// The flight as it stands, WITHOUT stopping. The save sheet opens over a recording that is still
+    /// running, so a mistaken tap on REC can be backed out of with nothing lost: the sampler, the
+    /// on-disk mirror and the accumulators are all untouched here. The flight actually logged comes
+    /// from `stopRecording` when the pilot taps Save. nil when not recording or nothing was caught.
+    func previewFlight() -> LoggedFlight? {
+        guard state == .recording, let start = startedAt else { return nil }
+        let flight = buildFlight(start: start, end: Date())
+        assert(state == .recording, "previewFlight: must not change the recording state")
+        return flight
+    }
+
     func resumeRecovered() { guard state == .recovered else { return }; state = .recording; startSampler() }
     func discardRecovered() {
         guard state == .recovered else { return }
