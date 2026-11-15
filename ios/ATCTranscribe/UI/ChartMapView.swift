@@ -1795,7 +1795,8 @@ struct ChartMapView: UIViewRepresentable {
                 return v
             case let o as OwnshipAnnotation:
                 let v = mv.dequeueReusableAnnotationView(withIdentifier: "own") ?? MKAnnotationView(annotation: annotation, reuseIdentifier: "own")
-                v.annotation = annotation; v.image = Self.ownPlane(for: o.integrity)
+                o.iconStyle = .current
+                v.annotation = annotation; v.image = Self.ownPlane(for: o.integrity, style: o.iconStyle)
                 v.transform = o.course < 0 ? .identity : CGAffineTransform(rotationAngle: CGFloat((o.course - 90) * .pi / 180))
                 return v
             default: return nil
@@ -1854,9 +1855,10 @@ struct ChartMapView: UIViewRepresentable {
                         v.transform = course < 0 ? .identity : CGAffineTransform(rotationAngle: CGFloat((course - 90) * .pi / 180))
                     }
                 }
-                if a.integrity != integrity {                      // re-tint only on an actual state change
-                    a.integrity = integrity
-                    if let v = mv.view(for: a) { v.image = Self.ownPlane(for: integrity) }
+                let style = OwnshipIconStyle.current               // re-draw only on an actual change of
+                if a.integrity != integrity || a.iconStyle != style {   // tint or of the Settings shape
+                    a.integrity = integrity; a.iconStyle = style
+                    if let v = mv.view(for: a) { v.image = Self.ownPlane(for: integrity, style: style) }
                 }
             } else if let a = ownshipAnn { mv.removeAnnotation(a); ownshipAnn = nil }
             syncAccuracyRing(mv, center: ownship, accuracyM: accuracyM, state: integrity)
@@ -1885,19 +1887,6 @@ struct ChartMapView: UIViewRepresentable {
             mv.addOverlay(ring, level: .aboveRoads)                // under the symbols, over the chart
         }
 
-        private static func disc(_ symbol: String, fill: UIColor, pt: CGFloat, d: CGFloat) -> UIImage {
-            let cfg = UIImage.SymbolConfiguration(pointSize: pt, weight: .black)
-            let img = (UIImage(systemName: symbol, withConfiguration: cfg) ?? UIImage())
-                .withTintColor(.white, renderingMode: .alwaysOriginal)
-            let size = CGSize(width: d, height: d)
-            return UIGraphicsImageRenderer(size: size).image { _ in
-                let r = CGRect(origin: .zero, size: size).insetBy(dx: 1.5, dy: 1.5)
-                fill.setFill(); UIBezierPath(ovalIn: r).fill()
-                UIColor.white.withAlphaComponent(0.9).setStroke()
-                let ring = UIBezierPath(ovalIn: r); ring.lineWidth = 1.5; ring.stroke()
-                img.draw(in: CGRect(x: (d - img.size.width) / 2, y: (d - img.size.height) / 2, width: img.size.width, height: img.size.height))
-            }
-        }
         /// OTHER AIRCRAFT. A chevron, not a disc, and smaller than ownship.
         ///
         /// ⚠️ IT MUST POINT EAST AT ZERO ROTATION. Both engines pre-bake `rot = track - 90`, so a
@@ -1930,19 +1919,21 @@ struct ChartMapView: UIViewRepresentable {
         }
 
         static let traffic: UIImage = chevron(fill: .systemOrange, d: 18)
-        static let ownPlane: UIImage = disc("airplane", fill: .systemBlue, pt: 16, d: 32)
-        private static let ownPlaneDegraded: UIImage = disc("airplane", fill: .systemOrange, pt: 16, d: 32)
-        private static let ownPlaneSuspect: UIImage = disc("airplane", fill: .systemRed, pt: 16, d: 32)
+        /// Rendered once per (style, tint) — the maps ask on every integrity change and every reuse.
+        /// Main-thread only, like every other MapKit/MapLibre image request here.
+        private static var ownPlaneCache: [String: UIImage] = [:]
 
-        /// Ownship symbol tinted by integrity. `unreliable`/`suspect` are normally suppressed upstream
-        /// (MapHostView refuses to pass an untrusted coordinate at all); they map to red here so that if
-        /// any caller ever does plot one, it can never silently look trustworthy.
-        static func ownPlane(for state: GPSIntegrityState) -> UIImage {
-            switch state {
-            case .degraded:             return ownPlaneDegraded
-            case .unreliable, .suspect: return ownPlaneSuspect
-            case .unknown, .nominal:    return ownPlane
-            }
+        /// Ownship symbol in the pilot's chosen shape (`OwnshipIconStyle`), tinted by integrity.
+        /// `unreliable`/`suspect` are normally suppressed upstream (MapHostView refuses to pass an
+        /// untrusted coordinate at all); they map to red here so that if any caller ever does plot
+        /// one, it can never silently look trustworthy.
+        static func ownPlane(for state: GPSIntegrityState,
+                             style: OwnshipIconStyle = .current) -> UIImage {
+            let key = "\(style.rawValue)-\(state.rawValue)"
+            if let hit = ownPlaneCache[key] { return hit }
+            let img = style.image(fill: integrityTint(state), d: 32)
+            ownPlaneCache[key] = img
+            return img
         }
 
         /// Colour ladder shared by the symbol and its accuracy ring.
@@ -2023,6 +2014,8 @@ final class OwnshipAnnotation: NSObject, MKAnnotation {
     /// Integrity of the fix behind this symbol — drives its tint so a degraded position can never look
     /// like a good one. (An unreliable/suspect fix is normally not drawn at all; see MapHostView.)
     var integrity: GPSIntegrityState = .unknown
+    /// The shape the view was last drawn in, so a Settings change re-draws a symbol already on screen.
+    var iconStyle: OwnshipIconStyle = .current
 }
 
 /// The 1-sigma horizontal accuracy ring around ownship — "the true position is somewhere in here".

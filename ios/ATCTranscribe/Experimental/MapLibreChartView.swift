@@ -794,6 +794,7 @@ struct MapLibreChartView: UIViewRepresentable {
             appliedOwnSig = nil                  // and a PARKED aircraft's ownship (inside the ~12 m/3°
                                                  // dead band) could stay invisible; motion self-heals,
                                                  // sitting still must not
+            lastDrawnOwnImg = nil                // the new style has none of the lazily-added ship images
             appliedRouteWptSig = nil             // same trap: a filed route can sit unchanged for the whole
                                                  // flight, so without this reset the waypoints would exist
                                                  // only in the discarded style and never draw
@@ -1298,12 +1299,10 @@ struct MapLibreChartView: UIViewRepresentable {
             setupRouteWptLayers(style)   // above the route/hold lines, below accuracy/traffic/ownship
 
             style.setImage(ChartMapView.Coordinator.traffic, forName: "own-traffic")
-            // Three ownship symbols, selected per-feature by integrity, so a degraded fix can never be
-            // drawn in the same confident blue as a good one. (An unreliable/suspect fix is normally not
+            // Ownship symbols are registered lazily in `renderOwnshipSymbol`, one per (shape, integrity),
+            // so a degraded fix can never be drawn in the same confident blue as a good one and a shape
+            // picked in Settings needs no style reload. (An unreliable/suspect fix is normally not
             // passed to the map at all — MapHostView suppresses it — but if one ever is, it reads red.)
-            style.setImage(ChartMapView.Coordinator.ownPlane(for: .nominal), forName: "own-ship")
-            style.setImage(ChartMapView.Coordinator.ownPlane(for: .degraded), forName: "own-ship-degraded")
-            style.setImage(ChartMapView.Coordinator.ownPlane(for: .suspect), forName: "own-ship-suspect")
 
             // 1-sigma horizontal accuracy ring. MapLibre has no metre-radius circle primitive, so this is
             // a real geodesic polygon rebuilt when the fix moves materially (see updateOwnship). It is
@@ -2582,6 +2581,8 @@ struct MapLibreChartView: UIViewRepresentable {
         /// Between-fix interpolation for the aeroplane symbol — see `OwnshipMotion`.
         private var ownMotion = OwnshipMotion()
         private var ownshipLink: CADisplayLink?
+        /// Style image the ownship feature last pointed at; nil after a style (re)load, which drops images.
+        private var lastDrawnOwnImg: String?
         private var lastDrawnOwnship: Coord?
         private var lastDrawnCourse: Double?
         private var lastTraffic: [Aircraft] = []
@@ -2652,12 +2653,20 @@ struct MapLibreChartView: UIViewRepresentable {
             // without moving its position.
             let moved = lastDrawnOwnship.map { Geo.nmBetween($0, here) >= 0.00027 } ?? true   // ~0.5 m
             let turned = lastDrawnCourse != lastOwnCourse
-            guard moved || turned else { return }
-            lastDrawnOwnship = here; lastDrawnCourse = lastOwnCourse
+            // The image is in the test as well: an integrity change, or a new shape from Settings,
+            // must reach a parked aeroplane that is neither moving nor turning.
+            let iconStyle = OwnshipIconStyle.current
+            let img = Self.ownshipImageName(lastOwnIntegrity, style: iconStyle)
+            guard moved || turned || img != lastDrawnOwnImg else { return }
+            if img != lastDrawnOwnImg, let style = map.style, style.image(forName: img) == nil {
+                style.setImage(ChartMapView.Coordinator.ownPlane(for: lastOwnIntegrity, style: iconStyle),
+                               forName: img)
+            }
+            lastDrawnOwnship = here; lastDrawnCourse = lastOwnCourse; lastDrawnOwnImg = img
             let f = MLNPointFeature()
             f.coordinate = CLLocationCoordinate2D(latitude: here.lat, longitude: here.lon)
             f.attributes = ["rot": (lastOwnCourse.map { $0 - 90 } ?? 0),
-                            "img": Self.ownshipImageName(lastOwnIntegrity)]
+                            "img": img]
             src.shape = f
         }
 
@@ -2696,11 +2705,11 @@ struct MapLibreChartView: UIViewRepresentable {
         private var lastBandSlideAt: Coord?
 
         /// Symbol name matching the images registered in `setupDynamicLayers`.
-        private static func ownshipImageName(_ state: GPSIntegrityState) -> String {
+        private static func ownshipImageName(_ state: GPSIntegrityState, style: OwnshipIconStyle) -> String {
             switch state {
-            case .degraded:             return "own-ship-degraded"
-            case .unreliable, .suspect: return "own-ship-suspect"
-            case .unknown, .nominal:    return "own-ship"
+            case .degraded:             return "own-ship-\(style.rawValue)-degraded"
+            case .unreliable, .suspect: return "own-ship-\(style.rawValue)-suspect"
+            case .unknown, .nominal:    return "own-ship-\(style.rawValue)"
             }
         }
 
