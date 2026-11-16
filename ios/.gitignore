@@ -37,3 +37,6 @@ Vendor/*
 
 # macOS
 .DS_Store
+
+# FAR/AIM corpus for the assistant retrieval tests — derived from FAA/eCFR downloads (Tools/assistant_eval/pull_corpus.sh)
+Tools/assistant_eval/corpus/

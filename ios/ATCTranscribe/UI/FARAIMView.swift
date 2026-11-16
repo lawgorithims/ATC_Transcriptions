@@ -39,6 +39,12 @@ struct FARAIMView: View {
         .background(model.palette.bg)
         .navigationTitle("FAR/AIM")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink { AssistantView() } label: { Label("Ask", systemImage: "text.bubble") }
+                    .accessibilityIdentifier("faraim-ask")
+            }
+        }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
                     prompt: "91.155, “fuel”, “squawk 7600”")
         .confirmationDialog("Delete the downloaded FAR/AIM?", isPresented: $confirmDeleteAll, titleVisibility: .visible) {
