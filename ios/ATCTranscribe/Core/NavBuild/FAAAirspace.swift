@@ -117,9 +117,11 @@ enum FAAAirspace {
                 .editingInfo.dataLastEditDate else { throw Failure.badSource("undated layer") }
             return cycle(loadedAt: Date(timeIntervalSince1970: ms / 1000))
         }
-        // Whichever layer is not from the class layer's cycle names the cycle we cannot build.
         let c = loaded[0]
-        if let odd = loaded.first(where: { $0.effective != c.effective }) { throw Failure.wrongCycle(odd.effective) }
+        if loaded.contains(where: { $0.effective != c.effective }) {
+            let due = FAANavCompiler.Cycle.inForce(asOf: now).effective            // report the layer that is out of step
+            throw Failure.wrongCycle(loaded.first { $0.effective != due }?.effective ?? c.effective)
+        }
 
         // Areas thinner than the drawing tolerance simplify to a line, and the scripts drop them too: one on 2613,
         // a strip beside Fort Lewis. More than a few means the outlines themselves are wrong.

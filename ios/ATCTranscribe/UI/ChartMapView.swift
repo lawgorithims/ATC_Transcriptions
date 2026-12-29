@@ -586,6 +586,7 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
     private let maxLoaded = 24
 
     private var packs: AnyCancellable?
+    private static let noIndex = "Chart index unavailable"
 
     init(library: ChartLibrary) {
         self.library = library
@@ -597,19 +598,30 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
     /// what has appeared under the view. Disk only, so it can never start a download.
     private func followDisk() {
         guard layer.isRaster, let catalog = library.catalog else { return }
-        var changed = false
+        // The list has arrived since the map gave up on it: ask again for what is on screen.
+        if phase == .failed(Self.noIndex) {
+            phase = .empty
+            if let rect = lastVisibleRect { Task { await ensureVisible(rect, layer: layer) } }
+        }
+        var changed = false, dropped = false
         let span = lastVisibleRect.map { MKCoordinateRegion($0).span }
         let close = span.map { $0.latitudeDelta <= autoLoadSpanLimit && $0.longitudeDelta <= autoLoadSpanLimit } ?? false
         for e in layer.entries(catalog) {
             let mounted = loaded[e.id]
+            // An old pack pruned at a roll keeps drawing through its open file, with nothing left to call it old.
+            if let m = mounted, ChartLibrary.packCycle(m.reader.packID) != library.cycle, library.readableURL(e) == nil {
+                loaded[e.id] = nil; touch[e.id] = nil; dropped = true
+                continue
+            }
             guard mounted != nil || (close && !inFlight.contains(e.id) && lastVisibleRect.map(e.mapRect.intersects) == true),
                   let url = library.readableURL(e), url.lastPathComponent != mounted?.reader.packID,
                   let reader = MBTilesReader(path: url.path), reader.hasTiles else { continue }
             loaded[e.id] = (e, reader); changed = true
         }
-        guard changed else { return }
+        guard changed || dropped else { return }
         publish()
-        if inFlight.isEmpty { phase = .ready }
+        if inFlight.isEmpty { phase = loaded.isEmpty ? .empty : .ready }
+        if dropped, let rect = lastVisibleRect { Task { await ensureVisible(rect, layer: layer) } }
     }
 
     /// Sorted, because `loaded` is a Dictionary and its order changes on every mutation. The tile
@@ -622,7 +634,7 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
         if library.catalog != nil { return true }
         if phase != .loadingCatalog { phase = .loadingCatalog }
         if await library.warm() { return true }
-        phase = .failed("Chart index unavailable")
+        phase = .failed(Self.noIndex)
         return false
     }
 
@@ -674,7 +686,11 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
         }
         // Load in batches of 6 so a single pan never mass-downloads; if truncated we self-drive the rest.
         let truncated = gated && todo.count > 6
-        if truncated { todo = Array(todo.prefix(6)) }
+        if truncated {
+            // Packs on disk first: six that cannot be had must not hide the ones that can.
+            let have = library.idsOnDisk()
+            todo = Array((todo.filter { have.contains($0.id) } + todo.filter { !have.contains($0.id) }).prefix(6))
+        }
         guard !todo.isEmpty else {
             evict(near: rects)
             if inFlight.isEmpty, layer == activeLayer { phase = loaded.isEmpty ? (gated ? .zoomOut : .empty) : .ready }

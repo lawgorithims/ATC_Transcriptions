@@ -283,6 +283,8 @@ final class NetworkActivity: ObservableObject {
                              running: running, waitingAhead: Array(ahead), limit: concurrencyLimit) {
                 return true
             }
+            // Already cancelled: parking would resume at once, and this loop would hold the main actor for ever.
+            if Task.isCancelled { update(id) { $0.state = .cancelled }; return true }
             update(id) { $0.state = blocked ? .paused : .queued }
             // ⚠️ CANCELLATION HAS TO REACH A PARKED JOB. A caller that cancels its own Task while
             // this one is waiting for a turn would otherwise leave the continuation un-resumed

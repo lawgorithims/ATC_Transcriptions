@@ -299,4 +299,25 @@ final class FAAChartFallbackTests: XCTestCase {
             else { XCTAssertGreaterThan(Date().timeIntervalSince(began), 1) }
         }
     }
+
+    func testAPackThatIsNewerThanTheListIsNeitherDeletedNorCalledCurrentForTheRest() {
+        let day = ISO8601DateFormatter().date(from: "2026-12-29T00:00:00Z")!
+        let old = ChartCatalog(faaCycle: "10-29-2026", panels: ChartPanel.bundled).provenance
+        XCTAssertTrue(ChartLibrary.served(old, stale: ["12-24-2026"]).currency(asOf: day).isExpired)
+        let names = ["A-10-29-2026.mbtiles", "A-12-24-2026.mbtiles", "A-09-03-2026.mbtiles", "A-2607.mbtiles",
+                     "B-09-03-2026.mbtiles", "catalog.json"]
+        XCTAssertEqual(ChartLibrary.superseded(names, by: "10-29-2026"), ["A-09-03-2026.mbtiles", "A-2607.mbtiles"],
+                       "only older copies of a pack that is itself saved")
+    }
+
+    /// Runs on the main actor, so without the check in `waitForTurn` this never returns.
+    @MainActor func testAnAlreadyCancelledCallerDoesNotSpinTheQueue() async {
+        let q = NetworkActivity.shared
+        q.setPaused(.other, true); defer { q.setPaused(.other, false) }
+        let t = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await q.run("spin-\(UUID())", category: .other) { 1 }
+        }
+        do { _ = try await t.value; XCTFail("must not run") } catch { XCTAssertTrue(error is CancellationError) }
+    }
 }

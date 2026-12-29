@@ -76,6 +76,8 @@ final class ChartLibrary: ObservableObject {
     /// The last request for the chart index reached the internet but not a working server, and the list in use is
     /// the remembered one. In date or not, nothing new can be downloaded from it.
     @Published private(set) var serverUnreachable = false
+    /// The catalog came from the server itself this time, not from the remembered copy.
+    private var indexIsLive = false
     /// Bumped whenever the pack files on disk or the cycle they are read at change, so an open map and the
     /// currency banner follow without waiting for a relaunch.
     @Published private(set) var packRevision = 0
@@ -166,7 +168,8 @@ final class ChartLibrary: ObservableObject {
     func checkForNewCycle() async -> CycleCheck {
         let before = cycle
         let installed = installedPackIDs()
-        guard await refreshCatalog() else { return .offline }
+        // A remembered index says nothing about what the server offers now.
+        guard await refreshCatalog(), indexIsLive else { return .offline }
         guard cycle != before, !cycle.isEmpty else { return .upToDate(cycle: cycle.isEmpty ? before : cycle) }
         let replaceable = (catalog?.entries ?? []).filter { installed.contains($0.id) }.count
         return .newCycle(from: before, to: cycle, packs: replaceable)
@@ -208,6 +211,7 @@ final class ChartLibrary: ObservableObject {
         if catalog != nil { return true }
         if let w = warming { return await w.value }
         if !building { try? FileManager.default.removeItem(at: Self.buildDir) }   // left by a build that was killed
+        indexIsLive = false
         let task = Task { [weak self] () -> Bool in
             #if DEBUG
             // Rehearse the day the chart server is gone: no index, and no remembered copy of one.
@@ -222,7 +226,7 @@ final class ChartLibrary: ObservableObject {
                 }
                 let cat = try JSONDecoder().decode(ChartCatalog.self, from: data)
                 guard let self else { return false }
-                self.serverUnreachable = false
+                self.serverUnreachable = false; self.indexIsLive = true
                 self.adoptServer(cat, live: true)
                 self.writeCachedCatalog(data)     // the copy an offline launch will fly on
                 return true
@@ -493,7 +497,8 @@ final class ChartLibrary: ObservableObject {
     nonisolated static func served(_ catalog: DataProvenance, stale: [String]) -> DataProvenance {
         // The legacy "2607" names cannot be dated by day, but predate every dated one: any long-past day is honest.
         let dated = stale.map { (cycle: $0, eff: ChartCatalog.cycleDate($0) ?? Date(timeIntervalSince1970: 1_577_836_800)) }
-        guard let oldest = dated.min(by: { $0.eff < $1.eff }) else { return catalog }
+        guard let oldest = dated.min(by: { $0.eff < $1.eff }), catalog.effective.map({ oldest.eff < $0 }) ?? true
+        else { return catalog }
         return DataProvenance(source: catalog.source, cycle: oldest.cycle, effective: oldest.eff,
                               expires: oldest.eff.addingTimeInterval(56 * 24 * 3600), ingestedAt: nil)
     }
@@ -530,11 +535,26 @@ final class ChartLibrary: ObservableObject {
     /// While building our own: drop older copies of a pack only once this cycle's own copy is saved.
     private func pruneSuperseded() {
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
-        let suffix = "-\(cycle).mbtiles"
-        let have = Set(files.map(\.lastPathComponent).filter { $0.hasSuffix(suffix) }.compactMap(Self.packID))
-        for f in files where !f.lastPathComponent.hasSuffix(suffix) && !Self.isFuturePack(f.lastPathComponent, asOf: Date()) {
-            if let id = Self.packID(f.lastPathComponent), have.contains(id) { try? FileManager.default.removeItem(at: f) }
+        for name in Self.superseded(files.map(\.lastPathComponent), by: cycle) {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
         }
+    }
+
+    /// Packs from cycles strictly BEFORE `cycle` whose own `cycle` copy is present. Never a later one: offline, the
+    /// list in use can be older than a pre-cached pack that has since come into force.
+    nonisolated static func superseded(_ names: [String], by cycle: String) -> [String] {
+        guard let now = ChartCatalog.cycleDate(cycle) else { return [] }
+        let have = Set(names.filter { packCycle($0) == cycle }.compactMap(packID))
+        return names.filter { n in
+            guard let id = packID(n), have.contains(id), let c = packCycle(n) else { return false }
+            return ChartCatalog.cycleDate(c).map { $0 < now } ?? true            // legacy "2607" names predate them all
+        }
+    }
+
+    /// Pack ids with a copy the map could open now.
+    func idsOnDisk() -> Set<String> {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        return Set(names.filter { !Self.isFuturePack($0, asOf: Date()) }.compactMap(Self.packID))
     }
 
     /// The pack id from an on-disk `<id>-<cycle>.mbtiles` filename.
@@ -645,6 +665,7 @@ final class ChartLibrary: ObservableObject {
         defer { building = false }
         // Asked again here because the wait can be many minutes, and the Wi-Fi may be gone.
         if !allowMetered, !(await DownloadPolicy.shared.verdict(.userInitiated)).isAllowed { return nil }
+        if Task.isCancelled { return nil }
         let work = Self.buildDir
         try? fm.removeItem(at: work)                                       // anything an interrupted build left
         defer { try? fm.removeItem(at: work) }
@@ -716,6 +737,9 @@ final class ChartLibrary: ObservableObject {
         // starts one: never a pan, never a prefetch, never in the background.
         if usingFAA { return askedFor ? await buildOnDevice(e, cycle: cycle, to: dst, whenPaused: whenPaused,
                                                                allowMetered: allowMetered) : nil }
+        // Resolved again by id: a long run holds entries from the list it started with, and if a new cycle has been
+        // adopted since, their old paths would be saved under the new cycle's name.
+        let e = expectStamp == nil ? (catalog?.entries.first { $0.id == e.id } ?? e) : e
         guard let remote = e.remote else { return nil }   // malformed path (L13) → pack simply unavailable
         do {
             let (tmp, resp) = try await NetworkActivity.download(
