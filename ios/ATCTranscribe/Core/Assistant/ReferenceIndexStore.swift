@@ -15,7 +15,7 @@ final class ReferenceIndexStore: ObservableObject {
     private var cached: ReferenceIndex?
     private let library: FARAIMLibrary
 
-    init(library: FARAIMLibrary = .shared) { self.library = library }
+    init(library: FARAIMLibrary? = nil) { self.library = library ?? .shared }
 
     var fileURL: URL { library.dir.appendingPathComponent("reference.sqlite") }
 

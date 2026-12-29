@@ -640,6 +640,8 @@ struct AIMReaderView: View {
     private func open() async {
         guard !started else { return }
         started = true
+        // Read before the PDF view attaches: its first page-change would overwrite the saved place.
+        let place = AIMPDFView.savedPlace
         // Let the PDF view attach before it is moved.
         await Task.yield()
         switch start {
@@ -662,7 +664,7 @@ struct AIMReaderView: View {
                     loadText(file: first.file, anchor: nil)
                 }
             }
-            pdf.go(page: UserDefaults.standard.integer(forKey: AIMPDFView.lastPageKey))
+            pdf.go(page: place.page, y: place.top.map { $0 - 12 })    // `go` leaves 12 pt above a heading
         }
     }
 
@@ -812,6 +814,18 @@ private struct AIMPDFView: UIViewRepresentable {
     let controller: AIMReaderController
 
     static let lastPageKey = "faraim.aim.lastPage"
+    static let lastTopKey = "faraim.aim.lastTop"
+
+    /// The page and height down it at the top of the view when the AIM was last read.
+    static var savedPlace: (page: Int, top: Double?) {
+        let d = UserDefaults.standard
+        return (d.integer(forKey: lastPageKey), d.object(forKey: lastTopKey) as? Double)
+    }
+
+    static func save(_ place: (page: Int, top: Double)) {
+        UserDefaults.standard.set(place.page, forKey: lastPageKey)
+        UserDefaults.standard.set(place.top, forKey: lastTopKey)
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(controller: controller) }
 
@@ -855,18 +869,18 @@ private struct AIMPDFView: UIViewRepresentable {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
                 guard let self else { return }
                 self.pendingTitle = false
-                if let pos = self.controller.position(), let label = self.controller.labeler?(pos.page, pos.top) {
-                    self.controller.currentHeading = label
-                }
+                guard let pos = self.controller.position() else { return }
+                AIMPDFView.save(pos)
+                if let label = self.controller.labeler?(pos.page, pos.top) { self.controller.currentHeading = label }
             }
         }
 
         @objc func pageChanged(_ n: Notification) {
             guard let v = n.object as? PDFView, let doc = v.document, let p = v.currentPage else { return }
             let idx = doc.index(for: p)
-            UserDefaults.standard.set(idx, forKey: AIMPDFView.lastPageKey)
             Task { @MainActor in
                 let pos = controller.position()
+                if let pos { AIMPDFView.save(pos) }
                 controller.currentHeading = pos.flatMap { controller.labeler?($0.page, $0.top) }
                     ?? AIMReaderView.short(AIMOutline.heading(for: idx, in: doc) ?? "")
             }

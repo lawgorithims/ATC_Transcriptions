@@ -36,6 +36,34 @@ enum WhatsNew {
     /// need not be contiguous" is for.
     static let releaseNotes: [ReleaseNote] = [
         ReleaseNote(
+            build: 118, version: "1.0.1", headline: "The FAR/AIM on board, and you can ask it a question",
+            highlights: [
+                WhatsNewHighlight(
+                    icon: "books.vertical",
+                    title: "The FAR/AIM, offline",
+                    detail: "Plates \u{203A} FAR/AIM downloads the current AIM from the FAA and the FAR parts you fly under from the eCFR, and keeps them on the device. The AIM reads as text, with its tables and figures, or as the FAA's own PDF; one switch moves between them and keeps your place. Search either by number or by words."),
+                WhatsNewHighlight(
+                    icon: "text.bubble",
+                    title: "Ask (beta)",
+                    detail: "Type a question the way you would say it \u{2014} \u{201c}my radio died in the clouds\u{201d} \u{2014} and the closest rules come up at once, in their published words, each opening at the paragraph. It works with no signal. On devices with Apple Intelligence, an on-device model then points to the sentences it thinks answer you; that part takes longer. Either can land on the wrong rule, so check the citation. It is a reference aid, not an official interpretation. Tell us which questions it misses."),
+                WhatsNewHighlight(
+                    icon: "cloud.rain",
+                    title: "Rain in the next hour",
+                    detail: "A new map layer gives start and stop times for rain over the next 60 minutes, where you are or wherever you tap, and a banner warns when rain is about to reach you. US only. It follows rain the radar can already see, so it cannot warn about a shower that has not formed yet, and it needs a connection."),
+                WhatsNewHighlight(
+                    icon: "location.north.fill",
+                    title: "Pick your aircraft's shape",
+                    detail: "You are now a bold arrowhead on the map instead of a blue disc. Settings \u{203A} Aircraft \u{203A} Map icon has six shapes. The color still shows how good the GPS fix is, whichever you choose."),
+                WhatsNewHighlight(
+                    icon: "record.circle",
+                    title: "A stray tap no longer ends the flight",
+                    detail: "Tapping REC while recording opens the save sheet but keeps recording underneath. Close it with the X and the flight carries on; only Save or Discard stops it."),
+                WhatsNewHighlight(
+                    icon: "map",
+                    title: "Sharper charts at the seams",
+                    detail: "The chart no longer goes blurry where two sectionals meet, or while a chart pack is loading."),
+            ]),
+        ReleaseNote(
             build: 116, version: "1.0", headline: "A smaller map, a logbook that survives a crash, and the fixes from the air",
             highlights: [
                 WhatsNewHighlight(

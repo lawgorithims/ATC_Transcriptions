@@ -219,6 +219,9 @@ extension Int {
             failed.remove(id); checked.insert(id)      // fetch completed → terminal "reported"/"no report"
         }
         for (id, m) in result { metars[id] = m }
+        // Kept on disk so the pilot assistant can still say what was last known — and how old it
+        // is — after a relaunch with no signal.
+        LastKnownWeather.shared.record(Array(result.values), now: now)
     }
 
     nonisolated private static func key(_ ident: String) -> String {
