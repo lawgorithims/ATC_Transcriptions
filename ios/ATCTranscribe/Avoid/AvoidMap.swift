@@ -5,7 +5,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 /// The "where not to go" map: the contiguous US in longitude bands, one byte per ~30 m pixel, each bit
-/// a reason NOT to put an aeroplane down there. Built overnight from national sources (`lz/avoid/`).
+/// a reason NOT to put an airplane down there. Built overnight from national sources (`lz/avoid/`).
 ///
 /// It never says where TO land. Unpainted ground is not endorsed: distribution wires, fences, ditches,
 /// crops, livestock and surface condition are not mapped anywhere public, and the legend says so.

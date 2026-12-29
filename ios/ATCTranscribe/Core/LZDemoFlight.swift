@@ -47,7 +47,7 @@ enum LZDemoFlight {
     /// sea level, which is still a usable demonstration.
     ///
     /// Returns nil when no pack is mounted or nothing scored after `maxAttempts` — a real answer,
-    /// and the caller must show it as one rather than dropping the aeroplane somewhere arbitrary.
+    /// and the caller must show it as one rather than dropping the airplane somewhere arbitrary.
     static func pick(mounted: [LZPackStore.Mounted],
                      sample: (Coord) -> LZSampleInfo?,
                      elevationFt: (Coord) -> Double?,

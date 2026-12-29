@@ -9,18 +9,18 @@ import Foundation
 /// source — `src.shape = f` — which is a teleport, with no animation of any kind. (The MapKit engine
 /// gets away with it because `MKAnnotation.coordinate` is `@objc dynamic` and MapKit glides the view
 /// between values; the GPU engine has no equivalent.) On a chart 0.5 NM across, 15 m is a dozen
-/// points of screen, so the aeroplane advanced in visible steps several times a second. Reported from
+/// points of screen, so the airplane advanced in visible steps several times a second. Reported from
 /// the air as "the movement during flight of the plane is jerky".
 ///
 /// # What it does
 ///
 /// Two things, and they are separate. It **extrapolates** the last fix forward along the reported
-/// track at the reported ground speed, which is where the aeroplane actually is between deliveries;
+/// track at the reported ground speed, which is where the airplane actually is between deliveries;
 /// and it **eases** the drawn position toward that estimate instead of snapping, so a correction when
 /// the next fix disagrees is a glide rather than a jump. Smoothing only the second would still step
 /// once per fix; doing only the first would trade small regular steps for occasional large ones.
 ///
-/// # ⚠️ THIS DRAWS THE AEROPLANE WHERE THE RECEIVER HAS NOT SAID IT IS
+/// # ⚠️ THIS DRAWS THE AIRPLANE WHERE THE RECEIVER HAS NOT SAID IT IS
 ///
 /// That is the whole point, and it is also the risk, so the extrapolation is bounded on every side:
 ///
@@ -28,7 +28,7 @@ import Foundation
 ///   A vector is only evidence about the near future; a lost signal must not fly the symbol onward
 ///   across the chart on a stale heading, which is exactly how a pilot ends up following a ghost.
 /// * `minSpeedKt` — below taxi speed GPS course is noise (the integrity monitor says the same thing in
-///   `courseValidSpeedMps`), and projecting along noise makes a parked aeroplane wander.
+///   `courseValidSpeedMps`), and projecting along noise makes a parked airplane wander.
 /// * Track and speed must both be present. Either missing means there is nothing to project along.
 /// * `snapDistanceNm` — a correction larger than a quarter mile is not a correction, it is a different
 ///   place: a resumed app, a recovered signal, a jump. Easing across it would crawl the symbol over
@@ -58,7 +58,7 @@ struct OwnshipMotion: Equatable {
     var displayed: Coord? { shown }
 
     /// Take a new fix. `trackDeg` and `speedKt` should be the values the integrity monitor has already
-    /// called usable — passing it unusable ones is how a parked aeroplane starts drifting.
+    /// called usable — passing it unusable ones is how a parked airplane starts drifting.
     mutating func ingest(_ coord: Coord, trackDeg: Double?, speedKt: Double?, at now: Date) {
         assert(coord.lat.isFinite && coord.lon.isFinite, "a non-finite fix must not reach the smoother")
         guard coord.lat.isFinite, coord.lon.isFinite else { return }
@@ -75,7 +75,7 @@ struct OwnshipMotion: Equatable {
         shown = nil; shownAt = .distantPast
     }
 
-    /// Where the aeroplane should be drawn at `now`. Call it at display rate; it is cheap and it
+    /// Where the airplane should be drawn at `now`. Call it at display rate; it is cheap and it
     /// advances its own state, so two calls at the same instant give the same answer.
     mutating func position(at now: Date) -> Coord? {
         guard let fix else { return nil }
@@ -102,7 +102,7 @@ struct OwnshipMotion: Equatable {
         return next
     }
 
-    /// Where the receiver's last fix implies the aeroplane is now. The fix itself whenever there is no
+    /// Where the receiver's last fix implies the airplane is now. The fix itself whenever there is no
     /// usable vector to project along, or the projection window has run out.
     private func estimate(at now: Date, from fix: Coord) -> Coord {
         guard let trackDeg, let speedKt, speedKt >= Self.minSpeedKt,

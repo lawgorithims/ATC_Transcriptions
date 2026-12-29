@@ -3,7 +3,7 @@ import Foundation
 /// Typical performance figures for common types, as a STARTING POINT for a pilot's own profile.
 ///
 /// =============================================================================================
-/// ⚠️ THESE ARE NOMINAL FIGURES, NOT YOUR AEROPLANE'S NUMBERS, AND THE APP MUST NEVER SAY OTHERWISE
+/// ⚠️ THESE ARE NOMINAL FIGURES, NOT YOUR AIRPLANE'S NUMBERS, AND THE APP MUST NEVER SAY OTHERWISE
 /// =============================================================================================
 /// Two of these fields — `glideRatio` and `landingOver50Ft` — drive the engine-out glide footprint
 /// and the off-field landability shading. A wrong glide ratio moves the ring of ground the app says
@@ -18,8 +18,8 @@ import Foundation
 /// says where the number came from, and the pilot is asked for their POH figure. A catalogue that
 /// silently became authoritative would be the most dangerous thing in this app.
 ///
-/// ROTORCRAFT ARE NOT SLOW AEROPLANES — see `Entry.isRotorcraft`. Autorotation is a steep descent at
-/// roughly 4:1, but the touchdown needs a fraction of the ground an aeroplane does, so the landing
+/// ROTORCRAFT ARE NOT SLOW AIRPLANES — see `Entry.isRotorcraft`. Autorotation is a steep descent at
+/// roughly 4:1, but the touchdown needs a fraction of the ground an airplane does, so the landing
 /// distance model that governs the landability layer does not describe them. They carry no
 /// `landingOver50Ft` and the UI says why rather than inventing one.
 enum AircraftCatalog {
@@ -155,7 +155,7 @@ enum AircraftCatalog {
 
         // ---- Rotorcraft ---------------------------------------------------------------------
         // No landingOver50Ft BY DESIGN. In autorotation these descend at roughly 4:1 — far steeper
-        // than any aeroplane — but touch down in a fraction of the ground, so a fixed-wing landing
+        // than any airplane — but touch down in a fraction of the ground, so a fixed-wing landing
         // distance would be both wrong and misleading. `isRotorcraft` is derived from its absence.
         //
         // ⚠️ WITHHOLDING THE NUMBER IS NOT ENOUGH ON ITS OWN. Every consumer used to read the nil and
@@ -206,7 +206,7 @@ enum AircraftCatalog {
 
     /// The sentence that must accompany any number taken from here.
     static let provenanceNote =
-        "Typical published figures for the type — a starting point, not your aeroplane. Weight, "
+        "Typical published figures for the type — a starting point, not your airplane. Weight, "
         + "propeller, STCs and rigging all move them, and book landing distances are flown by test "
         + "pilots on dry pavement at sea level. Check every value against your POH and edit it."
 }

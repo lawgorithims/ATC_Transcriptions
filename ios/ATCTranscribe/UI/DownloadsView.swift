@@ -650,7 +650,7 @@ struct DownloadsView: View {
         let p = model.palette
         return Section("Where not to go — contiguous US") {
             Text("Power lines, towers, wind turbines, solar farms, orchards and steep ground, with trees, "
-                 + "water and built-up areas optional. It only ever shows where NOT to put the aeroplane "
+                 + "water and built-up areas optional. It only ever shows where NOT to put the airplane "
                  + "down. Distribution wires, fences, ditches and crops are not mapped anywhere public, so "
                  + "unshaded ground is not safe ground.")
                 .font(.dsLabelS).foregroundStyle(p.textDim)
@@ -794,7 +794,7 @@ struct DownloadsView: View {
                                      + "are still being built.")
                             }
                             // Counted when the plan was filed. An offer, sitting where the pilot is
-                            // already deciding what to put on the aeroplane before a flight.
+                            // already deciding what to put on the airplane before a flight.
                             if model.lzRouteCoverageGap > 0 {
                                 Text("Your filed route crosses \(model.lzRouteCoverageGap) cell(s) "
                                      + "you have not downloaded.")

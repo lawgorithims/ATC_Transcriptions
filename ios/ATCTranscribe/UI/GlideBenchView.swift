@@ -1,13 +1,13 @@
 import SwiftUI
 import MapKit
 
-/// Put the aeroplane anywhere, at any height, on any heading — and watch the glide answer change.
+/// Put the airplane anywhere, at any height, on any heading — and watch the glide answer change.
 ///
 /// WHY THIS EXISTS. The glide footprint, the landability shading and the approach planner are all
 /// functions of three inputs: where you are, how high, and which way you point. Until now the only
 /// ways to move those were to fly, or to relaunch the app with `--hold-ownship`. Neither lets you
 /// ask "what happens if I am 2,000 ft lower", which is the question the whole layer exists to
-/// answer. This is a bench: drag the aeroplane, turn the dials, read the result.
+/// answer. This is a bench: drag the airplane, turn the dials, read the result.
 ///
 /// ⚠️ IT PUBLISHES A FAKE POSITION, so it lives behind the same door as the flight simulator and the
 /// demo flight, and inherits the same refusals — nothing moving, no Stratux, not recording. Those
@@ -83,7 +83,7 @@ struct GlideBenchView: View {
     // MARK: - sections
 
     private var intro: some View {
-        Text("Drag the aeroplane anywhere, set a height and a heading, and the glide footprint, "
+        Text("Drag the airplane anywhere, set a height and a heading, and the glide footprint, "
              + "landability shading and rehearsal all recompute from there.")
             .font(.dsLabelS).foregroundStyle(p.textDim)
             .fixedSize(horizontal: false, vertical: true)
@@ -100,7 +100,7 @@ struct GlideBenchView: View {
                 Map(coordinateRegion: $region)
                     .frame(height: 260)
                     .clipShape(RoundedRectangle(cornerRadius: DS.Radius.r4))
-                // The aeroplane stays pinned to the CENTRE and the map moves under it — the same
+                // The airplane stays pinned to the CENTRE and the map moves under it — the same
                 // idiom as a chart's centre crosshair. Dragging a marker instead would fight the
                 // map's own pan gesture and lose on a small view.
                 Image(systemName: "airplane")
@@ -110,7 +110,7 @@ struct GlideBenchView: View {
                     .shadow(radius: 2)
                     .allowsHitTesting(false)
             }
-            Text("Pan the map — the aeroplane sits at the centre.")
+            Text("Pan the map — the airplane sits at the centre.")
                 .font(.dsLabelS).foregroundStyle(p.textDim)
         }
         .accessibilityIdentifier("bench-map")

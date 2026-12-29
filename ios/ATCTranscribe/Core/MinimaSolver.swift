@@ -1,7 +1,7 @@
 import Foundation
 
 /// Turns the published table into THE NUMBER — the one altitude and the one visibility that apply to this
-/// aeroplane, on this approach, in these conditions, right now.
+/// airplane, on this approach, in these conditions, right now.
 ///
 /// This is the arithmetic a pilot otherwise does in the cockpit from three places at once: the minima
 /// table for the category and the line being flown, the plate's notes for the temperature and altimeter

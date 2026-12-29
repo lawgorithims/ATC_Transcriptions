@@ -20,13 +20,15 @@ final class TranscriptionGateTests: XCTestCase {
         Bundle(for: AppModel.self).infoDictionary ?? [:]
     }
 
-    /// The mic string must be present exactly when transcription is compiled in.
+    /// The mic string must be present exactly when a microphone feature (transcription OR the engine
+    /// listener) is compiled in.
     func testMicrophoneUsageDescriptionMatchesTheGate() {
         let declared = info["NSMicrophoneUsageDescription"] as? String
-        if Features.transcription {
+        if Features.microphoneCompiledIn {
             XCTAssertNotNil(
                 declared,
-                "COMMSIGHT_TRANSCRIPTION is defined but Info.plist has no NSMicrophoneUsageDescription. "
+                "A microphone feature (COMMSIGHT_TRANSCRIPTION or OBELISK_ENGINE_LISTENER) is defined but "
+                + "Info.plist has no NSMicrophoneUsageDescription. "
                 + "Requesting mic permission without it TERMINATES the app. Restore the key in the "
                 + "transcription block of project.yml and re-run xcodegen.")
             XCTAssertFalse(
@@ -36,7 +38,7 @@ final class TranscriptionGateTests: XCTestCase {
         } else {
             XCTAssertNil(
                 declared,
-                "Transcription is gated OFF but Info.plist still declares NSMicrophoneUsageDescription. "
+                "Both microphone features are gated OFF but Info.plist still declares NSMicrophoneUsageDescription. "
                 + "A public beta that asks for microphone access for a feature no screen exposes is a "
                 + "documented App Review rejection. Remove the key from the transcription block in "
                 + "project.yml.")
@@ -44,19 +46,22 @@ final class TranscriptionGateTests: XCTestCase {
     }
 
     /// The `audio` background mode exists only to keep transcription running when backgrounded.
+    /// The engine listener deliberately stops in the background (battery), so it does not need the
+    /// mode, and an engine-only build must not declare a background mode nothing uses.
     func testAudioBackgroundModeMatchesTheGate() {
         let modes = (info["UIBackgroundModes"] as? [String]) ?? []
-        if Features.transcription {
+        XCTAssertEqual(Features.backgroundAudioCompiledIn, Features.transcription)
+        if Features.backgroundAudioCompiledIn {
             XCTAssertTrue(
                 modes.contains("audio"),
-                "COMMSIGHT_TRANSCRIPTION is defined but UIBackgroundModes lacks `audio`, so a session "
+                "Transcription is compiled in but UIBackgroundModes lacks `audio`, so a session "
                 + "started before backgrounding is suspended mid-transmission.")
         } else {
             XCTAssertFalse(
                 modes.contains("audio"),
-                "Transcription is gated OFF but UIBackgroundModes still declares `audio`. Nothing can "
-                + "start an audio session in this build (AppModel.start() is unreachable), so the "
-                + "entitlement is unused — and App Review asks what it is for.")
+                "Transcription is gated OFF but UIBackgroundModes still declares `audio`. Nothing keeps "
+                + "audio running in the background in this build (the engine listener stops when the app "
+                + "leaves the screen), so the mode is unused — and App Review asks what it is for.")
         }
     }
 
@@ -80,6 +85,23 @@ final class TranscriptionGateTests: XCTestCase {
                            + "in a system permission dialog, so it is the one piece of hidden-feature copy "
                            + "a beta tester is guaranteed to read.")
         }
+    }
+
+    /// An engine-listener-only build must ask for the microphone in engine terms. The purpose string
+    /// is the one piece of copy every tester reads, in a system dialog, and a string about
+    /// transcribing ATC would both advertise a compiled-out feature and misdescribe what the app does
+    /// with the audio (App Review guideline 5.1.1 wants the purpose string to say what it is for).
+    func testMicrophoneStringDescribesTheEngineListenerWhenItIsTheOnlyMicFeature() throws {
+        try XCTSkipIf(!Features.engineListener || Features.transcription,
+                      "only meaningful for an engine-listener-only build")
+        let s = (info["NSMicrophoneUsageDescription"] as? String ?? "").lowercased()
+        XCTAssertTrue(s.contains("engine"), "mic purpose string should describe listening to the engine: \"\(s)\"")
+        XCTAssertFalse(s.contains("transcrib"), "mic purpose string advertises compiled-out transcription: \"\(s)\"")
+    }
+
+    /// `microphoneCompiledIn` is the OR of the two gates, nothing more.
+    func testMicrophoneGateIsTheOrOfTheFeatureGates() {
+        XCTAssertEqual(Features.microphoneCompiledIn, Features.transcription || Features.engineListener)
     }
 
     /// Guards the list the other tests iterate, so adding a key without a test is caught.

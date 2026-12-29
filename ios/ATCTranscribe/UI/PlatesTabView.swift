@@ -18,6 +18,8 @@ struct PlatesTabView: View {
     @State private var plate: AirportProcedure?     // the plate open full-screen
     @State private var searchActive = false         // drives `.searchable` focus so we can dismiss it on tab-leave
     @State private var showFlightBag = false
+    @State private var showFARAIM = false
+    @State private var showAsk = false
     @State private var rankingAirport: String?      // the binder whose approaches are ranked by minima
     @State private var nearbyBinders: [String] = []  // nearest charted fields, recomputed as the GPS fix moves
     @State private var lastNearbyCoord: Coord?       // movement gate for the (off-main) nearby scan
@@ -98,7 +100,18 @@ struct PlatesTabView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     FlightBagButton(bag: model.plateBag, accent: model.palette.accent) { showFlightBag = true }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showAsk = true } label: { Image(systemName: "text.bubble") }
+                        .accessibilityLabel("Ask the FAR/AIM")
+                        .accessibilityIdentifier("ask")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showFARAIM = true } label: { Text("FAR/AIM").font(.dsLabelBold) }
+                        .accessibilityIdentifier("faraim")
+                }
             }
+            .sheet(isPresented: $showFARAIM) { FARAIMSheet().environmentObject(model) }
+            .sheet(isPresented: $showAsk) { AssistantSheet().environmentObject(model) }
             // The binder is a PUSHED destination → automatic "‹ Binders" back button + edge-swipe-back.
             .navigationDestination(for: String.self) { apt in
                 binderDetail(apt)

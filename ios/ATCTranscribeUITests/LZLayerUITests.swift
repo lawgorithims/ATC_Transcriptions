@@ -7,7 +7,7 @@ import XCTest
 /// maths: the energy engine and the map DRAWING what it produced are separate failures, and during
 /// development the second one could not be checked by hand. The Simulator's own location supplies a
 /// position with no usable altitude, a glide has nothing to spend without one, and the app's flight
-/// simulator refuses to arm without an activated approach — so there was no way to put an aeroplane at
+/// simulator refuses to arm without an activated approach — so there was no way to put an airplane at
 /// a height over known terrain and watch the bands appear. `--hold-ownship` (DEBUG-only) is that way,
 /// and `layers-lz-energy-status` reports how many band polygons the map's shape source actually
 /// accepted, so a footprint that computes but never reaches the map fails here instead of passing.
@@ -48,7 +48,7 @@ final class LZLayerUITests: XCTestCase {
         return app
     }
 
-    /// Both LZ layers on, developer diagnostics unlocked, and an aeroplane held over Las Cruces.
+    /// Both LZ layers on, developer diagnostics unlocked, and an airplane held over Las Cruces.
     private func launchHeldOverKLRU(alt: String? = nil) -> XCUIApplication {
         launch(["-atc.diagnosticsEnabled", "YES",
                 "-atc.map.lz", "YES",
@@ -308,7 +308,7 @@ final class LZLayerUITests: XCTestCase {
 
     // MARK: - the energy layer, actually drawing
 
-    /// THE case this suite was written for. An aeroplane held at 16,000 ft over Las Cruces, both
+    /// THE case this suite was written for. An airplane held at 16,000 ft over Las Cruces, both
     /// layers on: the status line must report a real footprint AND a positive count of band polygons
     /// the map accepted. A field that computes but never reaches the shape source fails right here.
     func testEnergyBandsComputeAndReachTheMap() throws {
@@ -512,7 +512,7 @@ final class LZLayerUITests: XCTestCase {
 
         // AN EMPTY LIST HERE IS MISSING DATA, NOT A SHORT SEARCH — and the guard above does not
         // catch it. That one fires on "no .lzpack", i.e. NOTHING installed. A Simulator holding
-        // some OTHER cell sails past it: the search runs, covers nowhere near the aeroplane, and
+        // some OTHER cell sails past it: the search runs, covers nowhere near the airplane, and
         // returns nothing. That is what was happening here — the only pack installed was n32w112
         // (Arizona) while this test holds over KLRU (32.2894/-106.9219), which needs n33w107. The
         // name marks a cell's NORTH-WEST corner and it runs one degree SOUTH, so n33w107 reaches

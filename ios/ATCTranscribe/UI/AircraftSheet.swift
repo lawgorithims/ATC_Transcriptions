@@ -10,10 +10,10 @@ struct AircraftSheet: View {
     let profile: AircraftProfile
     /// Whether saving also FILES this aircraft on the flight plan.
     ///
-    /// True from the flight-plan strip, where picking an aeroplane means flying it. False from the
+    /// True from the flight-plan strip, where picking an airplane means flying it. False from the
     /// hangar list, where the pilot is correcting their records and the filed plan must not change
     /// under them — see `AppModel.updateAircraft`, and the one exception it makes for a corrected
-    /// tail number on the aeroplane already filed.
+    /// tail number on the airplane already filed.
     var filesOnSave = true
 
     @State private var callsign = ""
@@ -33,6 +33,14 @@ struct AircraftSheet: View {
     @State private var turnbackPractised = false
     @State private var turnbackDate = Date()
     @State private var showPicker = false
+    @State private var describesPowerplant = false
+    @State private var engineCount = 1
+    @State private var cylinders = 4
+    @State private var propBlades = 2
+    @State private var gearRatioText = ""
+    @State private var rpmMinText = ""
+    @State private var rpmMaxText = ""
+    @State private var induction = PowerplantSpec.Induction.carbureted
     /// Which catalogue entry filled the form, so the sheet can say where the numbers came from.
     ///
     /// DELIBERATELY NOT CLEARED ON EDIT. Editing one field does not change the provenance of the
@@ -88,7 +96,7 @@ struct AircraftSheet: View {
                             }
                             .accessibilityIdentifier("aircraft-is-rotorcraft")
                             Text(isRotorcraft
-                                 ? "Autorotation descends far more steeply than any aeroplane but "
+                                 ? "Autorotation descends far more steeply than any airplane but "
                                    + "touches down in a fraction of the ground, so the landing "
                                    + "distance below is replaced with a rotorcraft minimum of about "
                                    + "\(Int(LZSiteFinder.rotorcraftBookFt)) ft — not by your POH "
@@ -135,6 +143,7 @@ struct AircraftSheet: View {
                         }
                     }
                     turnbackCard(p)
+                    powerplantCard(p)
                     Card(title: isRotorcraft ? "Landing (rotorcraft minimum used instead)" : "Landing") {
                         VStack(alignment: .leading, spacing: 10) {
                             labeled("Approach speed", "kts Vref — e.g. 62", $vRefText, keyboard: .numberPad)
@@ -221,6 +230,30 @@ struct AircraftSheet: View {
         turnbackDAText = profile.turnbackSetAtDensityAltitudeFt.map(String.init) ?? ""
         turnbackPractised = profile.turnbackSetOn != nil
         turnbackDate = profile.turnbackSetOn ?? Date()
+        let pp = profile.powerplant ?? PowerplantSpec()
+        describesPowerplant = profile.powerplant != nil
+        engineCount = pp.engineCount
+        cylinders = pp.cylinders
+        propBlades = pp.propBlades
+        gearRatioText = pp.gearRatio == 1.0 ? "" : String(format: "%g", pp.gearRatio)
+        rpmMinText = String(pp.rpmMin)
+        rpmMaxText = String(pp.rpmMax)
+        induction = pp.induction
+    }
+
+    /// The form's engine description, or nil when it is switched off or out of range. Out of range
+    /// stays nil rather than clamped: a listener told the wrong cylinder count looks for the engine
+    /// in the wrong place, which is worse than not listening.
+    private func powerplantFromForm() -> PowerplantSpec? {
+        guard describesPowerplant else { return nil }
+        let defaults = PowerplantSpec()
+        let ratio = Double(gearRatioText.replacingOccurrences(of: ",", with: ".")) ?? 1.0
+        let spec = PowerplantSpec(engineCount: engineCount, cylinders: cylinders, propBlades: propBlades,
+                                  gearRatio: ratio,
+                                  rpmMin: Int(rpmMinText.filter(\.isNumber)) ?? defaults.rpmMin,
+                                  rpmMax: Int(rpmMaxText.filter(\.isNumber)) ?? defaults.rpmMax,
+                                  induction: induction)
+        return spec.isValid ? spec : nil
     }
 
     /// Persist through the model (add-or-update by id) and fly the aircraft.
@@ -247,7 +280,7 @@ struct AircraftSheet: View {
         updated.isRotorcraft = isRotorcraft ? true : nil
         updated.waterOps = waterOps
         // The pilot's own turn-back number. Out of band → nil (= "land ahead"), never a guess: below
-        // 300 ft no light aeroplane turns back; above 3,000 ft it is no longer a takeoff decision.
+        // 300 ft no light airplane turns back; above 3,000 ft it is no longer a takeoff decision.
         updated.turnbackMinimumFtAGL = isRotorcraft ? nil
             : Int(turnbackText.filter(\.isNumber)).flatMap { $0 >= 300 && $0 <= 3_000 ? $0 : nil }
         let da = Int(turnbackDAText.filter { $0.isNumber || $0 == "-" })
@@ -255,9 +288,10 @@ struct AircraftSheet: View {
             : da.flatMap { $0 >= -2_000 && $0 <= 15_000 ? $0 : nil }
         updated.turnbackSetOn = (updated.turnbackMinimumFtAGL != nil && turnbackPractised) ? turnbackDate : nil
         // ⚠️ A ROTORCRAFT CARRIES NO FIXED-WING LANDING DISTANCE. Autorotation touches down in a
-        // fraction of the ground an aeroplane needs, so keeping a book over-50-ft figure here would
+        // fraction of the ground an airplane needs, so keeping a book over-50-ft figure here would
         // make the landability layer demand a runway's worth of open ground from a helicopter.
         if isRotorcraft { updated.landingOver50Ft = nil }
+        updated.powerplant = powerplantFromForm()
         if filesOnSave { model.saveAircraft(updated) } else { model.updateAircraft(updated) }
         dismiss()
     }
@@ -297,6 +331,55 @@ struct AircraftSheet: View {
                 }
             }
         }
+    }
+
+    /// Engines and props, for the engine-sound listener. Off by default: nothing is assumed.
+    private func powerplantCard(_ p: Palette) -> some View {
+        Card(title: "Engine & prop") {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: $describesPowerplant) {
+                    Text("Describe engine for the engine-sound listener").font(.dsLabel)
+                        .foregroundStyle(p.text)
+                }
+                .tint(p.accent)
+                .accessibilityIdentifier("aircraft-powerplant-toggle")
+                if describesPowerplant {
+                    segmented("Engines", $engineCount, PowerplantSpec.allowedEngineCounts, "aircraft-engine-count")
+                    segmented("Cylinders", $cylinders, PowerplantSpec.allowedCylinders, "aircraft-cylinders")
+                    segmented("Prop blades", $propBlades, Array(PowerplantSpec.bladeRange), "aircraft-prop-blades")
+                    labeled("Gear ratio", "prop ÷ crank RPM — blank = direct drive", $gearRatioText,
+                            keyboard: .decimalPad)
+                    labeled("Idle RPM", "e.g. 600", $rpmMinText, keyboard: .numberPad)
+                    labeled("Redline RPM", "e.g. 2700", $rpmMaxText, keyboard: .numberPad)
+                    Picker(selection: $induction) {
+                        ForEach(PowerplantSpec.Induction.allCases) { Text($0.title).tag($0) }
+                    } label: {
+                        Text("Induction").font(.dsLabel).foregroundStyle(p.text)
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("aircraft-induction")
+                }
+                Text(describesPowerplant && powerplantFromForm() == nil
+                     ? "These numbers are out of range, so the listener stays off for this aircraft. "
+                       + "Gear ratio is 0.35–1.0 (blank for direct drive); idle must be below redline."
+                     : "The listener uses cylinder and blade counts to tell the engine's normal tones "
+                       + "from the ones a rough-running cylinder adds. Gear ratio matters only for "
+                       + "geared engines such as the GTSIO-520 (0.667) or Rotax 912 (0.412).")
+                    .font(.dsLabelS).foregroundStyle(p.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func segmented(_ label: String, _ value: Binding<Int>, _ options: [Int],
+                           _ identifier: String) -> some View {
+        Picker(selection: value) {
+            ForEach(options, id: \.self) { Text(String($0)).tag($0) }
+        } label: {
+            Text(label).font(.dsLabel).foregroundStyle(model.palette.text)
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier(identifier)
     }
 
     /// What changes when the pilot picks a water configuration. Says what the app will DO, not

@@ -37,7 +37,7 @@ final class LZExtentScoringTests: XCTestCase {
 
     /// A C172 (~1250 ft over 50) needs about 572 m of unprepared run. The cap must be absent well
     /// above that, biting below it, and the ground excluded well below.
-    func testTheCapCurveMatchesTheAeroplane() throws {
+    func testTheCapCurveMatchesTheAirplane() throws {
         let r = try rules(over50: 1250)
         XCTAssertEqual(r.requiredRunM, 1250 * 0.3048 * 1.5, accuracy: 1.0)
 
@@ -50,25 +50,25 @@ final class LZExtentScoringTests: XCTestCase {
     }
 
     /// SATURATION IS NOT A LENGTH. 255 means "at least 2550 m"; reading it as exactly 2550 m would
-    /// cap an aeroplane needing more than that on ground which is effectively unbounded.
-    func testSaturatedExtentNeverCapsEvenForALongLandingAeroplane() throws {
+    /// cap an airplane needing more than that on ground which is effectively unbounded.
+    func testSaturatedExtentNeverCapsEvenForALongLandingAirplane() throws {
         let heavy = try rules(over50: 6000)          // needs ~2743 m, more than 2550
         XCTAssertGreaterThan(heavy.requiredRunM, LZPack.extentMetres(254))
         XCTAssertEqual(heavy.extentCap[Int(LZPack.extentSaturated)], LZCompiledRuleset.scoreMax,
                        "'more room than anything can use' was treated as a hard 2550 m")
     }
 
-    /// The same ground is a different answer for a different aeroplane — the murphy contract, now
+    /// The same ground is a different answer for a different airplane — the murphy contract, now
     /// applied to room as well as to surface.
-    func testTheSameGroundVetoesForOneAeroplaneAndNotAnother() throws {
+    func testTheSameGroundVetoesForOneAirplaneAndNotAnother() throws {
         let cub = try rules(over50: 500)             // needs ~229 m
         let twin = try rules(over50: 3400)           // needs ~1554 m
         let fourHundredMetres = raw(400)
 
         let cubVeto = cub.extentVetoAtOrBelow.map { fourHundredMetres <= $0 } ?? false
         let twinVeto = twin.extentVetoAtOrBelow.map { fourHundredMetres <= $0 } ?? false
-        XCTAssertFalse(cubVeto, "400 m is ample for a 500 ft-over-50 aeroplane")
-        XCTAssertTrue(twinVeto, "400 m is far too short for a 3400 ft-over-50 aeroplane")
+        XCTAssertFalse(cubVeto, "400 m is ample for a 500 ft-over-50 airplane")
+        XCTAssertTrue(twinVeto, "400 m is far too short for a 3400 ft-over-50 airplane")
     }
 
     /// Zero is a MEASUREMENT — no open ground here — and its exclusion belongs to the surface class,
@@ -80,13 +80,13 @@ final class LZExtentScoringTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(vetoAt, 1, "the veto threshold must exclude zero")
     }
 
-    /// The threshold scales with the aeroplane, monotonically.
-    func testAVeryShortLandingAeroplaneIsVetoedOnLessGround() throws {
+    /// The threshold scales with the airplane, monotonically.
+    func testAVeryShortLandingAirplaneIsVetoedOnLessGround() throws {
         let short = try rules(over50: 600)
         let long = try rules(over50: 4000)
         let a = try XCTUnwrap(short.extentVetoAtOrBelow)
         let b = try XCTUnwrap(long.extentVetoAtOrBelow)
-        XCTAssertLessThan(a, b, "the longer-landing aeroplane must be vetoed on more ground")
+        XCTAssertLessThan(a, b, "the longer-landing airplane must be vetoed on more ground")
     }
 
     // MARK: - backward compatibility
@@ -119,7 +119,7 @@ final class LZExtentScoringTests: XCTestCase {
         XCTAssertEqual(withModel.roughLUT, without.roughLUT)
     }
 
-    /// The signature must move with the required run, or changing aeroplane re-compiles a different
+    /// The signature must move with the required run, or changing airplane re-compiles a different
     /// cap table and the map serves the previous one's cached tiles.
     func testTheSignatureFollowsTheRequiredRun() throws {
         XCTAssertNotEqual(try rules(over50: 800).signature, try rules(over50: 3000).signature)

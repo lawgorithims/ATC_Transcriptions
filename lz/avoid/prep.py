@@ -58,7 +58,7 @@ def _new_gpkg(path, name, gtype):
 
 
 def prep_lines():
-    """Overhead lines only (underground ones cannot snag an aeroplane), clipped near CONUS."""
+    """Overhead lines only (underground ones cannot snag an airplane), clipped near CONUS."""
     src = ogr.Open(os.path.join(C.SHARED, "hifld_lines.parquet"))
     lyr = src.GetLayer(0)
     tx = osr.CoordinateTransformation(_srs(4326), _srs(3857))

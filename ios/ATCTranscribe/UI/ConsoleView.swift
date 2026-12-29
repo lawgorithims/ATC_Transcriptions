@@ -151,9 +151,10 @@ struct ConsoleView: View {
         // `save()` or `discard()`, so the flight stays in the pending slot on disk and silently
         // reappears at the NEXT launch — which reads, to the pilot who just flew it, exactly like the
         // logbook having dropped their flight. Save and Discard are the only two outcomes, and both
-        // are one tap away.
+        // are one tap away — plus, over a LIVE recording, the X that closes it and keeps recording
+        // (nothing pending is left behind then: the recorder has not stopped).
         .sheet(item: $model.pendingLoggedFlight) { flight in   // recording stopped → save-to-logbook prompt
-            SaveFlightSheet(flight: flight).environmentObject(model)
+            SaveFlightSheet(flight: flight, live: model.flightRecorder.isRecording).environmentObject(model)
                 .interactiveDismissDisabled()
         }
         // The pulsing search highlight lives only while ITS object card is the active probe. When that card
@@ -310,10 +311,18 @@ struct ConsoleView: View {
                     }
                     .transition(Self.barTransition)
                 }
+                // Rain about to start over the aircraft. Below the storm warning (the model already hides
+                // it while one is up) and above the awareness banners: it has a time on it.
+                if let rain = model.rainNowcastBanner {
+                    RainNowcastBanner(result: rain, palette: model.palette,
+                                      onOpen: { model.openOwnshipRainCard() },
+                                      onDismiss: { model.dismissRainBanner() })
+                        .transition(Self.barTransition)
+                }
                 if let sug = model.efbSuggestion { efbSuggestionBanner(sug) }
                 if let hz = model.hazardAlert, !hz.isEmpty { hazardBanner(hz) }
                 // A SIMULATED position outranks every other advisory in this stack: any of them may be
-                // read as describing the aeroplane, and while this is armed none of them do.
+                // read as describing the airplane, and while this is armed none of them do.
                 SimulatedGPSBanner(deviceLocation: model.deviceLocation, palette: model.palette) {
                     model.disarmSimulator()
                 }
@@ -744,7 +753,7 @@ struct ConsoleView: View {
             // A glidepath is the one place that keeps the STRICTEST gate. `presentPosition` now admits
             // a coarse fix — it is the right position, just a fuzzy one, and refusing it blanked half
             // the app during an ordinary signal dip — but vertical error is exactly what this view is
-            // about, and a receiver the monitor has called unreliable must not place the aeroplane on
+            // about, and a receiver the monitor has called unreliable must not place the airplane on
             // a glidepath and colour it green. Hence `isTrustedForGuidance` here and not there.
             guard model.gpsIntegrity.isTrustedForGuidance || model.stratuxOwnshipTrusted,
                   let alt = readout.altitudeFtMSL, alt.isFinite else { return nil }
@@ -1053,7 +1062,7 @@ struct TopBar: View {
         // identical control (`MapChrome.nrstButton`) that armed the same thing; the pilot reported
         // them as duplicates and asked for one, in this bar. NRST is the label every panel-mount GPS
         // has used for decades — a triangle says "something is wrong", which is not what a pilot is
-        // choosing when they press it; they are asking where to put the aeroplane down.
+        // choosing when they press it; they are asking where to put the airplane down.
         //
         // ⚠️ IT IS 44pt WIDE, ON A BAR THIS FILE ALREADY DOCUMENTS AS OVER BUDGET. Measured, the
         // EFB-only compact bar is ~358pt of the 402pt iPhone 17 Pro window, so the 14pt this adds
@@ -1530,7 +1539,7 @@ struct FlightPlanBar: View {
                 }
                 .accessibilityIdentifier("aircraft-edit-selected")
             }
-            // ⚠️ THE REASON THIS ENTRY EXISTS. "Edit …" above reaches the FILED aeroplane only, so
+            // ⚠️ THE REASON THIS ENTRY EXISTS. "Edit …" above reaches the FILED airplane only, so
             // every other one in the hangar could be edited solely by selecting it first — and
             // selecting rewrites the plan's callsign and type. Correcting a landing distance meant
             // changing the flight plan. This opens the hangar, which edits without filing.

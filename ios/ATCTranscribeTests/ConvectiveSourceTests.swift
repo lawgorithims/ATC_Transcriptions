@@ -267,7 +267,7 @@ final class SevereWarningParserTests: XCTestCase {
     /// ⚠️ 270DEG IS WHERE THE STORM IS COMING FROM. Checked against each warning's own prose across 12
     /// live warnings: `227DEG` with "moving northeast", `253DEG` with "moving east" — the FROM reading
     /// matched 12 of 12, and the TOWARD reading would have given southwest and west-southwest. A sign
-    /// slip here makes the alert fire for the aeroplane behind the storm and stay silent for the one
+    /// slip here makes the alert fire for the airplane behind the storm and stay silent for the one
     /// flying in.
     func testTheMotionBearingIsAFromDirection() throws {
         let c = try XCTUnwrap(SevereWarningParser.cells(Data(rapides.utf8)).first)

@@ -13,7 +13,7 @@ import XCTest
 /// # Two frames, because they sell different things
 ///
 /// **Enroute** is the whole panel working at once: the filed route, radar cells across it, ADS-B
-/// traffic, the flown track, and the glide footprint the aeroplane could still reach if the engine
+/// traffic, the flown track, and the glide footprint the airplane could still reach if the engine
 /// stopped. **Approach** is the one capability a pilot recognises instantly — the approach plate
 /// itself georeferenced onto the moving map, with its published fixes flown as the active route.
 ///
@@ -24,7 +24,7 @@ import XCTest
 ///    rotated before launch, so the frame arrives a quarter turn off and `Tools/promo_capture.sh`
 ///    turns it back. Do not "fix" that by testing the framebuffer's width against its height — the
 ///    framebuffer IS landscape while its contents are not, which passed a sideways frame once.
-///  * **Framed by the aeroplane, not by arguments.** `--chart-center`/`--chart-span` look exactly
+///  * **Framed by the airplane, not by arguments.** `--chart-center`/`--chart-span` look exactly
 ///    right and are read by `ChartMapView` alone, which is the classic MKMapView engine; the app
 ///    defaults to MapLibre and ignores them. Passing them produced the whole United States at globe
 ///    zoom with "Zoom in to load the chart here" across it.
@@ -49,7 +49,7 @@ final class PromoArtCaptureTests: XCTestCase {
             "--demo-storms",            // radar cells + convective, live pollers suppressed
             "--demo-hazards",           // EONET events on the same corridor
             "--demo-traffic",           // seeded ADS-B contacts, both live feeds held off
-            "--demo-track",             // the flown trail behind the aeroplane
+            "--demo-track",             // the flown trail behind the airplane
             "-atc.map.lzEnergy", "YES", // the glide footprint
             // ⚠️ FL390, AND THE REASON IS THE OPPOSITE OF THE OBVIOUS ONE. 16,000 ft was tried
             // first, on the theory that a flight-level footprint would be wider than the frame. It

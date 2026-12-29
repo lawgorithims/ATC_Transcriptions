@@ -990,7 +990,7 @@ final class AppModel: ObservableObject {
     }
 
     /// The national "where not to go" map (`AvoidMap`). On by default: it draws only once the pilot has
-    /// downloaded it, and it only ever says where NOT to put an aeroplane down.
+    /// downloaded it, and it only ever says where NOT to put an airplane down.
     @Published var showAvoidMap = (UserDefaults.standard.object(forKey: "atc.map.avoid") as? Bool) ?? true {
         didSet { UserDefaults.standard.set(showAvoidMap, forKey: "atc.map.avoid") }
     }
@@ -1426,6 +1426,30 @@ final class AppModel: ObservableObject {
         }
     }
     private var radarCellService: MRMSEchoTopService!
+
+    // Rain in the next hour, read off MRMS reflectivity and extrapolated along the measured echo motion.
+    // Ownship is polled; any tapped point is answered on demand through `rainNowcast(at:)`. See
+    // `RainNowcastService` for the data cost (~1 MB per refresh, ~12 MB/hour) and `RainNowcast` for the
+    // method. Defaults ON: it is passive (a card row and an advisory banner), US-only, and has its own switch.
+    @Published var rainNowcastEnabled =
+        UserDefaults.standard.object(forKey: "atc.wx.rainnowcast") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(rainNowcastEnabled, forKey: "atc.wx.rainnowcast")
+            guard didFinishInit, rainNowcastEnabled != oldValue else { return }
+            if !rainNowcastEnabled { ownshipRainNowcast = nil }
+            syncRainNowcast()
+        }
+    }
+    @Published private(set) var ownshipRainNowcast: RainNowcast.Result?
+    /// The start minute the pilot dismissed the banner for. Re-arms once the forecast stops calling for a
+    /// start (rain arrived, or the threat went away), so the NEXT shower still gets a banner.
+    @Published private var rainBannerDismissed = false
+    private var rainNowcastService: RainNowcastService!
+    private var lastRainNowcastCenter: Coord?
+    private static let rainNowcastRecentreNm: Double = 5
+    /// Banner lead time: rain forecast to start within this many minutes, and not already raining.
+    static let rainBannerLeadMin = 15
+
     /// Ownship position last handed to the MRMS poller. Coarser than the alert's own recompute edge —
     /// the service only needs to know when the aircraft is leaving the window it decoded.
     private var lastRadarCellCenter: Coord?
@@ -1708,6 +1732,10 @@ final class AppModel: ObservableObject {
                 Task { @MainActor in self?.radarCellStatus = status }
             })
 
+        rainNowcastService = RainNowcastService(onOwnship: { [weak self] result in
+            Task { @MainActor in self?.applyOwnshipRainNowcast(result) }
+        })
+
         if diagnosticRecovered {
             NSLog("Obelisk: restored the real flight plan after an interrupted test bench.")
         }
@@ -1747,13 +1775,13 @@ final class AppModel: ObservableObject {
             flightPlan = FlightPlan(departure: "KBOS", destination: "KPVD",   // auto-frames zoomed-in over
                                     route: ["BOS", "PVD"])                     // Boston Class B + Providence Class C
         }
-        // QA/UI-test: park a simulated aeroplane at a point and height and hold it there
+        // QA/UI-test: park a simulated airplane at a point and height and hold it there
         // (`--hold-ownship 32.2894 -106.9219 16000`). The Simulator's own location supplies a position
         // with NO usable altitude, so every layer that spends height — the glide footprint above all —
         // is untestable there; this is the only way to drive one deterministically.
         //
         // DEBUG ONLY, on purpose. Every other launch affordance here opens a screen; this one publishes
-        // a POSITION, and a position the aeroplane is not at is the one piece of wrong information this
+        // a POSITION, and a position the airplane is not at is the one piece of wrong information this
         // app must never be able to show a pilot. Release builds do not contain this branch at all.
         // (`isSimulating` is published throughout regardless, so even here it is never mistaken for
         // real — see `DeviceLocation.holdSimulation`.)
@@ -1763,7 +1791,7 @@ final class AppModel: ObservableObject {
             let here = Coord(lat: lat, lon: lon)
             // Optional TRACK and GROUND SPEED, e.g. `--hold-ownship 37.21 -90.42 16000 30 300`.
             // Added for the convective alert, which has two branches: with no velocity it can only test
-            // where the aeroplane IS, so the projection — the half that warns BEFORE the storm, and the
+            // where the airplane IS, so the projection — the half that warns BEFORE the storm, and the
             // whole point of the feature — was undrivable in the running app and testable only in
             // isolation. A non-numeric next argument (the following flag) simply reads as absent.
             let track = (i + 4 < args.count) ? Double(args[i + 4]) : nil
@@ -1842,7 +1870,7 @@ final class AppModel: ObservableObject {
         // screenshot/UI-test: seed synthetic storm cells on the demo corridor and switch both alert
         // sources on. `demoStormMode` suppresses the two live pollers (see `syncConvective` and
         // `syncRadarCells`) so a real AWC or MRMS fetch cannot land on top of them mid-screenshot.
-        // Pair with `--hold-ownship 42.5 -77.0 39000 270 300` to put an aeroplane on a track into one
+        // Pair with `--hold-ownship 42.5 -77.0 39000 270 300` to put an airplane on a track into one
         // of them; without a position the alert has nothing to project and the cells draw unemphasised.
         if args.contains("--demo-storms") {
             demoStormMode = true
@@ -1865,7 +1893,7 @@ final class AppModel: ObservableObject {
             aircraft = Aircraft.demoTargets()
             aircraftUpdatedAt = Date()
         }
-        // screenshot/demo: the flown track behind the aeroplane (`--demo-track`). Laid back along
+        // screenshot/demo: the flown track behind the airplane (`--demo-track`). Laid back along
         // the reciprocal of `--hold-ownship`'s track, because a held position has no history of its
         // own — see `Breadcrumb.demoTrail`. Without hold-ownship there is nothing to anchor it to,
         // so it does nothing rather than inventing a position.
@@ -1878,7 +1906,7 @@ final class AppModel: ObservableObject {
         // screenshot/demo: file the ILS 08L approach into KATL as the active plan (`--demo-approach`),
         // so the route drawn on the chart is the approach being flown rather than an enroute leg.
         // Pair with `--preview-plate KATL 00026IL8L.PDF`, which puts the plate itself on the map, and
-        // with `--hold-ownship 33.649 -84.60 3000 95 150` to sit the aeroplane on final between BAZAR
+        // with `--hold-ownship 33.649 -84.60 3000 95 150` to sit the airplane on final between BAZAR
         // and SCHEL. The four fixes are the published ones, west to east down the 095 course.
         if args.contains("--demo-approach") {
             flightPlan = FlightPlan(departure: "KCLT", destination: "KATL",
@@ -3445,7 +3473,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Everything that must hold before a fake position may be published. The bar is deliberately
-    /// "could this possibly be a real aeroplane?", not "is a real fix present" — a pilot at a desk has a
+    /// "could this possibly be a real airplane?", not "is a real fix present" — a pilot at a desk has a
     /// perfectly good fix and must still be able to test, while an aircraft taxiing must be refused.
     func simulatorRefusal() -> SimRefusal? {
         if !diagnosticsEnabled { return .diagnosticsOff }
@@ -3799,7 +3827,17 @@ final class AppModel: ObservableObject {
             return
         }
         if flightRecorder.isRecording {
-            finishRecording(flightRecorder.stopRecording())
+            // ⚠️ THE SHEET OPENS OVER A RECORDING THAT IS STILL RUNNING. REC sits among the map
+            // controls, and stopping on the first tap meant a stray touch ended the flight with no
+            // way back — the sheet offered only Save or Discard (reported: "what if I clicked it by
+            // accident and just want to go back to the map"). Now the sheet's X is that way back
+            // (`keepRecording`), and only Save or Discard stops the recorder. A recording that
+            // caught nothing still stops at once and says so: there is nothing to go back to.
+            if let preview = flightRecorder.previewFlight() {
+                pendingLoggedFlight = preview
+            } else {
+                finishRecording(flightRecorder.stopRecording())
+            }
         } else {
             deviceLocation.start()
             flightRecorder.startRecording(aircraftCallsign: selectedAircraft?.callsign)
@@ -3819,6 +3857,41 @@ final class AppModel: ObservableObject {
         say("Nothing to save — no GPS fix was recorded for that flight.",
             icon: "location.slash", tone: .warn)
     }
+    /// The save sheet's X: close it and carry on recording, as if REC had never been tapped. Only
+    /// offered over a live recording; a recovered or already-stopped flight has nothing to return to.
+    func keepRecording() {
+        assert(flightRecorder.isRecording, "keepRecording: no live recording to go back to")
+        pendingLoggedFlight = nil
+    }
+
+    /// Log the flight with the pilot's edits. A live recording is closed off HERE rather than when
+    /// the sheet opened, so the minutes spent on the sheet are in the logbook too; a flight that was
+    /// already stopped (recovered after a crash) is saved as reviewed.
+    func saveFlight(_ reviewed: LoggedFlight, callsign: String, type: String, notes: String) {
+        var f = (flightRecorder.isRecording ? flightRecorder.stopRecording() : nil) ?? reviewed
+        f.aircraftCallsign = callsign.isEmpty ? nil : callsign
+        f.aircraftType = type.isEmpty ? nil : type
+        f.notes = notes
+        logbook.add(f)
+        flightRecorder.clearPendingSave()
+        pendingLoggedFlight = nil
+        assert(!flightRecorder.isRecording, "saveFlight: the recorder must be stopped")
+        // The sheet closing is not an answer. "Did my flight save?" was the reported doubt, and a
+        // dismissed sheet looks identical whether it saved or discarded — so it says which.
+        say("Flight saved to the logbook.", icon: "checkmark.circle", tone: .good)
+    }
+
+    /// Throw the flight away — stopping the recorder first if it is still running.
+    func discardFlight() {
+        if flightRecorder.isRecording { _ = flightRecorder.stopRecording() }
+        flightRecorder.clearPendingSave()
+        pendingLoggedFlight = nil
+        assert(!flightRecorder.isRecording, "discardFlight: the recorder must be stopped")
+        // Confirms the destructive choice took effect, for the same reason: the pilot who meant to
+        // save and hit the wrong one should find that out now and not at the next launch.
+        say("Flight discarded — not added to the logbook.", icon: "trash", tone: .neutral)
+    }
+
     /// Carry on recording into a flight the app died in the middle of. The trail, the distance and the
     /// stop list are already back in memory — this just restarts the sampler and lets it keep appending.
     func resumeRecoveredRecording() {
@@ -4223,16 +4296,16 @@ final class AppModel: ObservableObject {
     ///
     /// ⚠️ WHY THESE ARE TWO METHODS AND NOT A FLAG ON ONE. `saveAircraft` ends in
     /// `selectAircraft`, which overwrites the filed plan's callsign and aircraft type. That is right
-    /// when the pilot adds an aeroplane from the flight-plan strip — they added it to fly it — and
+    /// when the pilot adds an airplane from the flight-plan strip — they added it to fly it — and
     /// wrong when they correct a landing distance in a settings list, which would silently re-file
-    /// the plan for whichever aeroplane they happened to tap. Managing the hangar is not choosing
-    /// today's aeroplane, and a pilot mid-flight must be able to fix a typo without touching either.
+    /// the plan for whichever airplane they happened to tap. Managing the hangar is not choosing
+    /// today's airplane, and a pilot mid-flight must be able to fix a typo without touching either.
     ///
-    /// THE ONE CASE THE PLAN MUST STILL FOLLOW is a corrected tail number on the aeroplane that is
+    /// THE ONE CASE THE PLAN MUST STILL FOLLOW is a corrected tail number on the airplane that is
     /// already filed. `selectedAircraft` matches the plan to a profile BY CALLSIGN, not by id, so
     /// renaming "N8925T" to "N8925Q" would otherwise leave the plan pointing at a callsign no
     /// profile has: the strip's checkmark would vanish and the trip stats would quietly drop back to
-    /// "–" with nothing to explain it. Same aeroplane, corrected tail, so the plan is corrected too.
+    /// "–" with nothing to explain it. Same airplane, corrected tail, so the plan is corrected too.
     func updateAircraft(_ profile: AircraftProfile) {
         guard !profile.isEmpty else { return }                            // param check (rule 7)
         guard let i = aircraftProfiles.firstIndex(where: { $0.id == profile.id }) else {
@@ -4247,7 +4320,7 @@ final class AppModel: ObservableObject {
             selectAircraft(profile)        // carries a corrected tail onto the filed plan, + stats
         } else {
             // Cheap, and it covers the case where this edit changed WHICH profile the plan resolves
-            // to — a callsign edited to match the filed one hands the stats a different aeroplane.
+            // to — a callsign edited to match the filed one hands the stats a different airplane.
             refreshTripStats()
         }
     }
@@ -4736,12 +4809,74 @@ final class AppModel: ObservableObject {
             await service?.setCenter(here)
             await service?.sync(enabled: active)
         }
+        // Every edge that reconciles the echo-top poller (launch, foreground/background, thermal, plan)
+        // is also an edge for the rain nowcast, so it rides along rather than adding a call at each site.
+        syncRainNowcast()
+    }
+
+    private var rainNowcastActive: Bool {
+        scenePhaseActive && !thermalSerious && rainNowcastEnabled && !demoStormMode
+    }
+
+    func syncRainNowcast() {
+        let active = rainNowcastActive
+        let service = rainNowcastService
+        let here = active ? presentPosition : nil
+        lastRainNowcastCenter = here
+        Task {
+            await service?.setOwnship(here)
+            await service?.sync(enabled: active)
+        }
+    }
+
+    /// Keep the nowcast's ownship current. Finer than the echo-top edge: the answer is about THIS spot.
+    private func maybeRecentreRainNowcast() {
+        guard rainNowcastActive, let here = presentPosition else { return }
+        if let last = lastRainNowcastCenter,
+           Geo.nmBetween(last, here) < Self.rainNowcastRecentreNm { return }
+        lastRainNowcastCenter = here
+        let service = rainNowcastService
+        Task { await service?.setOwnship(here) }
+    }
+
+    /// The next hour at any point (card requests). Answered from cached radar when possible.
+    func rainNowcast(at coord: Coord) async -> RainNowcast.Result {
+        guard rainNowcastEnabled, let service = rainNowcastService else {
+            return .unavailable("Rain nowcast is off (Map layers)")
+        }
+        return await service.nowcast(at: coord)
+    }
+
+    private func applyOwnshipRainNowcast(_ result: RainNowcast.Result) {
+        guard rainNowcastEnabled else { return }
+        ownshipRainNowcast = result
+        if case .starts = result.status { return }
+        rainBannerDismissed = false               // re-arm for the next shower
+    }
+
+    /// What the console banner shows: a start inside the lead time, not dismissed, and never on top of
+    /// a storm warning, which is the advisory with a deadline.
+    var rainNowcastBanner: RainNowcast.Result? {
+        guard rainNowcastEnabled, !rainBannerDismissed, convectiveThreats.isEmpty,
+              let r = ownshipRainNowcast, case let .starts(inMin, _) = r.status,
+              inMin <= Self.rainBannerLeadMin else { return nil }
+        return r
+    }
+
+    func dismissRainBanner() { rainBannerDismissed = true }
+
+    /// Open the dropped-point card at the aircraft, whose Weather section carries the full hour.
+    func openOwnshipRainCard() {
+        guard let here = presentPosition else { return }
+        let obj = IdentifiedObject(kind: .userPoint, ident: UserPoint.token(here), coord: here, onRoute: false)
+        widgetStore.mapProbe = MapProbeResult(id: "rain-\(UUID().uuidString)", objects: [obj])
     }
 
     /// Hand the MRMS poller the ownship position when the aircraft has moved enough to matter. The
     /// service decides for itself whether that is far enough to re-window; this only keeps the main
     /// actor from awaiting an actor hop on every GPS tick.
     private func maybeRecentreRadarCells() {
+        maybeRecentreRainNowcast()
         guard radarCellsActive, let here = presentPosition else { return }
         if let last = lastRadarCellCenter,
            Geo.nmBetween(last, here) < Self.radarCellRecentreNm { return }

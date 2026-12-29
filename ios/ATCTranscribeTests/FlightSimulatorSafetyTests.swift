@@ -5,7 +5,7 @@ import XCTest
 ///
 /// This feature publishes a position that is not real, into the same publishers the ownship symbol, the
 /// AGL readout, the approach profile and the constraint checks all read. The whole reason it is
-/// acceptable to ship is that it cannot arm when a real aeroplane could be involved and cannot survive
+/// acceptable to ship is that it cannot arm when a real airplane could be involved and cannot survive
 /// anything that would let it come back unannounced. Those are the properties tested here — the ones
 /// that would otherwise only be discovered in an aircraft.
 @MainActor
@@ -99,14 +99,14 @@ final class FlightSimulatorSafetyTests: XCTestCase {
     }
 
     /// Ground speed is never scaled by the wall-clock multiplier — it is what the required-rate advisory
-    /// consumes, and inflating it would make the advisory describe an aeroplane nobody is flying.
+    /// consumes, and inflating it would make the advisory describe an airplane nobody is flying.
     func testTheSpeedMultiplierDoesNotInflateGroundSpeed() {
         let loc = DeviceLocation()
         guard let sim = Self.simulator(groundSpeedKt: 120) else { return XCTFail("fixture must be flyable") }
         loc.startSimulation(sim, speedMultiplier: 10)
         let published = loc.fix?.groundSpeedMps ?? 0
         XCTAssertEqual(published, 120 * 0.514444, accuracy: 0.5,
-                       "the clock may run fast; the aeroplane may not")
+                       "the clock may run fast; the airplane may not")
         loc.stopSimulation()
     }
 

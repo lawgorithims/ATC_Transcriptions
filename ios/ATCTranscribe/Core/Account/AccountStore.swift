@@ -48,7 +48,7 @@ import Foundation
 /// The reason is that the refresh carrying that 401 is one nobody requested: it fires at launch and
 /// on every `scenePhase == .active`, so an app backgrounded at altitude and reopened is the exact
 /// trigger. Today a sign-out costs no capability, so this is mostly a matter of not startling
-/// somebody who is flying an aeroplane. At M3 it stops being cosmetic, which is the other half of
+/// somebody who is flying an airplane. At M3 it stops being cosmetic, which is the other half of
 /// the condition stated above.
 @MainActor
 final class AccountStore: ObservableObject {

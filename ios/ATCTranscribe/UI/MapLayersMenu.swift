@@ -38,6 +38,8 @@ struct MapLayersPanel: View {
     let compact: Bool
     @EnvironmentObject var model: AppModel
     @AppStorage("atc.map.zoomControls") private var showZoomControls = true
+    /// The thunderstorm alert's explanation, shown only when the pilot taps its ⓘ (see `infoButton`).
+    @State private var showConvectiveInfo = false
     /// Observed so the "Clear rulers" row appears and counts correctly without reopening the menu.
     @ObservedObject private var rulerStore = MapRulerStore.shared
 
@@ -168,8 +170,12 @@ struct MapLayersPanel: View {
             layerToggle($model.showSmoke, "Smoke & satellite (NASA)", "smoke", p, id: "layer-smoke")
             layerToggle($model.showWxRadar, "Weather radar (precip)", "cloud.rain", p, id: "layer-radar")
             layerToggle($model.convectiveAlertsEnabled, "Thunderstorm alert",
-                        "cloud.bolt.rain", p, id: "layer-convective")
-            if model.convectiveAlertsEnabled {
+                        "cloud.bolt.rain", p, id: "layer-convective",
+                        info: $showConvectiveInfo, infoID: "layers-convective-info")
+            // Behind an ⓘ rather than always under the switch: at eight lines it was the bulkiest
+            // note on the panel (pilot request). It can be read with the alert off, too — the time to
+            // learn what it does is before turning it on.
+            if showConvectiveInfo {
                 // ⚠️ THIS NOTE GOT SHORTER WHEN THE MAP LAYER WAS ADDED, NOT LONGER, AND THAT
                 // WAS DELIBERATE. Every live layer in this panel carries prose like this, the
                 // column already runs to about two and a half screenfuls on a 13-inch iPad, and
@@ -200,6 +206,17 @@ struct MapLayersPanel: View {
                     .font(.dsLabelS).foregroundStyle(p.textDim)
                     .padding(.leading, 30)
                     .accessibilityIdentifier("layers-radarcells-note")
+            }
+            layerToggle($model.rainNowcastEnabled, "Rain in the next hour", "cloud.drizzle", p,
+                        id: "layer-rainnowcast")
+            if model.rainNowcastEnabled {
+                Text("Reads NOAA MRMS radar, measures which way the rain is moving, and gives start "
+                     + "and stop times for the next hour at your position or any point you tap (US "
+                     + "only). Warns when rain is about to reach you. Costs about 1 MB each refresh "
+                     + "— roughly 12 MB an hour.")
+                    .font(.dsLabelS).foregroundStyle(p.textDim)
+                    .padding(.leading, 30)
+                    .accessibilityIdentifier("layers-rainnowcast-note")
             }
             layerToggle($model.showWindAloft, "Winds aloft (animated)", "wind", p, id: "layer-wind")
             // Striped stretches of the FILED route with no runway in glide at the filed
@@ -428,6 +445,33 @@ struct MapLayersPanel: View {
         Toggle(isOn: b) { Label(title, systemImage: icon).font(.callout).foregroundStyle(p.text) }
             .toggleStyle(.switch).tint(p.accent)
             .accessibilityIdentifier(id)
+    }
+
+    /// A layer switch with an ⓘ beside its title that shows or hides the layer's explanation, so a
+    /// long note costs one line on the panel until the pilot asks for it. The ⓘ sits OUTSIDE the
+    /// Toggle: a button inside a Toggle's label would make the whole row one accessibility element
+    /// and the ⓘ unreachable by VoiceOver and XCUITest.
+    private func layerToggle(_ b: Binding<Bool>, _ title: String, _ icon: String, _ p: Palette, id: String,
+                             info: Binding<Bool>, infoID: String) -> some View {
+        HStack(spacing: 6) {
+            Label(title, systemImage: icon).font(.callout).foregroundStyle(p.text)
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) { info.wrappedValue.toggle() }
+            } label: {
+                Image(systemName: info.wrappedValue ? "info.circle.fill" : "info.circle")
+                    .font(.callout).foregroundStyle(p.accent)
+                    .frame(minWidth: 28, minHeight: 28)        // a fingertip, not the glyph
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("About \(title)")
+            .accessibilityValue(info.wrappedValue ? "Shown" : "Hidden")
+            .accessibilityIdentifier(infoID)
+            Spacer(minLength: 8)
+            Toggle(title, isOn: b).labelsHidden()
+                .toggleStyle(.switch).tint(p.accent)
+                .accessibilityIdentifier(id)
+        }
     }
 
     static func icon(_ l: ChartLayer) -> String {

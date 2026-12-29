@@ -121,7 +121,7 @@ is in the `commsight-ux-decisions` memory note.
    over-split / mislabel? Thresholds in `Diarizer.swift` are easy to tune; toggle in Settings → Speakers.
 
 **From the 2026-11-06 test flight (pilot report) — the GPS one is FIXED, the rest are open:**
-- ~~**The integrity monitor deleted the aeroplane on an ordinary signal dip.**~~ — DONE (2026-11-06).
+- ~~**The integrity monitor deleted the airplane on an ordinary signal dip.**~~ — DONE (2026-11-06).
   `shouldSuppressOwnship` was `state >= .unreliable`, and `.unreliable` means accuracy past 100 m or a
   fix 30 s late while moving — neither is evidence the position is WRONG, only that it is COARSE. One
   such reading removed ownship, the track, the glide ring, terrain AGL and the storm alert at once.
@@ -140,7 +140,7 @@ is in the `commsight-ux-decisions` memory note.
   reaches the detectors, so a monitor-side pin could not be used with `--hold-ownship`. A pinned
   verdict carries `isSimulatedVerdict` and the banner shows a FORCED chip, so it can never be mistaken
   for a real one. Verified: `--hold-ownship 42.5 -77.0 8000 90 140 --force-gps-integrity unreliable`
-  draws the red aeroplane, reports AGL, and the banner dismisses without taking the symbol with it.
+  draws the red airplane, reports AGL, and the banner dismisses without taking the symbol with it.
 - ~~**A crash cost the whole logbook track and stopped the recording.**~~ — DONE (2026-11-06). The
   trail was ALREADY being written to disk and `recoverOnLaunch` was already reloading it; what was
   missing was anything that READ the `.recovered` state. Nothing did — the whole branch was dead. So
@@ -192,17 +192,17 @@ is in the `commsight-ux-decisions` memory note.
   causes, both in the MapLibre engine (MapKit was never as bad: `MKAnnotation.coordinate` is
   `@objc dynamic` and MapKit glides the view between values; a shape source has no equivalent).
   (a) `updateOwnship` wrote `src.shape = f` — a teleport — once per delivery, and `DeviceLocation`
-  runs a 15 m `distanceFilter`, so on a 0.5 NM chart the aeroplane advanced a dozen points at a time.
+  runs a 15 m `distanceFilter`, so on a 0.5 NM chart the airplane advanced a dozen points at a time.
   (b) ONE signature gated the symbol and the accuracy ring together, and it carried `qJit` (~12 m dead
   band) and `qDeg` (3°). Those exist for the RING — a 64-point polygon that must not rebuild for a
-  metre of jitter — but they also stopped the aeroplane moving under 12 m or turning under 3°.
+  metre of jitter — but they also stopped the airplane moving under 12 m or turning under 3°.
   Fix: `Core/OwnshipMotion.swift` dead-reckons the last fix forward along track at ground speed AND
   eases the drawn position toward that estimate (smoothing only the second still steps once per fix;
   only the first trades small regular steps for occasional large ones). A `CADisplayLink` at 30 fps
-  renders the symbol alone; the ring keeps its dead band. ⚠️ Bounds, because this draws the aeroplane
+  renders the symbol alone; the ring keeps its dead band. ⚠️ Bounds, because this draws the airplane
   where the receiver has not said it is: `maxExtrapolationS = 2` (a lost signal must not fly the
   symbol onward on a stale heading), `minSpeedKt = 15` (below that GPS course is noise and a parked
-  aeroplane would wander), both track and speed required, and `snapDistanceNm = 0.25` so a reposition
+  airplane would wander), both track and speed required, and `snapDistanceNm = 0.25` so a reposition
   is taken instantly instead of crawling across the chart. The link skips the source write entirely
   when nothing moved by 0.5 m and the course is unchanged, so idle costs nothing.
   The glide bands now SLIDE from `LZRiskController.energyAnchor` (where the 5 s sweep was computed) to
@@ -216,16 +216,16 @@ is in the `commsight-ux-decisions` memory note.
   (2026-11-07). The EDITOR already existed: `AircraftSheet` has always handled add and edit alike
   and `AppModel.saveAircraft` has always updated by id. What was missing was the way IN. The only
   route was the flight-plan strip's callsign menu, whose "Edit …" entry appears for
-  `selectedAircraft` alone — so reaching any other aeroplane meant selecting it first, and
+  `selectedAircraft` alone — so reaching any other airplane meant selecting it first, and
   `selectAircraft` overwrites the filed plan's callsign and aircraft type. The pilot had to change
   their flight plan to correct a landing distance. Added `UI/AircraftHangarView.swift`, reachable
   from Settings → Aircraft (a new category row) and from the strip menu's "Manage aircraft…".
   ⚠️ THE LOAD-BEARING PART IS `AppModel.updateAircraft`, which edits WITHOUT filing, because a
-  settings list that silently re-files the plan for whichever aeroplane the pilot tapped is how
+  settings list that silently re-files the plan for whichever airplane the pilot tapped is how
   someone ends up airborne under a callsign they did not choose. `saveAircraft` keeps its old
   behaviour for the strip (you added it to fly it); `AircraftSheet.filesOnSave` picks between them,
   defaulting to true so the existing call site is unchanged. The ONE exception is a corrected tail
-  number on the aeroplane already filed: `selectedAircraft` matches the plan to a profile BY
+  number on the airplane already filed: `selectedAircraft` matches the plan to a profile BY
   CALLSIGN, not by id, so without that the plan would point at a callsign no profile has, the
   strip's checkmark would vanish and the trip stats would drop to "–" unexplained.
   The list also names what each profile still leaves to a default ("Using defaults for glide ratio,
@@ -260,7 +260,7 @@ is in the `commsight-ux-decisions` memory note.
   (2026-11-07). The map's floating `MapChrome.nrstButton` is gone; the top-bar control now reads
   **NRST** instead of a warning triangle and is the only one. A triangle says "something is wrong",
   which is not what the pilot is choosing when they press it — they are asking where to put the
-  aeroplane down, and NRST is the label every panel-mount GPS has used for decades. Tap arms, long
+  airplane down, and NRST is the label every panel-mount GPS has used for decades. Tap arms, long
   press stands down, unchanged.
   ⚠️ THE SECOND HALF OF THE REPORT WAS "it remains even after I hide the map controls", AND A TEST
   ASSERTED THAT AS CORRECT. `NRSTUITests.testNrstButtonSurvivesTheMapControlsToggle` pinned the map

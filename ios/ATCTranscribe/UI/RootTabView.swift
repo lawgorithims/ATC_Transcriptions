@@ -66,6 +66,9 @@ struct RootTabView: View {
                 // A planned flight in a fixed-wing aircraft with no turn-back number of the pilot's own.
                 TurnbackPromptBanner()
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+                // Engine-sound advisory; renders nothing without the engine-listener gate or an alert.
+                EngineSoundBanner()
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 if model.showGPSBar {
                     GPSBottomBar().transition(.move(edge: .bottom).combined(with: .opacity))
                 }

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Pick a type to fill the form with, grouped by manufacturer.
 ///
-/// ⚠️ THIS FILLS A FORM. IT DOES NOT SET YOUR AEROPLANE'S PERFORMANCE. Two of the values it writes —
+/// ⚠️ THIS FILLS A FORM. IT DOES NOT SET YOUR AIRPLANE'S PERFORMANCE. Two of the values it writes —
 /// glide ratio and landing distance — move the ring of ground the app says you can reach and decide
 /// which fields it will name. The published figure for a TYPE is not the figure for a TAIL NUMBER:
 /// weight, propeller, STCs, fairings and rigging all move it, and book landing distances are flown
@@ -36,7 +36,7 @@ struct AircraftPickerSheet: View {
                     } else {
                         let hits = AircraftCatalog.matching(query)
                         if hits.isEmpty {
-                            Text("No match. Close this and type your aeroplane's numbers in "
+                            Text("No match. Close this and type your airplane's numbers in "
                                  + "directly — the list is a convenience, not a requirement.")
                                 .font(.dsLabelS).foregroundStyle(p.textDim)
                                 .fixedSize(horizontal: false, vertical: true)

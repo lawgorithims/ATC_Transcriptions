@@ -29,7 +29,7 @@
 # the app takes an ordinary fix, while the in-app simulator paints "SIMULATED GPS — this position
 # is not real" over everything. The ownship is the focal point of the artwork, so it has to be real
 # enough to draw. The frame itself is set by --chart-center/--chart-span in the test, NOT by where
-# the aeroplane is: the aeroplane only has to be somewhere in it.
+# the airplane is: the airplane only has to be somewhere in it.
 set -euo pipefail
 die() { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 cd "$(dirname "$0")/.."            # → ios/
@@ -108,7 +108,7 @@ come out blurry. Point PACKS_DIR at a directory holding $pack.mbtiles, or rebuil
   printf "  %-20s %s MB\n" "$pack" "$(( $(stat -f%z "$src") / 1000000 ))"
 done
 
-# ⚠️ THE FRAMING COMES FROM THE AEROPLANE, so this is not optional dressing.
+# ⚠️ THE FRAMING COMES FROM THE AIRPLANE, so this is not optional dressing.
 # `--chart-center`/`--chart-span` look like the right tool and are read only by the CLASSIC
 # MKMapView engine; the app defaults to MapLibre and ignores them. Without a fix the map sits at
 # continental zoom saying "Zoom in to load the chart here", which is what the first attempt shot.

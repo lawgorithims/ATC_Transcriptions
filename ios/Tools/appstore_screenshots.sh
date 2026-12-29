@@ -44,7 +44,7 @@ RESULT="$DD/shots.xcresult"
 OUT="docs/appstore/$SLUG"
 DEST="platform=iOS Simulator,name=$SIM"
 
-# A short leg at ~120 kt, so GS and TRK read like an aeroplane rather than a parked iPad.
+# A short leg at ~120 kt, so GS and TRK read like an airplane rather than a parked iPad.
 WAYPOINTS=(40.62,-73.95 40.68,-73.88 40.74,-73.81 40.80,-73.74)
 SPEED=62                            # m/s ≈ 120 kt
 

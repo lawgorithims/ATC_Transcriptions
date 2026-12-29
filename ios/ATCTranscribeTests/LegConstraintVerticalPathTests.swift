@@ -50,7 +50,7 @@ final class LegConstraintVerticalPathTests: XCTestCase {
 
     func testTheStepDownMinimumIsWhatIsLabelled_NotThePath() {
         // PABE R01R, step-down DISVE: minimum 960, VNAV path 973. The label must be the MINIMUM — the
-        // path is where the aeroplane will be, not where it is required to be.
+        // path is where the airplane will be, not where it is required to be.
         let k = c("V", "00960", "00973")
         XCTAssertEqual(SmartRouteLabel.altText(k), "960A")
         XCTAssertEqual(k.glidepathAltFt, 973, "the coded path altitude should still be carried")

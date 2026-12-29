@@ -169,7 +169,7 @@ are. If you are not Admin, this is the one item that has to be done by someone w
 
 **`docs/appstore/promo-approach/`**, chosen 2026-11-11 over the enroute alternative in
 `docs/appstore/promo/`. It shows KATL's ILS 08L plate georeferenced on the moving map with
-LARII/JAAJJ/BAZAR/SCHEL flown as the active route and the aeroplane on the 095 course — the one
+LARII/JAAJJ/BAZAR/SCHEL flown as the active route and the airplane on the 095 course — the one
 capability a pilot recognises at a glance. The enroute set stays built as the alternative.
 
 **Four files, not five.** App Store Connect accepts 5244x2950 for BOTH the header and the search

@@ -22,10 +22,10 @@ struct AircraftProfile: Codable, Equatable, Identifiable {
     //
     // WHY THESE AND NOT bestGlideKts. The landability compiler was reading `bestGlideKts` AS Vref,
     // and they are different numbers — best glide is flown well above approach speed, and the gap
-    // widens with the aeroplane. It errs safe (a faster assumed touchdown is less tolerant of
+    // widens with the airplane. It errs safe (a faster assumed touchdown is less tolerant of
     // surface and slope), but "less wrong in the safe direction" is not the same as right, and it
     // meant a pilot who entered their real numbers still got a borrowed one.
-    /// Approach/threshold speed, knots — what the aeroplane actually crosses the fence at.
+    /// Approach/threshold speed, knots — what the airplane actually crosses the fence at.
     var vRefKts: Int?
     /// Total landing distance over a 50 ft obstacle, feet, at max landing weight on a dry paved
     /// runway at sea level (the POH's book number).
@@ -44,7 +44,7 @@ struct AircraftProfile: Codable, Equatable, Identifiable {
 
     /// Whether this is a helicopter or gyroplane.
     ///
-    /// ⚠️ NOT COSMETIC. Autorotation descends at roughly 4:1 — far steeper than any aeroplane — but
+    /// ⚠️ NOT COSMETIC. Autorotation descends at roughly 4:1 — far steeper than any airplane — but
     /// touches down in a fraction of the ground. The landability layer's required-run model is
     /// built on fixed-wing landing distance and does not describe that, so this flag exists to let
     /// the UI say which numbers do not apply rather than quietly scoring a helicopter as a very bad
@@ -85,6 +85,11 @@ struct AircraftProfile: Codable, Equatable, Identifiable {
     var turnbackSetAtDensityAltitudeFt: Int?
     /// When they last practised it.
     var turnbackSetOn: Date?
+
+    /// Engines and props, for the engine-sound listener (see `PowerplantSpec`). nil = not described,
+    /// and the listener stays off for this aircraft: it cannot find the engine's lines without the
+    /// cylinder and blade counts, and it never assumes them.
+    var powerplant: PowerplantSpec?
 
     /// Can this aircraft alight on water at all?
     var canLandOnWater: Bool { waterOps != nil }

@@ -87,7 +87,7 @@ final class LZSiteFinderTests: XCTestCase {
     // MARK: - wind
 
     /// A run is a line with two directions; the reported one must be the into-wind direction,
-    /// because that is the one an aeroplane would use.
+    /// because that is the one an airplane would use.
     func testTheReportedHeadingIsIntoWind() {
         XCTAssertEqual(LZSiteFinder.intoWindOrientation(90, 270), 270, accuracy: 0.001)
         XCTAssertEqual(LZSiteFinder.intoWindOrientation(270, 270), 270, accuracy: 0.001)
@@ -136,7 +136,7 @@ final class LZSiteFinderTests: XCTestCase {
         }
     }
 
-    /// NOTHING is offered outside the reachable footprint. A candidate the aeroplane cannot get to
+    /// NOTHING is offered outside the reachable footprint. A candidate the airplane cannot get to
     /// is worse than no candidate.
     func testNothingIsOfferedBeyondTheFootprint() {
         // Good ground everywhere, but a footprint only 2 NM across.
@@ -164,15 +164,15 @@ final class LZSiteFinderTests: XCTestCase {
                       "sub-threshold ground was offered because the finder wanted an answer")
     }
 
-    /// A field shorter than the aeroplane needs is not a candidate. This is the whole reason
+    /// A field shorter than the airplane needs is not a candidate. This is the whole reason
     /// landing distance became a profile field.
-    func testGroundTooShortForTheAeroplaneIsRejected() {
-        // A ~600 m patch, against an aeroplane needing 2,500 m.
+    func testGroundTooShortForTheAirplaneIsRejected() {
+        // A ~600 m patch, against an airplane needing 2,500 m.
         let sampler = boxSampler(minLat: here.lat - 0.0027, maxLat: here.lat + 0.0027,
                                  minLon: here.lon - 0.0032, maxLon: here.lon + 0.0032)
         let field = discField(radiusNm: 4)
         XCTAssertFalse(LZSiteFinder.find(input(required: 300), field: field, sample: sampler).isEmpty,
-                       "a short-landing aeroplane should accept this patch")
+                       "a short-landing airplane should accept this patch")
         XCTAssertTrue(LZSiteFinder.find(input(required: 2500), field: field, sample: sampler).isEmpty,
                       "a patch far too short was offered anyway")
     }
@@ -214,7 +214,7 @@ final class LZSiteFinderTests: XCTestCase {
     /// too-short patch be re-measured by every one of its samples until the budget was gone.
     func testALargeTooShortPatchDoesNotConsumeTheSearch() {
         // Inside 3 NM: high-scoring ground broken into ~120 m islands on a 150 m lattice, so no run
-        // through it can reach what the aeroplane needs FROM ANY HEADING. (Stripes would not do —
+        // through it can reach what the airplane needs FROM ANY HEADING. (Stripes would not do —
         // a stripe is unbounded along its own axis and measures perfectly long.) Outside: ordinary
         // open ground.
         let lattice = 0.00135                        // ~150 m of latitude at 32°N
@@ -284,7 +284,7 @@ final class LZSiteFinderTests: XCTestCase {
     /// THE LIST AND THE MAP MUST MEAN THE SAME THING BY "too short". The finder's required run and
     /// the shading's extent cap are computed in different files from the same POH number, and if
     /// they drift a pilot gets a candidate the map is simultaneously excluding.
-    func testTheFinderAndTheShadingAgreeOnWhatTheAeroplaneNeeds() throws {
+    func testTheFinderAndTheShadingAgreeOnWhatTheAirplaneNeeds() throws {
         let doc = try XCTUnwrap(LZRulesetCompiler.loadDocument())
         var a = AircraftProfile(); a.vRefKts = 62; a.glideRatio = 9; a.landingOver50Ft = 1250
         let compiled = try XCTUnwrap(LZRulesetCompiler.compile(document: doc, aircraft: a,
@@ -316,7 +316,7 @@ final class LZSiteFinderTests: XCTestCase {
     // MARK: - the turn
 
     /// ⚠️ WHAT THIS PINS. `Input.headingDeg` was assembled by the panel, carried through the entire
-    /// search, and read by nothing — the list came out byte-identical whichever way the aeroplane
+    /// search, and read by nothing — the list came out byte-identical whichever way the airplane
     /// pointed, while the glide bench told the pilot heading changed the answer. A field that is
     /// threaded through three types and consumed by none is the same failure this whole layer keeps
     /// producing: work done, reported, and measuring nothing.

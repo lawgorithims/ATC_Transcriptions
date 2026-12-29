@@ -140,13 +140,13 @@ final class LZGlideFieldTests: XCTestCase {
     /// The terrain grid is MAX-aggregated, so the cell the aircraft occupies routinely reads higher
     /// than the aircraft itself. Treating that as an obstruction blanks the whole field.
     func testOwnshipCellReadingAboveTheAircraftDoesNotBlankTheField() throws {
-        // Ground reads 500 ft ABOVE the aircraft everywhere — the pathological case an aeroplane
+        // Ground reads 500 ft ABOVE the aircraft everywhere — the pathological case an airplane
         // near a peak actually produces, because the grid is MAX-aggregated.
         let f = try field(input(altFt: 5000), Flat(ft: 5500))
         XCTAssertFalse(f.bands.isEmpty, "the ownship's own cell blanked the entire field")
         XCTAssertGreaterThan(f.maxRangeNm, 1, "an over-reading own cell zeroed the sweep bound")
         // Honest outcome: the near field classifies, and everything past the ownship's own cell is
-        // blocked — the model cannot see over ground it believes is above the aeroplane.
+        // blocked — the model cannot see over ground it believes is above the airplane.
         XCTAssertTrue(f.bands.contains { $0.classification == .blocked })
     }
 

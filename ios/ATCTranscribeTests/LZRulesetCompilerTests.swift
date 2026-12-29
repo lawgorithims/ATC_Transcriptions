@@ -148,7 +148,7 @@ final class LZRulesetCompilerTests: XCTestCase {
 
     // MARK: - aircraft dependence
 
-    /// The murphy contract: aircraft changes the CURVE, not a scalar. A slower aeroplane must see
+    /// The murphy contract: aircraft changes the CURVE, not a scalar. A slower airplane must see
     /// at least as much slope tolerance as a faster one, everywhere.
     ///
     /// ⚠️ These used to be distinguished by `bestGlideKts`, back when the compiler read best glide
@@ -182,7 +182,7 @@ final class LZRulesetCompilerTests: XCTestCase {
 
     func testHazardUtilityIsIdenticalAcrossAircraft() throws {
         // Must vary inputs the compiler READS. Distinguishing these by bestGlideKts would make
-        // them identical aeroplanes and the assertion below would hold vacuously.
+        // them identical airplanes and the assertion below would hold vacuously.
         var slow = AircraftProfile(); slow.vRefKts = 40; slow.landingOver50Ft = 700
         var fast = AircraftProfile(); fast.vRefKts = 140; fast.landingOver50Ft = 4200
         let s = try XCTUnwrap(compiled(aircraft: slow))

@@ -241,7 +241,7 @@ final class Grib2WindowTests: XCTestCase {
 
         // ⚠️ ROW ORDER. The window is normalised SOUTH-UP, and the source scans north-down, so window
         // row 0 must be the source's LAST row. Read the other way the grid is mirrored north-for-south
-        // and every storm appears on the wrong side of the aeroplane.
+        // and every storm appears on the wrong side of the airplane.
         XCTAssertEqual(w.minLat, 40.0, accuracy: 1e-9)
         XCTAssertEqual(try XCTUnwrap(w.value(row: 0, col: 0)), -3.0, accuracy: 1e-4,
                        "window row 0 is the southern edge, which is the source's row 3")

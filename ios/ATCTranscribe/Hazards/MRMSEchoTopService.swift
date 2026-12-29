@@ -226,9 +226,21 @@ struct LiveMRMSFetcher: MRMSFetching {
     /// NOAA's public mirror. No key, no credentials, no request signing — it is an open bucket.
     static let bucket = "https://noaa-mrms-pds.s3.amazonaws.com"
     /// How far back `start-after` reaches. Wide enough to survive a stalled publisher, narrow enough
-    /// that the listing stays a kilobyte.
-    static let lookBack: TimeInterval = 12 * 60
-    static let maxFrames = 8
+    /// that the listing stays a kilobyte. The rain nowcast widens it, because it needs a frame ~10 min
+    /// older than the newest as its motion baseline.
+    let lookBack: TimeInterval
+    /// Frames returned, newest last.
+    let maxFrames: Int
+    /// What the network activity log calls a frame download.
+    let label: String
+
+    init(lookBack: TimeInterval = 12 * 60, maxFrames: Int = 8, label: String = "MRMS echo tops") {
+        assert(lookBack > 0, "LiveMRMSFetcher: look-back must be positive")
+        assert(maxFrames > 0, "LiveMRMSFetcher: frame cap must be positive")
+        self.lookBack = lookBack
+        self.maxFrames = maxFrames
+        self.label = label
+    }
 
     func latestFrames(product: String) async throws -> [MRMSFrame] {
         let now = Date()
@@ -237,7 +249,7 @@ struct LiveMRMSFetcher: MRMSFetching {
         // partition returns nothing for the first `lookBack` minutes after 00:00Z — at which point the
         // radar silently stops updating for twelve minutes a day. So when the look-back window crosses
         // midnight, yesterday's partition is listed too.
-        let from = now.addingTimeInterval(-Self.lookBack)
+        let from = now.addingTimeInterval(-lookBack)
         for day in Set([Self.day(from), Self.day(now)]).sorted() {
             let prefix = "CONUS/\(product)/\(day)/"
             // Only the first day listed needs a start-after; a day that has just begun is short anyway.
@@ -246,7 +258,7 @@ struct LiveMRMSFetcher: MRMSFetching {
                 : nil
             frames += try await list(prefix: prefix, startAfter: after, product: product, day: day)
         }
-        return Array(frames.sorted { $0.at < $1.at }.suffix(Self.maxFrames))
+        return Array(frames.sorted { $0.at < $1.at }.suffix(maxFrames))
     }
 
     private func list(prefix: String, startAfter: String?,
@@ -267,7 +279,7 @@ struct LiveMRMSFetcher: MRMSFetching {
     func frame(_ frame: MRMSFrame) async throws -> Data {
         var req = URLRequest(url: frame.url, timeoutInterval: 60)
         req.setValue("Obelisk/1.0", forHTTPHeaderField: "User-Agent")
-        let (data, resp) = try await NetworkActivity.data(for: req, "MRMS echo tops", .radar)
+        let (data, resp) = try await NetworkActivity.data(for: req, label, .radar)
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         return data
     }

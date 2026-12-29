@@ -421,7 +421,7 @@ def cmd_fixture():
     # 5. THE EXTENT CASE: ground identical to (1) in every other plane, but only 80 m of open run.
     #    Same class, same slope, same roughness, same hazard — so before the extent plane existed
     #    this was indistinguishable from the middle of a mile-wide field. It must now score lower
-    #    for any aeroplane that needs more than 80 m, and identically for one that does not.
+    #    for any airplane that needs more than 80 m, and identically for one that does not.
     tiles[(base_z, base_x + 2, base_y)] = (plane_set(C.CLASS_OPEN_FIRM, 80, 10, 5, 0, 0,
                                                      extent_val=8),      # 8 * 10 m = 80 m
                                            C.TERRAIN_SRC_FINE)

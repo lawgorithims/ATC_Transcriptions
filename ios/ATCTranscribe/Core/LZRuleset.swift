@@ -56,14 +56,14 @@ struct LZCompiledRuleset: Sendable {
     let slopeVetoAbove: UInt8          // raw slope byte above which the cell is vetoed
 
     /// Cap per raw extent byte, 0...100. 255 (saturated) always maps to 100 — "more room than any
-    /// light aeroplane can use" must never cap anything. Empty when the ruleset has no extent model.
+    /// light airplane can use" must never cap anything. Empty when the ruleset has no extent model.
     let extentCap: [Int]
     /// Raw extent byte at or below which the cell is VETOED, or nil for no extent veto. Zero is
     /// excluded from this: a cell with no open ground at all is already handled by its class.
     let extentVetoAtOrBelow: UInt8?
     let extentVetoText: String
     let extentCapText: String
-    /// What the aeroplane actually needs, in metres, for the card to explain the number.
+    /// What the airplane actually needs, in metres, for the card to explain the number.
     let requiredRunM: Double
 
     /// Caps, as 0...100 ceilings.
@@ -116,7 +116,7 @@ enum LZRulesetCompiler {
             /// Optional so a ruleset published before the distance model still decodes.
             let landing_over_50ft: Double?
         }
-        /// How far the aeroplane needs, and what unprepared ground costs it. See the model's own
+        /// How far the airplane needs, and what unprepared ground costs it. See the model's own
         /// `note` in the JSON for why this can scale marginal ground but cannot answer "will it fit".
         struct DistanceModel: Decodable {
             let reference_over_50ft: Double
@@ -125,7 +125,7 @@ enum LZRulesetCompiler {
             let multiplier_max: Double
             let surface_distance_factor: [String: Double]
         }
-        /// Turns the aircraft-agnostic extent plane into a verdict for THIS aeroplane.
+        /// Turns the aircraft-agnostic extent plane into a verdict for THIS airplane.
         struct ExtentModel: Decodable {
             let unprepared_factor: Double
             let cap_by_ratio: [[Double]]
@@ -195,13 +195,13 @@ enum LZRulesetCompiler {
         let d = doc.aircraft_defaults
         // ⚠️ vRefKts, NOT bestGlideKts. This used to read the best-glide speed as though it were
         // the approach speed, and they are different numbers — best glide is flown well above Vref,
-        // and the gap widens with the aeroplane. The error was in the safe direction (a faster
+        // and the gap widens with the airplane. The error was in the safe direction (a faster
         // assumed touchdown tolerates less surface and slope), which is exactly why it survived:
         // nothing looked wrong. A pilot who enters their real numbers now gets their real numbers.
         let vref = max(30.0, min(200.0, Double(aircraft?.vRefKts ?? Int(d.vref_kt))))
         let glide = max(3.0, min(60.0, aircraft?.glideRatio ?? d.glide_ratio))
         // Book landing distance over a 50 ft obstacle. Bounded so a data-entry slip (a ground roll
-        // typed in metres, say) cannot invent an aeroplane that lands anywhere — and routed through
+        // typed in metres, say) cannot invent an airplane that lands anywhere — and routed through
         // the site finder's helper so the shading's extent cap and the ranked list decide the
         // ROTORCRAFT case identically. They read the same nil and drew opposite conclusions before.
         let bookDistanceFt = LZSiteFinder.bookLandingDistanceFt(
@@ -214,7 +214,7 @@ enum LZRulesetCompiler {
               let surfaceT = doc.utilities["surface_class"]?.table else { return nil }
 
         // Slope tolerance is where aircraft capability enters the CURVE rather than a multiplier:
-        // a slower aeroplane tolerates more slope for the same outcome, so the whole breakpoint
+        // a slower airplane tolerates more slope for the same outcome, so the whole breakpoint
         // set stretches. Bounded so a data-entry slip cannot invent a bush plane.
         //
         // ⚠️ AND A ROTORCRAFT MUST NOT COME OUT MORE SLOPE-TOLERANT THAN THE REFERENCE. The stretch
@@ -242,7 +242,7 @@ enum LZRulesetCompiler {
         // Surface utility, with two bounded aircraft modifiers on MARGINAL surfaces only.
         //
         //  1. TOUCHDOWN ENERGY (vref) — how hard the arrival is.
-        //  2. LANDING DISTANCE — how much unprepared ground the aeroplane can actually use.
+        //  2. LANDING DISTANCE — how much unprepared ground the airplane can actually use.
         //
         // Both scale the same marginal surfaces and NEITHER touches the hazard term, because a
         // tower is equally lethal to a Cub and to a Malibu. The distance model can say this much and
@@ -265,8 +265,8 @@ enum LZRulesetCompiler {
                 let factor = dm.surface_distance_factor[name] ?? 1.0
                 let need = bookDistanceFt * factor
                 requiredFt[name] = need
-                // Ratio against the reference aeroplane: needing more than the reference shrinks the
-                // usable value of marginal ground, needing less lifts it, both bounded. An aeroplane
+                // Ratio against the reference airplane: needing more than the reference shrinks the
+                // usable value of marginal ground, needing less lifts it, both bounded. An airplane
                 // at the reference distance is unchanged, so the default table stays the default.
                 let ratio = dm.reference_over_50ft / max(1.0, need / factor)
                 u = min(1.0, u * max(dm.multiplier_min, min(dm.multiplier_max, ratio)))
@@ -274,7 +274,7 @@ enum LZRulesetCompiler {
             surfaceLUT[code] = quantise(u)
         }
 
-        // EXTENT: room to use the ground, compiled against this aeroplane's landing distance.
+        // EXTENT: room to use the ground, compiled against this airplane's landing distance.
         //
         // A cap and a veto rather than a weighted term, because "how good is this ground" and "can
         // you use it at all" are different questions. A beautiful 80 m field must not average out
@@ -285,8 +285,8 @@ enum LZRulesetCompiler {
         if let em = doc.extent_model, requiredRunM > 1 {
             extentCap = (0...255).map { raw -> Int in
                 // SATURATION IS NOT A LENGTH. 255 means "at least 2550 m", which is more room than
-                // any light aeroplane can use, so it can never cap — reading it as exactly 2550 m
-                // would penalise an aeroplane needing more than that on ground that is effectively
+                // any light airplane can use, so it can never cap — reading it as exactly 2550 m
+                // would penalise an airplane needing more than that on ground that is effectively
                 // unbounded.
                 if UInt8(raw) == LZPack.extentSaturated { return LZCompiledRuleset.scoreMax }
                 let ratio = LZPack.extentMetres(UInt8(raw)) / requiredRunM
@@ -458,7 +458,7 @@ enum LZRulesetCompiler {
     /// FNV-1a over the inputs that change what a pixel renders. Lowercase hex only.
     /// Every input that changes a pixel must be in here. `bookDistanceFt` joined it with the
     /// distance model: without it, entering a different landing distance recompiles a different LUT
-    /// and then serves the PREVIOUS aeroplane's cached tiles under the same URL.
+    /// and then serves the PREVIOUS airplane's cached tiles under the same URL.
     static func signature(rulesetID: String, version: String, vref: Double, glide: Double,
                           slopeScale: Double, energyMul: Double, bookDistanceFt: Double,
                           themeKey: String, packStamp: String) -> String {

@@ -4,7 +4,7 @@ import XCTest
 /// The hangar editor: correcting a saved aircraft without re-filing the flight plan.
 ///
 /// ⚠️ WHAT THESE PIN, AND WHY IT IS NOT MERELY TIDINESS. Editing a saved aircraft was reachable
-/// only through the flight-plan strip's "Edit …", which appears for the FILED aeroplane alone — so
+/// only through the flight-plan strip's "Edit …", which appears for the FILED airplane alone — so
 /// reaching any other one meant selecting it first, and selecting rewrites the plan's callsign and
 /// aircraft type. A pilot correcting a landing distance had to change their flight plan to do it.
 /// `AppModel.updateAircraft` is the path that does not, and the whole value of it is a negative
@@ -24,7 +24,7 @@ final class AircraftHangarTests: XCTestCase {
         AircraftProfile(callsign: "N345AB", type: "Cessna 172", cruiseKts: 110, burnGPH: 8.5)
     }
 
-    /// Two aeroplanes on file, the first one flying. Returns the model with the plan already filed.
+    /// Two airplanes on file, the first one flying. Returns the model with the plan already filed.
     @MainActor private func hangar(filing filed: AircraftProfile,
                                   _ others: AircraftProfile...) -> AppModel {
         let model = AppModel()
@@ -35,7 +35,7 @@ final class AircraftHangarTests: XCTestCase {
         return model
     }
 
-    /// THE REPORTED BUG. Correcting the aeroplane you are not flying must leave the plan alone.
+    /// THE REPORTED BUG. Correcting the airplane you are not flying must leave the plan alone.
     @MainActor
     func testEditingAnUnfiledAircraftDoesNotTouchTheFlightPlan() {
         let flying = seneca(), other = skyhawk()
@@ -48,13 +48,13 @@ final class AircraftHangarTests: XCTestCase {
 
         XCTAssertEqual(model.flightPlan?.callsign, "N8925T", "the filed callsign must not move")
         XCTAssertEqual(model.flightPlan?.aircraftType, "Piper Seneca", "nor the filed type")
-        XCTAssertEqual(model.selectedAircraft?.id, flying.id, "still flying the same aeroplane")
+        XCTAssertEqual(model.selectedAircraft?.id, flying.id, "still flying the same airplane")
         XCTAssertEqual(model.aircraftProfiles.first(where: { $0.id == other.id })?.landingOver50Ft,
                        1_335, "and the correction was actually saved")
     }
 
     /// ⚠️ THE ONE EXCEPTION. `selectedAircraft` matches the plan to a profile BY CALLSIGN, so a
-    /// corrected tail number on the aeroplane already filed has to follow onto the plan — otherwise
+    /// corrected tail number on the airplane already filed has to follow onto the plan — otherwise
     /// the plan points at a callsign no profile has, the strip's checkmark disappears, and the trip
     /// stats drop back to "–" with nothing on screen to explain why.
     @MainActor
@@ -71,7 +71,7 @@ final class AircraftHangarTests: XCTestCase {
                        "so the profile is still matched, rather than orphaned by its own rename")
     }
 
-    /// A performance edit to the aeroplane being flown keeps it filed and keeps feeding the stats.
+    /// A performance edit to the airplane being flown keeps it filed and keeps feeding the stats.
     @MainActor
     func testEditingTheFiledAircraftsPerformanceKeepsItFiled() {
         let flying = seneca()
@@ -88,7 +88,7 @@ final class AircraftHangarTests: XCTestCase {
     }
 
     /// An id the hangar has never seen is an ADD, and an add does file — the pilot who adds an
-    /// aeroplane added it to fly it. The hangar's own Add button goes through this path.
+    /// airplane added it to fly it. The hangar's own Add button goes through this path.
     @MainActor
     func testAddingThroughTheHangarStillFilesTheNewAircraft() {
         let model = AppModel()
@@ -120,7 +120,7 @@ final class AircraftHangarTests: XCTestCase {
         XCTAssertEqual(model.flightPlan?.callsign, "N8925T")
     }
 
-    // MARK: - What the list says about each aeroplane
+    // MARK: - What the list says about each airplane
 
     /// The row's warning names what is still a default. A blank field is not neutral: each one
     /// substitutes a conservative value the pilot did not choose, and this line is the only place

@@ -78,7 +78,7 @@ final class AppStoreScreenshotTests: XCTestCase {
         else if menu.exists { menu.tap() }          // could not find it — close the menu again
     }
 
-    /// Put the camera on the aeroplane, at a scale where the chart actually draws.
+    /// Put the camera on the airplane, at a scale where the chart actually draws.
     ///
     /// ⚠️ DO NOT ASSUME THE DEVICE OPENS ZOOMED IN. It does not. The first set of these shots was
     /// taken on a simulator that had been driven by hand for weeks, so it had a saved camera over

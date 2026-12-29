@@ -58,6 +58,7 @@ enum Capability: String, CaseIterable, Sendable {
     case traffic                 // internet ADS-B
     case hazardLayers            // EONET events + route corridor, GIBS smoke
     case radarAndWXProducts
+    case pilotAssistant          // "Ask": on-device answers from the FAR/AIM with citations
 
     // Pro + Performance only.
     case ifrHighCharts
@@ -132,7 +133,7 @@ extension Capability {
             return .flightBag
 
         case .ifrLowCharts, .plateGeoreferencing, .plateBinders, .codedProcedures,
-             .traffic, .hazardLayers, .radarAndWXProducts:
+             .traffic, .hazardLayers, .radarAndWXProducts, .pilotAssistant:
             return .pro
 
         case .ifrHighCharts, .minimaSolver, .windsAloft, .airportClimate,

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Park a hypothetical aeroplane over ground the landability layer knows about, then declare an
+/// Park a hypothetical airplane over ground the landability layer knows about, then declare an
 /// emergency on it — the whole feature, demonstrable at a desk in two taps.
 ///
 /// =============================================================================================
@@ -13,7 +13,7 @@ import SwiftUI
 ///
 /// ⚠️ THE REFUSALS CANNOT BE RE-CHECKED ONCE ARMED. While simulating, real fixes are dropped on the
 /// floor (`DeviceLocation.publish` guards on `isSimulating`), so the app genuinely cannot tell that
-/// an aeroplane has started moving underneath it. There is no auto-disarm to be written; the bar has
+/// an airplane has started moving underneath it. There is no auto-disarm to be written; the bar has
 /// to be at the door. That is why this sits behind the same diagnostics unlock as the rest — not
 /// because a demo is dangerous, but because a fake position that cannot notice it has become wrong
 /// is.
@@ -96,7 +96,7 @@ struct DemoFlightView: View {
     // MARK: - sections
 
     private var intro: some View {
-        Text("Drops a hypothetical aeroplane over ground this device has landability data for, at a "
+        Text("Drops a hypothetical airplane over ground this device has landability data for, at a "
              + "height with something to glide to. Then you can press the emergency button and show "
              + "what it does.")
             .font(.dsLabelS).foregroundStyle(p.textDim)
@@ -154,7 +154,7 @@ struct DemoFlightView: View {
                 // completely invisible behind it. Close the sheet; that IS the reveal.
                 dismiss()
                 model.showSettings = false
-                // Fly the camera to the aeroplane. Deliberately HERE and not inside `armEmergency`:
+                // Fly the camera to the airplane. Deliberately HERE and not inside `armEmergency`:
                 // moving a pilot's map for them is a change to the emergency button's behaviour and
                 // nobody asked for it. A demonstration that opens on a whole-globe view, though, is
                 // just a picture of the Earth.

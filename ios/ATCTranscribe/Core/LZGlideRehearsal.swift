@@ -10,7 +10,7 @@ import Foundation
 ///
 /// It is a REHEARSAL, not a prediction. It flies the plan the planner wrote — at the plan's own
 /// glide ratios, in the plan's own wind — so it answers "does this plan close?", not "what will the
-/// aeroplane do?". Turbulence, thermals, sink, a misjudged speed and a pilot's reaction time are all
+/// airplane do?". Turbulence, thermals, sink, a misjudged speed and a pilot's reaction time are all
 /// absent, and every one of them makes the real thing worse rather than better.
 struct LZGlideRehearsal: Equatable {
 
@@ -47,7 +47,7 @@ struct LZGlideRehearsal: Equatable {
 
     var isFinished: Bool { legIndex >= plan.legs.count }
 
-    /// Advance the rehearsal. Returns where the aeroplane is now.
+    /// Advance the rehearsal. Returns where the airplane is now.
     mutating func step(dt: TimeInterval) -> Sample {
         assert(dt >= 0, "rehearsal: negative dt")
         guard !isFinished, let last = plan.legs.last else {
@@ -63,7 +63,7 @@ struct LZGlideRehearsal: Equatable {
 
         var leg = plan.legs[legIndex]
         // Ground speed scales with the leg's own glide ratio relative to still air: a leg the wind
-        // stretches is a leg the aeroplane crosses faster.
+        // stretches is a leg the airplane crosses faster.
         var advance = groundSpeedKt * dt / 3600.0
         var steps = 0
         while advance > 0 && legIndex < plan.legs.count && steps < plan.legs.count + 1 {
@@ -88,7 +88,7 @@ struct LZGlideRehearsal: Equatable {
         let alt = done ? current.exitAltFtMSL
                        : current.entryAltFtMSL - f * current.heightLostFt
         // An energy-dump leg is flown overhead, so it has distance but no displacement. Interpolating
-        // its endpoints would park the aeroplane at a point; interpolating position from `from` is
+        // its endpoints would park the airplane at a point; interpolating position from `from` is
         // what keeps it there while the height comes off.
         let here: Coord = {
             if done { return plan.touchdownArea }

@@ -15,7 +15,7 @@ struct Breadcrumb: Codable, Equatable {
 extension Breadcrumb {
     /// Screenshot/demo: a flown track ending at `coord`, laid back along the reciprocal of `trackDeg`.
     ///
-    /// The trail is the one thing on the map that says an aeroplane has BEEN somewhere rather than
+    /// The trail is the one thing on the map that says an airplane has BEEN somewhere rather than
     /// merely being somewhere, and `--hold-ownship` holds a position by definition, so there is no
     /// movement to leave one. This draws the history that a held position cannot have.
     ///
@@ -28,7 +28,7 @@ extension Breadcrumb {
         let back = (trackDeg + 180).truncatingRemainder(dividingBy: 360) * .pi / 180
         var out = [Breadcrumb]()
         for i in 0..<points {                                   // bounded by `points`
-            let f = Double(points - 1 - i) / Double(points - 1)  // 1 at the tail, 0 at the aeroplane
+            let f = Double(points - 1 - i) / Double(points - 1)  // 1 at the tail, 0 at the airplane
             let d = lengthNm * f
             // A slow lateral weave plus a shorter one, so it reads as flown rather than ruled.
             let off = (Foundation.sin(f * 7.1) * 0.35 + Foundation.sin(f * 19.3) * 0.12) / 60.04

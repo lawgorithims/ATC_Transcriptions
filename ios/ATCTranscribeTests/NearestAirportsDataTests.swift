@@ -173,7 +173,7 @@ final class NearestAirportsDataTests: XCTestCase {
         XCTAssertNil(profiles.first?.mtowLb)
         XCTAssertNil(profiles.first?.spanFt)
         XCTAssertNil(profiles.first?.isRotorcraft,
-                     "a legacy profile must not decode as an aeroplane OR a helicopter — unknown")
+                     "a legacy profile must not decode as an airplane OR a helicopter — unknown")
         // The turn-back number is the pilot's own: an old profile has none, and must not acquire one.
         XCTAssertNil(profiles.first?.turnbackMinimumFtAGL)
         XCTAssertNil(profiles.first?.turnbackSetAtDensityAltitudeFt)
@@ -211,7 +211,7 @@ final class NearestAirportsDataTests: XCTestCase {
             XCTAssertLessThanOrEqual(r.glideRatio, 6.0,
                                      "\(r.id): autorotation is a steep descent, not a glide")
         }
-        // And the converse — no aeroplane is silently missing its landing distance, which would
+        // And the converse — no airplane is silently missing its landing distance, which would
         // make `isRotorcraft` true for it and quietly exempt it from the run-length check.
         for a in AircraftCatalog.all where !a.isRotorcraft {
             XCTAssertNotNil(a.landingOver50Ft, "\(a.id) would be treated as a rotorcraft")

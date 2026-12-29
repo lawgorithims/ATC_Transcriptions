@@ -73,7 +73,7 @@ struct GPSIntegrityAssessment: Equatable, Sendable {
     // MARK: What each consumer is allowed to do with this fix
     //
     // ⚠️ THERE USED TO BE ONE PROPERTY HERE — `shouldSuppressOwnship`, `state >= .unreliable` — AND IT
-    // DELETED THE AEROPLANE FROM THE MAP. It conflated two unrelated questions, and a pilot reported
+    // DELETED THE AIRPLANE FROM THE MAP. It conflated two unrelated questions, and a pilot reported
     // the consequence from the air: the symbol and the track vanish whenever the signal dips.
     //
     // `.unreliable` is reached by accuracy past 100 m or a fix 30 s late while moving. Neither is
@@ -92,7 +92,7 @@ struct GPSIntegrityAssessment: Equatable, Sendable {
 
     /// Trusted to fly a vertical profile off — an approach glidepath, an AGL-critical figure. The
     /// strictest gate, and the one `shouldSuppressOwnship` used to be: anything coarser than
-    /// `.degraded` is not good enough to put an aeroplane on a glidepath with.
+    /// `.degraded` is not good enough to put an airplane on a glidepath with.
     var isTrustedForGuidance: Bool { state < .unreliable }
 
     /// The receiver's position is probably WHERE WE ACTUALLY ARE, however coarsely. False only when
@@ -366,7 +366,7 @@ final class GPSIntegrityMonitor {
     /// Applied by `DeviceLocation` at the point every verdict is published — not inside `apply`,
     /// because the flight-simulator path builds its own assessment and never reaches the detectors,
     /// and a flag that could not be used with `--hold-ownship` could not be used at all: a held
-    /// ownship is the only way to put a steady aeroplane on the map in the Simulator.
+    /// ownship is the only way to put a steady airplane on the map in the Simulator.
     ///
     /// Pure and `static` so a test can ask what forcing produces without driving a monitor.
     static func forcing(_ a: GPSIntegrityAssessment, to state: GPSIntegrityState) -> GPSIntegrityAssessment {
