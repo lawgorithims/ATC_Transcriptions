@@ -163,6 +163,7 @@ struct ReaderWebView: UIViewRepresentable {
         h5 { font-size: 1em; margin: 16px 0 6px; }
         .doc-label { font: 600 1.05em ui-monospace, Menlo, monospace; color: \(p.accent.css); margin-top: 4px; }
         ol, ul { padding-left: 1.4em; } li { margin: 6px 0; }
+        \(AIMListStyle.css)
         p { margin: 8px 0; }
         p.lvl2 { margin-left: 1.2em; } p.lvl3 { margin-left: 2.4em; } p.lvl4 { margin-left: 3.6em; } p.lvl5 { margin-left: 4.8em; }
         aside.note-box, .note, .example-box { background: \(p.surface.css); border-left: 3px solid \(p.accent.css);
@@ -270,4 +271,24 @@ extension Color {
         return a >= 0.999 ? String(format: "#%02X%02X%02X", c(r), c(g), c(b))
                           : "rgba(\(c(r)),\(c(g)),\(c(b)),\(String(format: "%.2f", a)))"
     }
+}
+
+/// The AIM's own paragraph lettering: a. → 1. → (a) → (1) → [a] → [1], and plain 1. 2. inside notes and
+/// examples. The FAA's web edition marks its lists 1. → a. → i. instead, so left alone the text view would
+/// give a pilot "6-3-5 paragraph 1" for what the published AIM calls 6-3-5a. Checked item by item against
+/// the PDF (2026-12-29, Change 3).
+enum AIMListStyle {
+    static let css = """
+        @counter-style aim-pa { system: extends lower-alpha; prefix: "("; suffix: ") "; }
+        @counter-style aim-p1 { system: extends decimal; prefix: "("; suffix: ") "; }
+        @counter-style aim-ba { system: extends lower-alpha; prefix: "["; suffix: "] "; }
+        @counter-style aim-b1 { system: extends decimal; prefix: "["; suffix: "] "; }
+        ol.ol { list-style-type: lower-alpha; }
+        ol.ol ol.ol { list-style-type: decimal; }
+        ol.ol ol.ol ol.ol { list-style-type: aim-pa; }
+        ol.ol ol.ol ol.ol ol.ol { list-style-type: aim-p1; }
+        ol.ol ol.ol ol.ol ol.ol ol.ol { list-style-type: aim-ba; }
+        ol.ol ol.ol ol.ol ol.ol ol.ol ol.ol { list-style-type: aim-b1; }
+        body aside ol.ol.ol.ol.ol.ol.ol { list-style-type: decimal; }
+        """
 }

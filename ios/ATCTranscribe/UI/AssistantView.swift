@@ -16,18 +16,19 @@ struct AssistantSheet: View {
 
 /// Ask a question, get the FAR/AIM passages that answer it — on the device, with no signal.
 ///
-/// PHASE 1 IS RETRIEVAL ONLY, ON PURPOSE. The passages are the source of truth an answer has to rest
-/// on; showing them first, each opening the reader at the exact paragraph, is useful on its own and
-/// is what every later, model-written answer will cite. Nothing here paraphrases a rule.
+/// The passages are the source of truth an answer has to rest on; they are always shown, each opening
+/// the reader at the exact paragraph. When Apple's on-device model is available, the sentences it picks
+/// stream in below them, exactly as published, each with its citation (`PilotAssistant.judge`).
+/// Labelled beta: in the held-out eval about a third of answers rested on the wrong rule.
 struct AssistantView: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var lib = FARAIMLibrary.shared
     @ObservedObject private var store = ReferenceIndexStore.shared
     @ObservedObject private var entitlements = EntitlementStore.shared
+    @StateObject private var assistant = PilotAssistant()
     @State private var question = ""
     @State private var asked: String?
-    @State private var hits: [ReferenceHit] = []
-    @State private var searching = false
+    @State private var showFacts = false
     @FocusState private var focused: Bool
 
     static let suggestions = [
@@ -57,15 +58,25 @@ struct AssistantView: View {
                 }
             } else {
                 questionSection
-                if let asked { resultsSection(asked) } else { suggestionsSection }
+                if let asked {
+                    // The rules first, and they stay put: the model's second opinion arrives below them.
+                    resultsSection(asked)
+                    answerSection
+                } else {
+                    suggestionsSection
+                }
             }
             disclaimerSection
         }
         .scrollContentBackground(.hidden)
         .background(p.bg)
         .navigationTitle("Ask")
+        .toolbar { ToolbarItem(placement: .principal) { HStack(spacing: 6) { Text("Ask").font(.headline); BetaBadge(palette: p) } } }
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { if asked == nil { focused = true } }
+        .onAppear {
+            if asked == nil { focused = true }
+            if entitlements.can(.pilotAssistant) && lib.hasAnything { assistant.warmUp() }
+        }
         .accessibilityIdentifier("assistant")
     }
 
@@ -89,6 +100,9 @@ struct AssistantView: View {
             }
         } footer: {
             if store.building { Text("Indexing the FAR/AIM on this device…") }
+            else if asked == nil {
+                Text("Beta: an on-device model picks the sentences that answer you, and can pick the wrong rule. Each is labelled with the rule it comes from.")
+            }
         }
     }
 
@@ -104,6 +118,7 @@ struct AssistantView: View {
 
     @ViewBuilder private func resultsSection(_ q: String) -> some View {
         let p = model.palette
+        let hits = assistant.passages
         Section {
             if hits.isEmpty && !searching {
                 Text("Nothing in the FAR/AIM on this device matches that. Try the words the rule would use, or download more parts.")
@@ -111,14 +126,14 @@ struct AssistantView: View {
             }
             ForEach(Array(hits.enumerated()), id: \.element.chunk.id) { i, h in
                 NavigationLink { destination(h.chunk.target) } label: {
-                    PassageRow(hit: h, terms: ReferenceQuery(q).terms, palette: p)
+                    PassageRow(hit: h, query: ReferenceQuery(q), palette: p)
                 }
                 .accessibilityIdentifier("assistant-hit-\(i)")
             }
         } header: {
             Text("From the FAR/AIM · \(q)").textCase(nil).lineLimit(2)
         } footer: {
-            Text("Passages are found by matching words, not meaning — if these miss, try the words the rule would use. Tap one to read it in full.")
+            Text("Each shows its closest-matching sentence, exactly as published. Found by matching words, not meaning — if these miss, try the words the rule would use. Tap one to read it in full.")
         }
     }
 
@@ -132,21 +147,107 @@ struct AssistantView: View {
 
     // MARK: actions
 
+    private var searching: Bool { assistant.stage != .done }
+
     private func ask(_ q: String) {
         let text = q.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         focused = false
         asked = text
-        searching = true
-        Task {
-            let found: [ReferenceHit]
-            if let index = await store.index() {
-                found = await Task.detached(priority: .userInitiated) { index.search(text, limit: 6) }.value
+        showFacts = false
+        assistant.ask(text, model: model)
+    }
+
+    // MARK: answer
+
+    @ViewBuilder private var answerSection: some View {
+        let p = model.palette
+        switch assistant.stage {
+        case .searching:
+            Section { HStack(spacing: 10) { ProgressView(); Text("Searching the FAR/AIM…").foregroundStyle(p.textDim) } }
+        case .reading(let n):
+            if let partial = assistant.streaming {
+                answerCard(outcome: partial, context: .empty, footer: nil, writing: true)
             } else {
-                found = []
+                Section { HStack(spacing: 10) { ProgressView(); Text("On-device model reading the top \(n)…").foregroundStyle(p.textDim) } }
             }
-            hits = found
-            searching = false
+        case .done:
+            if let r = assistant.result {
+                answerCard(outcome: r.outcome, context: r.context, footer: footer(r), writing: false)
+            }
+        }
+    }
+
+    private func footer(_ r: AssistantResult) -> String? {
+        guard let e = r.engine, case .answered = r.outcome else { return nil }
+        let first = assistant.firstQuoteSeconds.map { "First quote \(String(format: "%.0f", $0)) s, done " } ?? ""
+        return "Sentences chosen by the \(e) from the FAR/AIM on this device, shown exactly as published. Check the citation is the rule you asked about. \(first)\(String(format: "%.0f", r.seconds)) s."
+    }
+
+    @ViewBuilder private func answerCard(outcome: AssistantResult.Outcome, context: CockpitContext,
+                                         footer: String?, writing: Bool) -> some View {
+        let p = model.palette
+        Section {
+            switch outcome {
+            case .answered(let summary, let quotes, let flags):
+                ForEach(quotes) { q in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("“\(q.text)”").font(.body).foregroundStyle(p.text).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 10)
+                            .overlay(alignment: .leading) { Rectangle().fill(p.accent).frame(width: 3) }
+                        NavigationLink { destination(q.source.target) } label: {
+                            Text(q.source.citation).font(.dsLabelBold).foregroundStyle(p.accent)
+                                .padding(.horizontal, 10).padding(.vertical, 4)
+                                .background(Capsule().fill(p.accentMuted))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Opens the passage")
+                    }
+                    .padding(.vertical, 2)
+                    .accessibilityIdentifier("assistant-quote")
+                }
+                if writing {
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Still reading…").font(.dsLabel).foregroundStyle(p.textDim) }
+                }
+                // The model's own words come LAST and are labelled as such: in the held-out eval about
+                // a third of picks were real sentences from the wrong rule, and a confident summary of
+                // the wrong rule is the thing a pilot must not read first.
+                if let summary {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Model's summary — check it against the quotes").font(.dsLabelSBold).foregroundStyle(p.textDim)
+                        Text(summary).font(.dsLabel).foregroundStyle(p.textDim).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityIdentifier("assistant-summary")
+                }
+                ForEach(flags, id: \.self) { f in
+                    Label(f, systemImage: "exclamationmark.triangle").font(.dsLabel).foregroundStyle(p.warn)
+                }
+            case .notCovered:
+                Label("The FAR/AIM passages on this device don't answer that. The closest ones are above.",
+                      systemImage: "questionmark.circle").foregroundStyle(p.textDim)
+            case .passagesOnly(let why):
+                Label(why, systemImage: "info.circle").font(.dsLabel).foregroundStyle(p.textDim)
+            }
+            if !context.facts.isEmpty, case .answered = outcome {
+                DisclosureGroup(isExpanded: $showFacts) {
+                    ForEach(context.facts) { f in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(f.label).font(.dsLabelSBold).foregroundStyle(p.textDim)
+                            Text(f.value).font(.dsLabel).foregroundStyle(p.text)
+                        }
+                    }
+                } label: {
+                    Text("Cockpit facts it was given").font(.dsLabel).foregroundStyle(p.textDim)
+                }
+            }
+        } header: {
+            if case .answered = outcome {
+                HStack(spacing: 6) { Text("Sentences the model picked").textCase(nil); BetaBadge(palette: p) }
+            }
+        } footer: {
+            if let footer { Text(footer) }
         }
     }
 
@@ -164,10 +265,21 @@ struct AssistantView: View {
     }
 }
 
+/// "BETA" in a small capsule, beside the Ask title and the answer.
+private struct BetaBadge: View {
+    let palette: Palette
+    var body: some View {
+        Text("BETA").font(.dsLabelSBold).lineLimit(1).fixedSize().foregroundStyle(palette.warn)
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .overlay(Capsule().stroke(palette.warn, lineWidth: 1))
+            .accessibilityLabel("Beta")
+    }
+}
+
 /// One passage: its citation, title, and the stretch of text around the first matching word.
 private struct PassageRow: View {
     let hit: ReferenceHit
-    let terms: [String]
+    let query: ReferenceQuery
     let palette: Palette
 
     var body: some View {
@@ -176,25 +288,20 @@ private struct PassageRow: View {
             // claim more than the search knows.
             Text(hit.chunk.citation).font(.dsDataMono).foregroundStyle(palette.accent)
             Text(hit.chunk.title).font(.body.weight(.semibold)).foregroundStyle(palette.text).lineLimit(2)
-            Text(snippet).font(.dsLabel).foregroundStyle(palette.textDim).lineLimit(4)
+            Text(snippet).font(.callout).foregroundStyle(palette.text.opacity(0.85)).lineLimit(12)
         }
         .padding(.vertical, 2)
     }
 
-    /// The text from just before the first query word, so the row shows why it matched.
+    /// The passage's sentence that best matches the question, whole, with the matching words picked out.
     private var snippet: AttributedString {
-        let text = hit.chunk.text.replacingOccurrences(of: "\n", with: " ")
-        let lower = text.lowercased()
-        let first = terms.compactMap { t in lower.range(of: t.lowercased()) }.min { $0.lowerBound < $1.lowerBound }
-        var start = text.startIndex
-        if let r = first, let s = text.index(r.lowerBound, offsetBy: -70, limitedBy: text.startIndex) { start = s }
-        let window = (start > text.startIndex ? "…" : "") + String(text[start...].prefix(320))
-        var a = AttributedString(window)
-        for t in terms where t.count > 2 {
+        var a = AttributedString((ReferenceHighlight.best(in: hit.chunk, for: query) ?? String(hit.chunk.text.prefix(320)))
+            .replacingOccurrences(of: "\n", with: " "))
+        for t in query.terms where t.count > 2 {
             var range = a.startIndex..<a.endIndex
             while let r = a[range].range(of: t, options: .caseInsensitive) {
-                a[r].foregroundColor = palette.text
-                a[r].font = .dsLabelBold
+                a[r].foregroundColor = palette.accent
+                a[r].font = .callout.bold()
                 range = r.upperBound..<a.endIndex
             }
         }

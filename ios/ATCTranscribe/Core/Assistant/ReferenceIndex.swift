@@ -215,7 +215,7 @@ final class ReferenceIndex: @unchecked Sendable {
         // pieces must not fill every slot (AIM 4-1-20 five times answers nothing better than once).
         let ranked = run("SELECT display, title, body, id, target, \(Self.rank) FROM chunks WHERE chunks MATCH ? ORDER BY \(Self.rank) LIMIT ?",
                          expr, limit: limit * 8)
-            .map { ReferenceHit(chunk: $0.chunk, score: $0.score * Self.weight($0.chunk)) }
+            .map { ReferenceHit(chunk: $0.chunk, score: $0.score * (q.aboutSchools ? 1 : Self.weight($0.chunk))) }
             .sorted { $0.score < $1.score }
         var cites = Set(hits.map(\.chunk.citation))
         for h in ranked where seen.insert(h.chunk.id).inserted && cites.insert(h.chunk.citation).inserted {
@@ -231,6 +231,8 @@ final class ReferenceIndex: @unchecked Sendable {
         if case .far(_, let section) = c.target, section.range(of: #"^91\.1\d{3}"#, options: .regularExpression) != nil {
             return 0.5
         }
+        // Part 141 governs flight SCHOOLS; its appendices restate the part 61 hour requirements.
+        if case .far(let part, _) = c.target, part == "14-141" { return 0.6 }
         return 1
     }
 
@@ -291,6 +293,8 @@ struct ReferenceQuery {
     let citations: [String]
     /// Words and phrases to match, after expansion.
     let terms: [String]
+    /// The question is about flight schools, so part 141 isn't held back (see `ReferenceIndex.weight`).
+    let aboutSchools: Bool
 
     init(_ question: String) {
         var q = question.lowercased()
@@ -310,8 +314,9 @@ struct ReferenceQuery {
         for (pattern, expansions) in ReferenceSynonyms.table where q.range(of: pattern, options: .regularExpression) != nil {
             phrases += expansions
         }
-        // "class b" → the FAR's own section title, "operations in class b airspace".
-        if let r = q.range(of: #"\bclass ([a-g])\b"#, options: .regularExpression) {
+        // "class b" → the FAR's own section title, "operations in class b airspace" — unless the question
+        // is about something else IN that airspace (cloud clearance, speed), which has its own rule.
+        if phrases.allSatisfy({ $0 == "airspace" }), let r = q.range(of: #"\bclass ([a-g])\b"#, options: .regularExpression) {
             let letter = q[r].suffix(1)
             phrases.insert(contentsOf: ["class \(letter) airspace", "operations in class \(letter) airspace"], at: 0)
         }
@@ -320,6 +325,7 @@ struct ReferenceQuery {
             .filter { $0.count > 1 && !ReferenceSynonyms.stopWords.contains($0) }
         var seen = Set<String>()
         terms = (phrases + words).filter { seen.insert($0).inserted }
+        aboutSchools = question.range(of: #"\b141\b|school"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// `"night" OR "fuel" OR "fuel requirements"` — every term quoted so user text can never be
@@ -330,10 +336,38 @@ struct ReferenceQuery {
     }
 }
 
+/// The sentence of a passage that best matches the question — the instant answer, shown exactly as
+/// published before any model runs. nil when no word of the question is in the passage.
+enum ReferenceHighlight {
+    static func best(in c: ReferenceChunk, for q: ReferenceQuery) -> String? {
+        // Porter-like: compare on a stem, so "passengers" finds "passenger".
+        func stem(_ w: String) -> String { w.count > 5 ? String(w.prefix(w.count - 2)) : w }
+        let title = c.title.lowercased()
+        let terms = q.terms.map { ($0.contains(" ") ? $0 : stem($0), Double($0.count)) }
+        var best: (text: String, score: Double)?
+        for s in AssistantPrompt.sentences(c.text) {
+            let low = s.lowercased()
+            // A word already in the title says nothing about WHICH sentence answers.
+            let score = terms.reduce(0) { $0 + (low.contains($1.0) ? $1.1 * (title.contains($1.0) ? 0.3 : 1) : 0) }
+            if score > (best?.score ?? 0) { best = (s, score) }
+        }
+        guard let text = best?.text else { return nil }
+        // "(ii) If being radar vectored…" means nothing without the paragraph it hangs from: the nearest
+        // "(a)", "(b)" above it — never another paragraph's opening ("(a) … airplane" over a rotorcraft item).
+        let all = AssistantPrompt.sentences(c.text)
+        func isParagraph(_ t: String) -> Bool { t.range(of: #"^\([a-hj-uwyz]\)"#, options: .regularExpression) != nil }
+        if text.hasPrefix("("), !isParagraph(text), let at = all.firstIndex(of: text),
+           let lead = all[..<at].lastIndex(where: isParagraph) {
+            return all[lead] + (lead == at - 1 ? " " : " … ") + text
+        }
+        return text
+    }
+}
+
 /// Pilot shorthand → the words the FAR/AIM actually use. Regex keys over the lowercased question.
 enum ReferenceSynonyms {
     static let table: [(String, [String])] = [
-        (#"los(e|t|ing|s) (of )?(my )?(com|radio)|nordo|no radio|radio(s)? fail|comm(s|unications)? fail"#, ["two-way radio communications failure", "radio failure", "7600"]),
+        (#"los(e|t|ing|s) (of )?(my )?(com|radio)|nordo|no radio|radio(s)? (fail|died|dead|quit|went|(is|are)(n't| not) work)|(tower|atc|controller|approach).*(isn't|not|won't|doesn't) (answer|respond|reply)|comm(s|unications)? fail"#, ["two-way radio communications failure", "radio failure", "7600"]),
         (#"deviat.*emergenc|emergenc.*deviat|emergency authority"#, ["responsibility and authority of the pilot in command", "emergency"]),
         (#"(instruments?|equipment) (are )?required|required (instruments?|equipment)"#, ["instrument and equipment requirements"]),
         (#"restricted area|prohibited area"#, ["restricted and prohibited areas", "restricted areas"]),
@@ -346,23 +380,23 @@ enum ReferenceSynonyms {
         (#"\b7700\b|mayday|declare (an )?emergency"#, ["emergency", "distress"]),
         (#"\b7500\b|hijack"#, ["unlawful interference"]),
         (#"pan[- ]?pan|urgency"#, ["urgency"]),
-        (#"fuel (reserve|minimum|requirement)|how much fuel|minimum fuel"#, ["fuel requirements", "fuel"]),
-        (#"\bcurren(t|cy)\b|recency|recent experience|carry passengers"#, ["recent flight experience", "pilot in command"]),
+        (#"fuel (reserve|minimum|requirement)|how much (fuel|gas)|minimum fuel|reserve fuel|\bgas\b"#, ["fuel requirements", "fuel"]),
+        (#"\bcurren(t|cy)\b|recency|recent experience|carry(ing)? (passengers|people)|(take ?offs?|landings?).*full stop|approaches in"#, ["recent flight experience", "pilot in command"]),
         (#"flight review|\bbfr\b"#, ["flight review"]),
         (#"\bipc\b|instrument proficiency|instrument current"#, ["instrument proficiency check", "instrument experience"]),
         (#"\bsvfr\b|special vfr"#, ["special vfr"]),
-        (#"vfr (weather )?min|cloud clearance|basic vfr|visibility requirement"#, ["basic vfr weather minimums", "distance from clouds"]),
+        (#"vfr (weather )?min|cloud clearance|(close|far|distance).*clouds?|basic vfr|visibility requirement"#, ["basic vfr weather minimums", "distance from clouds"]),
         (#"\bclass ([a-g])\b"#, ["airspace"]),
         (#"\btfr\b|temporary flight restriction"#, ["temporary flight restrictions"]),
         (#"\bmoa\b"#, ["military operations area"]),
         (#"oxygen|\bo2\b"#, ["supplemental oxygen", "oxygen"]),
-        (#"alcohol|drink|bottle to throttle"#, ["alcohol or drugs"]),
-        (#"right of way|who has priority"#, ["right-of-way rules"]),
-        (#"minimum safe alt|how low can|\bmsa\b"#, ["minimum safe altitudes"]),
-        (#"cruising alt|hemispheric|east ?bound|west ?bound|odd thousand|even thousand"#, ["vfr cruising altitude", "ifr cruising altitude"]),
+        (#"alcohol|drink|\bbeers?\b|\bwine\b|hangover|bottle to throttle"#, ["alcohol or drugs"]),
+        (#"right of way|who has priority|head[- ]on|converging|overtak"#, ["right-of-way rules"]),
+        (#"minimum safe alt|how low|\bmsa\b|highest obstacle|over (a )?(town|city|house|people)"#, ["minimum safe altitudes"]),
+        (#"cruising alt|altitude.*(heading|direction)|hemispheric|east ?bound|west ?bound|odd thousand|even thousand"#, ["vfr cruising altitude", "ifr cruising altitude"]),
         (#"speed limit|airspeed limit|max(imum)? (air)?speed|how fast|250 (knots|kts)|200 (knots|kts)"#, ["aircraft speed"]),
         (#"\bnight\b"#, ["night"]),
-        (#"inop|inoperative|\bmel\b|broken equipment"#, ["inoperative instruments and equipment"]),
+        (#"inop|inoperative|\bmel\b|\bbroken\b|burn(ed|t) out|(isn't|not) working"#, ["inoperative instruments and equipment"]),
         (#"annual|100[- ]hour|inspection"#, ["inspections"]),
         (#"\belt\b|locator"#, ["emergency locator transmitter"]),
         (#"transponder|mode c"#, ["atc transponder and altitude reporting equipment and use", "transponder"]),
@@ -372,12 +406,12 @@ enum ReferenceSynonyms {
         (#"accident|incident|ntsb|crash"#, ["immediate notification", "aircraft accident"]),
         (#"medical|basicmed|basic med"#, ["medical certificate", "basicmed"]),
         (#"logbook|log ?book|logging"#, ["pilot logbooks"]),
-        (#"wake|vortex|vortices"#, ["wake turbulence"]),
-        (#"light gun|light signal"#, ["traffic control light signals"]),
+        (#"wake|vortex|vortices|(behind|after) a (heavy|large|big|jet)"#, ["wake turbulence"]),
+        (#"light gun|light signal|(steady|flashing) (red|green|white)"#, ["traffic control light signals"]),
         (#"traffic pattern|downwind|base leg|crosswind leg"#, ["traffic patterns"]),
-        (#"hold(ing)? (pattern|entr)"#, ["holding"]),
-        (#"atis"#, ["automatic terminal information service"]),
-        (#"ice|icing"#, ["icing"]),
+        (#"hold(ing)? (pattern|entr)|enter.* hold\b"#, ["holding"]),
+        (#"\batis\b"#, ["automatic terminal information service"]),
+        (#"\bic(e|ing)\b"#, ["icing"]),
         (#"thunderstorm|convective"#, ["thunderstorms"]),
         (#"density alt"#, ["density altitude"]),
         (#"altimeter setting|kollsman"#, ["altimeter settings"]),
@@ -389,6 +423,20 @@ enum ReferenceSynonyms {
         (#"(go|missed) around|missed approach"#, ["missed approach"]),
         (#"visual approach"#, ["visual approach"]),
         (#"contact approach"#, ["contact approach"]),
+        (#"paperwork|what documents|\barrow\b|airworthiness certificate|registration"#, ["civil aircraft certifications required", "airworthiness certificate"]),
+        (#"minimum ifr alt|ifr.*mountain|mountain.*ifr"#, ["minimum altitudes for ifr operations"]),
+        (#"useful consciousness|hypoxi"#, ["effects of altitude", "hypoxia"]),
+        (#"retractable|complex air|high[- ]performance|tail ?wheel|tail ?dragger"#, ["additional training", "complex airplanes", "type rating requirements"]),
+        (#"(break|bust|ignore|violate).*(rule|reg)|goes? (badly )?wrong"#, ["responsibility and authority of the pilot in command", "emergency"]),
+        (#"(nav|position|strobe|beacon|anti-?collision|landing) lights?"#, ["aircraft lights", "position lights"]),
+        (#"(split|shar).*(cost|expense|fuel|bill)|pro rata|for hire|get paid|compensation"#, ["private pilot privileges and limitations", "pro rata share"]),
+        (#"how many hours|hours (do|for|to)"#, ["aeronautical experience"]),
+        (#"moved|(new|change).*address"#, ["change of address"]),
+        (#"\bphone|ipad|tablet|laptop|electronic device"#, ["portable electronic devices"]),
+        (#"clearance.*(accept|refuse|comply|follow)|(accept|refuse|decline).*clearance"#, ["compliance with atc clearances and instructions", "clearance"]),
+        (#"taxi.*(across|cross)|cross.*runway"#, ["taxiing", "taxi across"]),
+        (#"guard freq"#, ["121.5", "emergency frequency"]),
+        (#"helicopter"#, ["rotorcraft", "helicopter"]),
         (#"\bdme\b|\bvor\b check"#, ["vor receiver check"]),
     ]
 
