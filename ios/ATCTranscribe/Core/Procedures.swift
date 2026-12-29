@@ -145,6 +145,10 @@ enum Procedures {
         guard let url, let d = try? Data(contentsOf: url),
               let dto = try? JSONDecoder().decode(DTO.self, from: d)
         else { return DTO(cycle: "", from: nil, to: nil, airports: [:], regions: nil) }
-        return dto
+        // The FAA leaves cancelled charts in its list, pointing at a file that does not exist. Listed, they are
+        // rows that can never open, and a region download that can never finish.
+        let live = dto.airports.mapValues { $0.filter { $0.f != "DELETED_JOB.PDF" } }.filter { !$0.value.isEmpty }
+        return DTO(cycle: dto.cycle, from: dto.from, to: dto.to, airports: live,
+                   regions: dto.regions?.mapValues { $0.filter { live[$0] != nil } })
     }
 }

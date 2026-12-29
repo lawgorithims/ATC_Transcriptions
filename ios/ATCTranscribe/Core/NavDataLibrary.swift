@@ -89,6 +89,9 @@ final class NavDataLibrary: ObservableObject {
     /// break.
     @discardableResult
     func refresh() async -> Bool {
+        #if DEBUG
+        if CommandLine.arguments.contains("--chart-server-down") { catalog = nil; return false }
+        #endif
         guard let url = URL(string: "\(Self.base)/index.json") else { return false }
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadRevalidatingCacheData
@@ -143,7 +146,79 @@ final class NavDataLibrary: ObservableObject {
     /// failure was permanent for the life of the process.
     func retry(_ d: NavDataUpdate.Dataset) {
         states[d.rawValue] = nil
-        update(d)
+        if fromFAA.contains(d) { buildFromFAA([d]) } else { update(d) }
+    }
+
+    // MARK: Building from the FAA (the server is gone or out of date)
+
+    /// Datasets whose current attempt is a build from the FAA, so Retry repeats that and not a download.
+    private var fromFAA: Set<NavDataUpdate.Dataset> = []
+
+    /// Datasets that have expired with nothing newer on the server: what `buildFromFAA` is for.
+    func needingFAA(now: Date = Date()) -> [NavDataUpdate.Dataset] {
+        let offered = Set(available().map(\.dataset))
+        return NavDataUpdate.Dataset.allCases.filter { d in
+            guard tasks[d.rawValue] == nil, !offered.contains(d) else { return false }
+            let serving = NavDataUpdate.activeURL(d).map { NavDataUpdate.meta($0) } ?? [:]
+            return Self.isBehind(serving["effective"], FAANavCompiler.Cycle.inForce(asOf: now))
+        }
+    }
+
+    /// Undated data counts as behind: it cannot be shown to be current.
+    nonisolated static func isBehind(_ effective: String?, _ c: FAANavCompiler.Cycle) -> Bool {
+        guard let effective, !effective.isEmpty else { return true }
+        return effective < c.effective                                  // ISO dates compare lexically
+    }
+
+    /// Fetch the FAA's own files for the cycle in force and build the databases here, once, to be kept until the
+    /// next cycle. Runs only when the pilot asks. Each dataset stands alone, exactly as server updates do.
+    func buildFromFAA(_ which: [NavDataUpdate.Dataset], allowMetered: Bool = false, now: Date = Date()) {
+        let cycle = FAANavCompiler.Cycle.inForce(asOf: now)
+        for d in which where tasks[d.rawValue] == nil {
+            fromFAA.insert(d)
+            states[d.rawValue] = .checking
+            tasks[d.rawValue] = Task { [weak self] in
+                await self?.runFAA(d, cycle, allowMetered: allowMetered)
+                self?.tasks[d.rawValue] = nil
+            }
+        }
+    }
+
+    private func runFAA(_ d: NavDataUpdate.Dataset, _ cycle: FAANavCompiler.Cycle, allowMetered: Bool) async {
+        func fail(_ why: String) { states[d.rawValue] = .failed(why) }
+        if !allowMetered {
+            let verdict = await DownloadPolicy.shared.verdict(.userInitiated)
+            guard verdict.isAllowed else { return fail(verdict.explanation ?? "Paused.") }
+        }
+        let fm = FileManager.default
+        let work = fm.temporaryDirectory.appendingPathComponent("nav-build-\(d.rawValue)", isDirectory: true)
+        try? fm.removeItem(at: work)
+        defer { try? fm.removeItem(at: work) }
+        do {
+            try fm.createDirectory(at: work, withIntermediateDirectories: true)
+            var files: [URL] = []
+            states[d.rawValue] = .downloading(0)
+            for (i, url) in FAANavCompiler.sources(d, cycle).enumerated() {
+                let (tmp, resp) = try await NetworkActivity.download(from: url, "FAA \(d.displayName.lowercased()) \(cycle.id)", .navData)
+                defer { try? fm.removeItem(at: tmp) }
+                guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return fail("The FAA did not return the file.") }
+                let f = work.appendingPathComponent("source-\(i)")
+                try fm.moveItem(at: tmp, to: f); files.append(f)
+            }
+            states[d.rawValue] = .verifying
+            let out = work.appendingPathComponent("built.\(d.fileExtension)")
+            let refused = try await Task.detached(priority: .utility) { () -> NavDataUpdate.Rejection? in
+                try FAANavCompiler.build(d, from: files, cycle: cycle, workDir: work, to: out)
+                return NavDataUpdate.install(from: out, as: d)
+            }.value
+            if let refused { return fail("Refused — \(refused.reason).") }
+            states[d.rawValue] = .installed(cycle: d == .apt ? cycle.effective : cycle.id)
+        } catch let e as FAANavCompiler.Failure {
+            NSLog("Obelisk: FAA build of %@ failed — %@", d.rawValue, String(describing: e))
+            fail("The FAA's file was not in the expected form. Your current data is kept.")
+        } catch {
+            fail("The download did not finish.")
+        }
     }
 
     func update(_ d: NavDataUpdate.Dataset, allowMetered: Bool = false) {

@@ -305,6 +305,19 @@ struct ChartCatalog: Decodable {
         next = (try? c.decodeIfPresent(Staged.self, forKey: .next)) ?? nil
     }
 
+    /// The catalog this device writes for itself when it compiles charts straight from the FAA
+    /// (`ChartLibrary.buildFromFAA`). Same ids, bounds and tiers as the hosted one; `bytes` is the FAA download.
+    init(faaCycle: String, panels: [String: ChartPanel]) {
+        let all = panels.sorted { $0.key < $1.key }.compactMap { id, p -> Entry? in
+            guard let b = p.bounds, b.count == 4 else { return nil }
+            return Entry(id: id, bounds: b, bytes: p.bytes ?? 0, path: FAAChartSource.catalogPath(id))
+        }
+        cycle = faaCycle; next = nil
+        sectional = all.filter { $0.path.hasPrefix("sectional/") }
+        ifrLow = all.filter { $0.path.hasPrefix("ifr/") }
+        ifrHighRaw = all.filter { $0.path.hasPrefix("ifrhigh/") }
+    }
+
     /// A cycle staged ahead of its effective date. Carries its own `effective` date rather than
     /// deriving one: the client must be able to refuse to ACTIVATE a staged pack early, and deriving
     /// the date from the cycle string would make the publisher's claim unfalsifiable.
@@ -689,7 +702,7 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
             let paused = NetworkActivity.shared.isPaused(.charts)
             phase = !loaded.isEmpty ? .ready
                   : paused ? .paused
-                  : (anyFailed ? .failed("Chart download failed") : (gated ? .zoomOut : .empty))
+                  : (anyFailed ? .failed(library.usingFAA ? "Not built yet — see Downloads" : "Chart download failed") : (gated ? .zoomOut : .empty))
         }
     }
 
