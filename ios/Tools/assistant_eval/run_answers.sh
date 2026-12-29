@@ -5,7 +5,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 app="$here/../../ATCTranscribe/Core"
-questions="${1:-$here/../../ATCTranscribeTests/Assistant/holdout_questions.json}"
+questions="${1:-$here/../../ATCTranscribeTests/Assistant/unseen_questions.json}"
 bin="$(mktemp -d)/answers"
 xcrun swiftc -O -suppress-warnings -o "$bin" \
     "$app/FARAIM.swift" "$app/AIMText.swift" "$app/Assistant/ReferenceIndex.swift" "$app/Assistant/ReferenceIndexStore.swift" \

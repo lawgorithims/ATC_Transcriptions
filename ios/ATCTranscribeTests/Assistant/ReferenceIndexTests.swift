@@ -159,9 +159,10 @@ final class ReferenceIndexTests: XCTestCase {
 ///     bash ios/Tools/assistant_eval/pull_corpus.sh      # after downloading FAR/AIM in the simulator app
 /// Skipped (not failed) without it.
 ///
-/// TWO SETS, AND WHY. `golden_questions.json` was used to tune the shorthand table, so its score
-/// flatters the index. `holdout_questions.json` was written after tuning and must NOT be tuned
-/// against — it is the honest measure of how the search handles questions phrased a new way.
+/// TUNED AND UNSEEN SETS, AND WHY. `golden`, `holdout` and `fresh` were all used to tune the pilot
+/// shorthand table (the last two on 2026-12-29), so their scores flatter the index. `unseen_questions.json`
+/// was written after that and must NOT be tuned against — it is the honest measure. Once you do tune
+/// on it, write a new one.
 final class ReferenceRetrievalGoldenTests: XCTestCase {
     private struct Q: Decodable { let q: String; let expect: [String] }
 
@@ -207,12 +208,17 @@ final class ReferenceRetrievalGoldenTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(r, 0.95, misses.joined(separator: "\n"))
     }
 
-    /// A floor, not a target: 72% when written (2026-11-15). Phase 2 (model query rewriting) is
-    /// expected to raise it; this test only stops it from silently getting worse.
-    func testHoldoutRecallAt5() throws {
-        let (r, misses) = try recall("holdout_questions.json", loadIndex())
-        print("holdout recall@5 = \(r)\n" + misses.joined(separator: "\n"))
-        XCTAssertGreaterThanOrEqual(r, 0.70, misses.joined(separator: "\n"))
+    func testPilotWordedRecallAt5() throws {
+        for f in ["holdout_questions.json", "fresh_questions.json"] {
+            let (r, misses) = try recall(f, loadIndex())
+            XCTAssertGreaterThanOrEqual(r, 0.95, "\(f)\n" + misses.joined(separator: "\n"))
+        }
+    }
+
+    /// A floor, not a target: 80% when written (2026-12-29).
+    func testUnseenRecallAt5() throws {
+        let (r, misses) = try recall("unseen_questions.json", loadIndex())
+        XCTAssertGreaterThanOrEqual(r, 0.75, misses.joined(separator: "\n"))
     }
 
     func testCitationMatching() {

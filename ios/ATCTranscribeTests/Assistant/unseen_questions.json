@@ -1,0 +1,22 @@
+[
+  {"q": "can I drop something out the window", "expect": ["91.15"]},
+  {"q": "do I need a seatbelt for my two year old", "expect": ["91.107"]},
+  {"q": "how close can we fly in formation", "expect": ["91.111"]},
+  {"q": "what's the ceiling and visibility to take off VFR from a controlled field", "expect": ["91.155", "AIM 3-1-4"]},
+  {"q": "who is responsible for making sure the plane is airworthy", "expect": ["91.7", "91.403", "91.3"]},
+  {"q": "how long is my temporary certificate valid", "expect": ["61.17"]},
+  {"q": "what should I look over before every flight", "expect": ["91.103"]},
+  {"q": "when does the emergency beacon battery have to be replaced", "expect": ["91.207"]},
+  {"q": "can I fly with a cold", "expect": ["AIM 8-1-1", "61.53", "AIM 8-1-2"]},
+  {"q": "what do I set the altimeter to above 18000", "expect": ["91.121", "AIM 7-2-"]},
+  {"q": "how do I open a flight plan in the air", "expect": ["AIM 5-1-", "AIM 4-2-14", "91.153"]},
+  {"q": "what color are the taxiway edge lights", "expect": ["AIM 2-1-10"]},
+  {"q": "chalked X painted on the runway", "expect": ["AIM 2-3-6"]},
+  {"q": "how far from a thunderstorm should I stay", "expect": ["AIM 7-1-27", "AIM 7-1-26", "AIM 7-1-28"]},
+  {"q": "am I allowed to log simulator time", "expect": ["61.51"]},
+  {"q": "how old do I have to be to solo", "expect": ["61.83"]},
+  {"q": "bird strike who do I report it to", "expect": ["AIM 7-5-"]},
+  {"q": "what is a MOA and can I fly through it", "expect": ["AIM 3-4-5"]},
+  {"q": "how do I get out of a wake encounter", "expect": ["AIM 7-4-"]},
+  {"q": "lost my pilot license card", "expect": ["61.29"]}
+]
