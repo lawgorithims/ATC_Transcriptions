@@ -156,6 +156,12 @@ final class NavDataLibrary: ObservableObject {
 
     /// Datasets that have expired with nothing newer on the server: what `buildFromFAA` is for.
     func needingFAA(now: Date = Date()) -> [NavDataUpdate.Dataset] {
+        #if DEBUG
+        // Tests run on current bundled data: treat whatever has not been installed yet as behind.
+        if CommandLine.arguments.contains("--nav-behind") {
+            return NavDataUpdate.Dataset.allCases.filter { tasks[$0.rawValue] == nil && !NavDataUpdate.isOverridden($0) }
+        }
+        #endif
         let offered = Set(available().map(\.dataset))
         return NavDataUpdate.Dataset.allCases.filter { d in
             guard tasks[d.rawValue] == nil, !offered.contains(d) else { return false }
@@ -212,7 +218,10 @@ final class NavDataLibrary: ObservableObject {
                 return NavDataUpdate.install(from: out, as: d)
             }.value
             if let refused { return fail("Refused — \(refused.reason).") }
-            states[d.rawValue] = .installed(cycle: d == .apt ? cycle.effective : cycle.id)
+            states[d.rawValue] = .installed(cycle: d == .apt || d == .airspace ? cycle.effective : cycle.id)
+        } catch FAANavCompiler.Failure.wrongCycle(let eff) {
+            // Happens around a cycle change, when the FAA has loaded the next one or not yet loaded this one.
+            fail("The FAA has \(eff) posted, not the cycle in force. Your current data is kept; try again after the change.")
         } catch let e as FAANavCompiler.Failure {
             NSLog("Obelisk: FAA build of %@ failed — %@", d.rawValue, String(describing: e))
             fail("The FAA's file was not in the expected form. Your current data is kept.")
@@ -223,6 +232,7 @@ final class NavDataLibrary: ObservableObject {
 
     func update(_ d: NavDataUpdate.Dataset, allowMetered: Bool = false) {
         guard tasks[d.rawValue] == nil, let e = catalog?.datasets[d.rawValue] else { return }
+        fromFAA.remove(d)
         states[d.rawValue] = .checking
         tasks[d.rawValue] = Task { [weak self] in
             defer { Task { @MainActor [weak self] in self?.tasks[d.rawValue] = nil } }

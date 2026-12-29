@@ -65,22 +65,28 @@ final class FAAChartFallbackUITests: XCTestCase {
     func testBuildsProceduresPlatesAndAirportsFromTheFAA() throws {
         let app = XCUIApplication()
         app.launchArguments += ["-atc.onboardingDismissed", "YES", "--reset-widgets", "--open-settings",
-                                "--chart-server-down", "--entitlement", "performance"]
+                                "--chart-server-down", "--nav-behind", "--entitlement", "performance"]
         app.launch()
         let link = el(app, "settings-cat-downloads")
         XCTAssertTrue(link.waitForExistence(timeout: 60)); link.tap()
         let build = app.buttons["nav-build-faa"]
         scroll(app, to: build)
-        try XCTSkipUnless(build.exists, "already current on this simulator")
+        try XCTSkipUnless(build.exists, "already built on this simulator: start from a clean install")
         shot("5-nav-offer"); build.tap()
         let done = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'restart to use'"))
-        let all = expectation(for: NSPredicate(format: "count == 3"), evaluatedWith: done)
+        let all = expectation(for: NSPredicate(format: "count == 4"), evaluatedWith: done)
         wait(for: [all], timeout: 300)
         shot("6-nav-built")
         app.terminate(); app.launch()
         XCTAssertTrue(link.waitForExistence(timeout: 60)); link.tap()
-        scroll(app, to: app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Cycle 2613'")).firstMatch)
+        scroll(app, to: app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'downloaded'")).firstMatch)
         XCTAssertFalse(build.exists, "current data must not ask to be built again")
+        for d in ["cifp", "apt", "procedures", "airspace"] {
+            let line = app.descendants(matching: .any).matching(identifier: "downloads-nav-\(d)")
+                .matching(NSPredicate(format: "label CONTAINS 'downloaded'")).firstMatch
+            scroll(app, to: line)
+            XCTAssertTrue(line.exists, "\(d) must be read from what was built")
+        }
         shot("7-nav-relaunched")
     }
 }

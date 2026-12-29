@@ -36,6 +36,26 @@ enum WhatsNew {
     /// need not be contiguous" is for.
     static let releaseNotes: [ReleaseNote] = [
         ReleaseNote(
+            build: 119, version: "1.0.1", headline: "Your iPad can make its own charts if our server is ever down",
+            highlights: [
+                WhatsNewHighlight(
+                    icon: "square.and.arrow.down.on.square",
+                    title: "Charts straight from the FAA",
+                    detail: "If our chart server is ever unreachable or behind, Settings \u{203A} Downloads offers to build the current sectionals and IFR enroute charts from the FAA's own files. Each chart is made once, when you ask for it, and kept until the next cycle. A chart made on the device takes about twice the space of a downloaded one, and the app needs to stay open while it works."),
+                WhatsNewHighlight(
+                    icon: "point.topleft.down.curvedto.point.bottomright.up",
+                    title: "Procedures, plates, airports and airspace too",
+                    detail: "The same screen can build the current approaches, departures, arrivals, plate list, airport data and airspace from the FAA. It takes a small download and a restart. Airspace used to change only with an app update; now you can bring it up to date yourself."),
+                WhatsNewHighlight(
+                    icon: "calendar.badge.checkmark",
+                    title: "Current data built in",
+                    detail: "This version ships with the FAA cycle that took effect on December 24."),
+                WhatsNewHighlight(
+                    icon: "doc.text.magnifyingglass",
+                    title: "No more plates that cannot open",
+                    detail: "The plate list left in charts the FAA had canceled. They are gone from the list."),
+            ]),
+        ReleaseNote(
             build: 118, version: "1.0.1", headline: "The FAR/AIM on board, and you can ask it a question",
             highlights: [
                 WhatsNewHighlight(

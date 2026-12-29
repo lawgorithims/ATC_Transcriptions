@@ -1,8 +1,8 @@
 import Foundation
 import SQLite3
 
-/// Builds the three 28-day navigation files on the device from the FAA's own downloads: coded procedures
-/// (`cifp`), airports (`apt`) and the approach-plate list (`procedures`).
+/// Builds the 28-day navigation files on the device from the FAA's own downloads: coded procedures (`cifp`),
+/// airports (`apt`), the approach-plate list (`procedures`) and, in `FAAAirspace`, airspace.
 ///
 /// The companion of `FAAChartCompiler`: together they let the app stay current with no server of ours. Each
 /// function is a port of the script that builds the hosted file — `Tools/build_cifp.py`, `build_apt.py`,
@@ -10,7 +10,7 @@ import SQLite3
 /// documented there and not repeated here. CHANGE BOTH TOGETHER. Results still pass through
 /// `NavDataUpdate.install`, which verifies them like any download.
 enum FAANavCompiler {
-    enum Failure: Error, Equatable { case badSource(String), lostRows(String), database }
+    enum Failure: Error, Equatable { case badSource(String), lostRows(String), wrongCycle(String), database }
 
     // MARK: Cycle and addresses
 
@@ -48,7 +48,7 @@ enum FAANavCompiler {
         return x.date(from: s)
     }
 
-    /// The FAA files dataset `d` is built from, about 35 MB for all three.
+    /// The FAA files dataset `d` is built from, about 40 MB for all four.
     static func sources(_ d: NavDataUpdate.Dataset, _ c: Cycle) -> [URL] {
         guard let eff = parse(c.effective, "yyyy-MM-dd") else { return [] }
         let s: [String]
@@ -59,6 +59,7 @@ enum FAANavCompiler {
             // The full subscription is a quarter of a gigabyte. These are the two tables of it we read.
             let base = "https://nfdc.faa.gov/webContent/28DaySub/extra/\(format(eff, "dd_MMM_yyyy"))"
             s = [base + "_APT_CSV.zip", base + "_FRQ_CSV.zip"]
+        case .airspace: return FAAAirspace.sources
         }
         return s.compactMap(URL.init(string:))
     }
@@ -77,9 +78,10 @@ enum FAANavCompiler {
                 eff = try cifp(txt, source: sources(d, cycle)[0].absoluteString, to: out)
             case .apt: eff = try apt(airports: src[0], frequencies: src[1], workDir: workDir, to: out)
             case .procedures: eff = try procedures(src[0], to: out)
+            case .airspace: eff = try FAAAirspace.build(src, to: out)
             }
             // The file says which cycle it is. If that is not the one asked for, the FAA has moved something.
-            guard eff == cycle.effective else { throw Failure.badSource("dated \(eff), wanted \(cycle.effective)") }
+            guard eff == cycle.effective else { throw Failure.wrongCycle(eff) }
         } catch { try? FileManager.default.removeItem(at: out); throw error }
     }
 

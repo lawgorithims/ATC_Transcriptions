@@ -600,7 +600,7 @@ struct DownloadsView: View {
                     HStack {
                         Label(d.displayName,
                               systemImage: d == .cifp ? "point.topleft.down.curvedto.point.bottomright.up"
-                                                      : "building.2")
+                                                      : d == .airspace ? "hexagon" : "building.2")
                             .font(.callout).foregroundStyle(p.text)
                         Spacer()
                         navStateView(d, state: state, update: update, p: p)
@@ -618,8 +618,10 @@ struct DownloadsView: View {
             let behind = navLibrary.needingFAA()
             if !behind.isEmpty, !warming {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("The update server has nothing newer. This device can build the current approaches, departures, "
-                         + "arrivals, plate list and airport data from the FAA's own files: about 35 MB, done once per cycle and saved.")
+                    Text("Out of date, with nothing newer on the update server: "
+                         + behind.map { $0.displayName.lowercased() }.joined(separator: ", ")
+                         + ". This device can build them from the FAA's own files, about \(behind == [.airspace] ? 5 : 40) MB at most, "
+                         + "once per cycle, and keeps them.")
                         .font(.caption2).foregroundStyle(p.textDim).fixedSize(horizontal: false, vertical: true)
                     Button {
                         Haptics.impact(.medium)
@@ -637,8 +639,8 @@ struct DownloadsView: View {
         } header: {
             Text("Procedures & airports · 28-day")
         } footer: {
-            Text("Coded approaches, departures and arrivals, plus runway geometry and published "
-                 + "frequencies. These update over the air — you no longer need an app update to fly "
+            Text("Coded approaches, departures and arrivals, plus runway geometry, published "
+                 + "frequencies and airspace. These update over the air — you no longer need an app update to fly "
                  + "a current cycle. A new cycle is only offered once it has taken effect; the FAA "
                  + "publishes them weeks early.")
         }
