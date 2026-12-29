@@ -439,7 +439,8 @@ enum NavDataUpdate {
             let cls = ["B", "C"].map { n[$0] ?? 0 }
             // "D" is Class D and also the SUA code for a danger area; there are 550+ of the former.
             guard cls.allSatisfy({ $0 >= 200 }), (n["D"] ?? 0) >= 300,
-                  (n["MOA"] ?? 0) >= 300, (n["R"] ?? 0) >= 300, (n["W"] ?? 0) >= 80, (n["P"] ?? 0) >= 5
+                  (n["MOA"] ?? 0) >= 300, (n["R"] ?? 0) >= 300, (n["W"] ?? 0) >= 80, (n["P"] ?? 0) >= 5, (n["A"] ?? 0) >= 10,
+                  (n["TFR"] ?? 0) >= 1
             else { return .failsInvariants }
         } else {
             guard let airports = o["airports"] as? [String: Any], airports.count >= 1000 else { return .failsInvariants }

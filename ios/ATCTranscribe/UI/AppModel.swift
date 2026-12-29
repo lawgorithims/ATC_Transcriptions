@@ -4463,7 +4463,7 @@ final class AppModel: ObservableObject {
                                                      effective: eff, expires: exp, ingestedAt: nil)))
         }
         sources.append(("Airports", AirportData.provenance))
-        sources.append(("Charts", ChartLibrary.shared.chartProvenance))
+        sources.append(("Charts", ChartLibrary.shared.servedProvenance))
         // Airspace was absent from this sweep entirely until it gained a cycle — 2,829 Class B/C/D
         // and SUA features that could not be reported stale because nothing dated them.
         NavDatabase.primeAirspaceProvenance()

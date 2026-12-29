@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import MapKit
 import CoreLocation
 import SQLite3
@@ -584,7 +585,32 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
     // visible overlays; the tile cache has its own global budget.
     private let maxLoaded = 24
 
-    init(library: ChartLibrary) { self.library = library }
+    private var packs: AnyCancellable?
+
+    init(library: ChartLibrary) {
+        self.library = library
+        packs = library.$packRevision.dropFirst().debounce(for: .milliseconds(300), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.followDisk() }
+    }
+
+    /// A pack landed, or the cycle changed: swap any mounted pack for the file that should be read now, and mount
+    /// what has appeared under the view. Disk only, so it can never start a download.
+    private func followDisk() {
+        guard layer.isRaster, let catalog = library.catalog else { return }
+        var changed = false
+        let span = lastVisibleRect.map { MKCoordinateRegion($0).span }
+        let close = span.map { $0.latitudeDelta <= autoLoadSpanLimit && $0.longitudeDelta <= autoLoadSpanLimit } ?? false
+        for e in layer.entries(catalog) {
+            let mounted = loaded[e.id]
+            guard mounted != nil || (close && !inFlight.contains(e.id) && lastVisibleRect.map(e.mapRect.intersects) == true),
+                  let url = library.readableURL(e), url.lastPathComponent != mounted?.reader.packID,
+                  let reader = MBTilesReader(path: url.path), reader.hasTiles else { continue }
+            loaded[e.id] = (e, reader); changed = true
+        }
+        guard changed else { return }
+        publish()
+        if inFlight.isEmpty { phase = .ready }
+    }
 
     /// Sorted, because `loaded` is a Dictionary and its order changes on every mutation. The tile
     /// server's reader order decides which chart lands on top at a seam and keys its seam cache, so
@@ -643,7 +669,7 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
             }
         }
         var todo = layer.entries(catalog).filter { e in
-            loaded[e.id] == nil && !inFlight.contains(e.id) && !library.wasStopped(e.id)
+            loaded[e.id] == nil && !inFlight.contains(e.id) && (!library.wasStopped(e.id) || library.readableURL(e) != nil)
                 && rects.contains { e.mapRect.intersects($0) }
         }
         // Load in batches of 6 so a single pan never mass-downloads; if truncated we self-drive the rest.

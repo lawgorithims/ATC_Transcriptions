@@ -220,6 +220,7 @@ final class NetworkActivity: ObservableObject {
                 category: Category,
                 priority: Priority = .normal,
                 whenPaused: PausePolicy = .wait,
+                endsWithCaller: Bool = false,
                 _ work: @escaping () async throws -> T) async throws -> T {
         // Refused at the door, before a row is ever created — see `PausePolicy.giveUp`.
         if whenPaused == .giveUp, pausedCategories.contains(category) { throw Paused(category: category) }
@@ -245,7 +246,10 @@ final class NetworkActivity: ObservableObject {
         stoppers[id] = { task.cancel() }
         defer { stoppers[id] = nil }
         do {
-            let out = try await task.value
+            // The transfer outlives a cancelled caller unless the caller asked otherwise.
+            let out = endsWithCaller
+                ? try await withTaskCancellationHandler { try await task.value } onCancel: { Task { @MainActor in self.cancel(id) } }
+                : try await task.value
             update(id) { $0.state = .finished }
             return out
         } catch {
@@ -458,8 +462,8 @@ extension NetworkActivity {
     @MainActor
     static func download(from url: URL, _ label: String, _ category: Category,
                          _ priority: Priority = .normal,
-                         whenPaused: PausePolicy = .wait) async throws -> (URL, URLResponse) {
-        try await shared.run(label, category: category, priority: priority, whenPaused: whenPaused) {
+                         whenPaused: PausePolicy = .wait, endsWithCaller: Bool = false) async throws -> (URL, URLResponse) {
+        try await shared.run(label, category: category, priority: priority, whenPaused: whenPaused, endsWithCaller: endsWithCaller) {
             try await URLSession.shared.download(from: url)
         }
     }

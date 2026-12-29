@@ -267,4 +267,36 @@ final class FAAChartFallbackTests: XCTestCase {
         AAgAI26dXYymGwEHAAAABQAAAAwAAAAAAAAAAAAAAIABAAAAAFRlc3QgU0VDLmh0bVBLAQIUAxQAAAAIACNunV0V0Ht0EikAAKwvAAAMAAAAAAAAAAAA
         AACkgTEAAABUZXN0IFNFQy50aWZQSwUGAAAAAAIAAgB0AAAAbSkAAAAA
         """
+
+    // MARK: what the pilot is told, and stopping
+
+    func testAnOlderPackStillOnTheMapKeepsTheWarningUp() {
+        let day = ISO8601DateFormatter().date(from: "2026-12-29T00:00:00Z")!
+        let now = ChartCatalog(faaCycle: "12-24-2026", panels: ChartPanel.bundled).provenance
+        XCTAssertFalse(ChartLibrary.served(now, stale: []).currency(asOf: day).isExpired)
+        let mixed = ChartLibrary.served(now, stale: ["10-29-2026", "09-03-2026"])
+        XCTAssertEqual(mixed.cycle, "09-03-2026", "the oldest pack drawn speaks for the map")
+        XCTAssertTrue(mixed.currency(asOf: day).isExpired)
+        XCTAssertTrue(ChartLibrary.served(now, stale: ["2607"]).currency(asOf: day).isExpired, "undatable is not current")
+    }
+
+    func testNoSignalIsNotADeadServer() {
+        XCTAssertFalse(ChartLibrary.isServerFault(URLError(.notConnectedToInternet)))
+        XCTAssertFalse(ChartLibrary.isServerFault(URLError(.networkConnectionLost)))
+        for c in [URLError.Code.cannotFindHost, .cannotConnectToHost, .timedOut, .badServerResponse] {
+            XCTAssertTrue(ChartLibrary.isServerFault(URLError(c)))
+        }
+    }
+
+    @MainActor func testCancellingABuildStopsItsTransferButNotEveryoneElses() async throws {
+        let q = NetworkActivity.shared
+        for ends in [true, false] {
+            let label = "cancel-\(UUID())"
+            let t = Task { try await q.run(label, category: .other, endsWithCaller: ends) { try await Task.sleep(nanoseconds: 1_500_000_000) } }
+            for _ in 0..<100 where q.jobs.first(where: { $0.label == label })?.state != .running { try await Task.sleep(nanoseconds: 10_000_000) }
+            let began = Date(); t.cancel(); _ = try? await t.value
+            if ends { XCTAssertLessThan(Date().timeIntervalSince(began), 1) }
+            else { XCTAssertGreaterThan(Date().timeIntervalSince(began), 1) }
+        }
+    }
 }

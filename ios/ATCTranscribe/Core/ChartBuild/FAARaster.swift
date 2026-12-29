@@ -59,7 +59,8 @@ final class FAARaster {
         let bytes = w * h * spp
         let fd = open(scratch.path, O_RDWR | O_CREAT | O_TRUNC, 0o600)
         guard fd >= 0 else { throw Failure.io }
-        defer { close(fd); unlink(scratch.path) }
+        unlink(scratch.path)                                                  // the descriptor, then the mapping, keep it alive
+        defer { close(fd) }
         guard ftruncate(fd, off_t(bytes)) == 0,
               let map = mmap(nil, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0), map != MAP_FAILED
         else { throw Failure.io }

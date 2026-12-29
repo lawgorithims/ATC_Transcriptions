@@ -16,8 +16,17 @@ enum FAAAirspace {
     static let minClass = 800, minSUA = 800             // the scripts' floors: a thin layer must not install
     static let unlimited = 99_999                       // the app shows "UNL"
 
-    /// The layer's own description comes LAST: if the FAA reloads the layer while we are paging, the date we
-    /// read is the new one, and the build is refused rather than stitched from two cycles.
+    private static let layers: [(name: String, filter: String)] = [
+        // TYPE_CODE 'CLASS' is US class airspace. Without it the layer adds foreign control zones and TMAs, some
+        // labelled B, C or D, with ceilings in flight levels.
+        ("Class_Airspace", "CLASS IN ('B','C','D') AND TYPE_CODE='CLASS'"),
+        ("Special_Use_Airspace", "COUNTRY='UNITED STATES'"),
+        ("National_Defense_Airspace_TFR_Areas", "COUNTRY='UNITED STATES'"),
+    ]
+
+    /// Pages of all three layers, then each layer's row count and its description. Those come LAST: if the FAA
+    /// reloads a layer while we are paging, the date and count we read are the new ones, and the build is refused
+    /// rather than stitched from two cycles. The layers load minutes apart, so each has to answer for itself.
     static let sources: [URL] = {
         func query(_ layer: String, _ q: [(String, String)]) -> URL? {
             var c = URLComponents(string: service + layer + "/FeatureServer/0/query")
@@ -25,23 +34,26 @@ enum FAAAirspace {
                                   ("orderByFields", "OBJECTID"), ("f", "json")]).map { URLQueryItem(name: $0.0, value: $0.1) }
             return c?.url
         }
-        // TYPE_CODE 'CLASS' is US class airspace. Without it the layer adds foreign control zones and TMAs, some
-        // labelled B, C or D, with ceilings in flight levels.
         let cls = (0..<classPages).map { i in
-            query("Class_Airspace", [("where", "CLASS IN ('B','C','D') AND TYPE_CODE='CLASS'"),
+            query(layers[0].name, [("where", layers[0].filter),
                                      ("outFields", "OBJECTID,CLASS,NAME,LOWER_VAL,UPPER_VAL"), ("maxAllowableOffset", "0.0001"),
                                      ("resultOffset", "\(i * classPage)"), ("resultRecordCount", "\(classPage)")])
         }
         let sua = (0..<suaPages).map { i in
-            query("Special_Use_Airspace", [("where", "COUNTRY='UNITED STATES'"),
+            query(layers[1].name, [("where", layers[1].filter),
                                            ("outFields", "OBJECTID,NAME,TYPE_CODE,LOWER_VAL,LOWER_UOM,LOWER_CODE,UPPER_VAL,UPPER_UOM,UPPER_CODE"),
                                            ("maxAllowableOffset", "0.0001"),
                                            ("resultOffset", "\(i * suaPage)"), ("resultRecordCount", "\(suaPage)")])
         }
-        let tfr = query("National_Defense_Airspace_TFR_Areas", [("where", "COUNTRY='UNITED STATES'"), ("outFields", "OBJECTID,NAME"),
+        let tfr = query(layers[2].name, [("where", layers[2].filter), ("outFields", "OBJECTID,NAME"),
                                                                 ("resultRecordCount", "1000")])
-        let about = URL(string: service + "Class_Airspace/FeatureServer/0?f=json")
-        return (cls + sua + [tfr, about]).compactMap { $0 }
+        let counts = layers.map { l -> URL? in
+            var c = URLComponents(string: service + l.name + "/FeatureServer/0/query")
+            c?.queryItems = [("where", l.filter), ("returnCountOnly", "true"), ("f", "json")].map { URLQueryItem(name: $0.0, value: $0.1) }
+            return c?.url
+        }
+        let abouts = layers.map { URL(string: service + $0.name + "/FeatureServer/0?f=json") }
+        return (cls + sua + [tfr] + counts + abouts).compactMap { $0 }
     }()
 
     /// A cell the service sends as a number in one layer and a string in the other.
@@ -65,14 +77,16 @@ enum FAAAirspace {
         let features: [Feature]                         // absent in an error reply, so an error cannot read as "none"
         let exceededTransferLimit: Bool?
     }
+    private struct Count: Decodable { let count: Int }
     private struct About: Decodable {
         struct Editing: Decodable { let dataLastEditDate: Double? }
         let editingInfo: Editing
     }
 
     /// The cycle a layer loaded at `edited` belongs to. The FAA loads each cycle the day before it takes effect.
-    /// A week's allowance errs towards calling data "next cycle", which is refused, never next cycle's as today's.
-    static func cycle(loadedAt edited: Date) -> FAANavCompiler.Cycle { .inForce(asOf: edited.addingTimeInterval(7 * 86_400)) }
+    /// Three days' allowance errs towards calling data "next cycle", which is refused, never next cycle's as
+    /// today's; longer would mislabel a correction made late in a cycle.
+    static func cycle(loadedAt edited: Date) -> FAANavCompiler.Cycle { .inForce(asOf: edited.addingTimeInterval(3 * 86_400)) }
 
     static func build(_ files: [URL], to out: URL, now: Date = Date()) throws -> String {
         guard files.count == sources.count else { throw Failure.badSource("missing file") }
@@ -93,9 +107,19 @@ enum FAAAirspace {
         let classRows = try rows(files[0..<classPages], classPage)
         let suaRows = try rows(files[classPages..<(classPages + suaPages)], suaPage)
         let tfrRows = try rows(files[(classPages + suaPages)...(classPages + suaPages)], 1000)
-        guard let about = try? JSONDecoder().decode(About.self, from: Data(contentsOf: files[files.count - 1])),
-              let ms = about.editingInfo.dataLastEditDate else { throw Failure.badSource("undated layer") }
-        let c = cycle(loadedAt: Date(timeIntervalSince1970: ms / 1000))
+        let tail = classPages + suaPages + 1
+        for (i, got) in [classRows, suaRows, tfrRows].enumerated() {
+            guard let n = try? JSONDecoder().decode(Count.self, from: Data(contentsOf: files[tail + i])).count,
+                  n > 0, n == got.count else { throw Failure.lostRows("\(layers[i].name): \(got.count) rows") }
+        }
+        let loaded = try (0..<layers.count).map { i -> FAANavCompiler.Cycle in
+            guard let ms = try? JSONDecoder().decode(About.self, from: Data(contentsOf: files[tail + layers.count + i]))
+                .editingInfo.dataLastEditDate else { throw Failure.badSource("undated layer") }
+            return cycle(loadedAt: Date(timeIntervalSince1970: ms / 1000))
+        }
+        // Whichever layer is not from the class layer's cycle names the cycle we cannot build.
+        let c = loaded[0]
+        if let odd = loaded.first(where: { $0.effective != c.effective }) { throw Failure.wrongCycle(odd.effective) }
 
         // Areas thinner than the drawing tolerance simplify to a line, and the scripts drop them too: one on 2613,
         // a strip beside Fort Lewis. More than a few means the outlines themselves are wrong.

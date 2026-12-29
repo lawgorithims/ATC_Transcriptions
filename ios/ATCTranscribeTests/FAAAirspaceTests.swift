@@ -18,13 +18,13 @@ final class FAAAirspaceTests: XCTestCase {
         return ["attributes": a.merging(["OBJECTID": id]) { $1 },
                 "geometry": ["rings": [ring ?? [[x, y], [x + 0.05, y], [x + 0.05, y + 0.05], [x, y + 0.05], [x, y]]]]]
     }
-    /// Nine replies in the order `sources` asks for them: class 0-3, special use 4-6, defense 7, the layer 8.
+    /// Fourteen replies in the order `sources` asks for them: class 0-3, special use 4-6, defense 7, counts 8-10, layers 11-13.
     private func replies(classRows: Int = 1_100, edited: Date? = nil) -> [[String: Any]] {
         let cls = (0..<classRows).map { i in
             feature(i, ["CLASS": ["B", "C", "D"][i % 3], "NAME": "AREA \(i)", "LOWER_VAL": 0, "UPPER_VAL": 2_800])
         }
         let sua = (0..<1_300).map { i in
-            feature(i, ["TYPE_CODE": ["MOA", "R", "W", "P"][i % 4], "NAME": "S-\(i)", "LOWER_VAL": "180", "LOWER_UOM": "FL",
+            feature(i, ["TYPE_CODE": ["MOA", "R", "W", "A", "MOA", "R", "P"][i % 7], "NAME": "S-\(i)", "LOWER_VAL": "180", "LOWER_UOM": "FL",
                         "LOWER_CODE": "STD", "UPPER_VAL": "-9998", "UPPER_UOM": NSNull(), "UPPER_CODE": "UNLTD"])
         }
         func pages(_ r: [[String: Any]], _ size: Int, _ n: Int) -> [[String: Any]] {
@@ -34,7 +34,8 @@ final class FAAAirspaceTests: XCTestCase {
             }
         }
         return pages(cls, 500, 4) + pages(sua, 1_000, 3) + [["features": [feature(1, ["NAME": "BASE TFR"])]]]
-            + [["editingInfo": ["dataLastEditDate": (edited ?? day24).timeIntervalSince1970 * 1_000]]]
+            + [["count": classRows], ["count": 1_300], ["count": 1]]
+            + (0..<3).map { _ in ["editingInfo": ["dataLastEditDate": (edited ?? day24).timeIntervalSince1970 * 1_000]] }
     }
     private func build(_ r: [[String: Any]]) throws -> (eff: String, url: URL) {
         let files = try r.enumerated().map { i, o -> URL in
@@ -61,6 +62,11 @@ final class FAAAirspaceTests: XCTestCase {
         XCTAssertEqual(try build(replies(edited: day24.addingTimeInterval(-28 * 86_400))).eff, "2026-11-26")
         XCTAssertEqual(try build(replies(edited: day24.addingTimeInterval(28 * 86_400))).eff, "2027-01-21")
         XCTAssertEqual(try build(replies(edited: day24.addingTimeInterval(10 * 86_400))).eff, "2026-12-24", "a mid-cycle correction")
+        XCTAssertEqual(try build(replies(edited: day24.addingTimeInterval(22 * 86_400))).eff, "2026-12-24", "a late correction")
+        for layer in 11...13 {
+            var r = replies(); r[layer] = ["editingInfo": ["dataLastEditDate": day24.addingTimeInterval(-28 * 86_400).timeIntervalSince1970 * 1_000]]
+            XCTAssertThrowsError(try build(r), "every layer must be from the same cycle")
+        }
     }
 
     func testAnythingShortIsRefused() {
@@ -73,7 +79,9 @@ final class FAAAirspaceTests: XCTestCase {
         refused("the service stopped mid-page") { $0[0]["features"] = Array(($0[0]["features"] as! [Any]).prefix(300)) }
         refused("more rows than we ask for") { $0[3]["exceededTransferLimit"] = true }
         refused("special use gone") { for i in 4...6 { $0[i] = ["features": []] } }
-        refused("undated") { $0[8] = ["editingInfo": [:]] }
+        refused("undated") { $0[12] = ["editingInfo": [:]] }
+        refused("the last special-use page came back short") { $0[5]["features"] = Array(($0[5]["features"] as! [Any]).dropLast(50)) }
+        refused("no standing defense areas") { $0[7] = ["features": []]; $0[10] = ["count": 0] }
         refused("an area with no outline") {
             var f = $0[2]["features"] as! [[String: Any]]; f[0]["geometry"] = NSNull(); $0[2]["features"] = f
         }

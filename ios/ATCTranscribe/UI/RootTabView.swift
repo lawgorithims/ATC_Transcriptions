@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 /// The app's top-level tabs (a ForeFlight-style bottom bar), left → right.
 enum RootTab: String, Hashable, CaseIterable { case transcript, map, plates, airports, notes, logbook, wx }
@@ -76,6 +77,9 @@ struct RootTabView: View {
             }
         }
         .task { model.refreshDataCurrency() }
+        .onReceive(ChartLibrary.shared.$packRevision.dropFirst().debounce(for: .milliseconds(500), scheduler: RunLoop.main)) { _ in
+            model.refreshDataCurrency()
+        }
         .ignoresSafeArea(.keyboard, edges: .bottom)   // the bar stays pinned; the search keyboard covers it
         .tint(model.palette.accent)
         .preferredColorScheme(model.theme.colorScheme)
