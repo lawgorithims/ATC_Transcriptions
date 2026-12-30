@@ -24,7 +24,7 @@ enum PlateNoteParser {
 
     /// Pure over the joined page text — the unit under test.
     static func notes(inText raw: String) -> [PlateNote] {
-        let text = raw
+        let text = withSpacesPutBack(raw)
             .replacingOccurrences(of: "\u{2010}", with: "-")
             .replacingOccurrences(of: "\u{2013}", with: "-")
             .replacingOccurrences(of: "\u{2212}", with: "-")      // MINUS SIGN — the FAA typesets −15°C with it
@@ -36,6 +36,46 @@ enum PlateNoteParser {
         if let n = baroVNAVTemperature(text) { out.append(n) }
         out.append(contentsOf: nightRestrictions(text))
         return out
+    }
+
+    /// iOS 27 can leave out the space between two words of a note, most often after a digit: `4increase all MDAs 60
+    /// feet`, `1 8LPV all Cats visibility`. A line named that way would go unseen, and with it what the note does to it.
+    static func withSpacesPutBack(_ raw: String) -> String {
+        let word = "LPV|LNAV|LP|GLS|Cats?|Circling|S-|all|and|visibilit|DAs?|MDAs?|feet|increase|SM|miles?"
+        let joints = [#"(\d)("# + word + ")",
+                      #"\b(increase|visibility|feet|and|all|received|DAs?|MDAs?|Cats|below|above|to)([-\x{2010}\x{2013}\x{2212}]?\d)"#,
+                      #"([a-z]{2})([A-Z]{2}|Circling|Baro-VNAV|Cats? )"#]
+        return joints.reduce(raw) { $0.replacingOccurrences(of: $1, with: "$1 $2", options: .regularExpression) }
+    }
+
+    // MARK: notes that are printed and were not read
+
+    /// The page's text can come back with another box read into the middle of a note, or with its spaces gone, and the
+    /// note then matches nothing. The words that open it are still there, and what it says is not known: that is told.
+    static func unread(inText raw: String, notes: [PlateNote], hasBaroVNAV: Bool) -> [String] {
+        let flat = raw.filter { !$0.isWhitespace }.lowercased()
+        var out: [String] = []
+        if hasBaroVNAV, flat.contains("uncompensated"), !readsWholeTemperatureLimit(notes, in: raw) {
+            out.append("The temperature limits for LNAV/VNAV could not all be read. Use the plate.")
+        }
+        let altimeterRead = notes.contains { !isInoperativeNote($0) && !isBaroVNAVLimit($0) && AltimeterRule($0.text) != nil }
+        if flat.contains("settingnotreceived"), !altimeterRead {
+            out.append("The note for when the local altimeter setting is not received could not be read. Use the plate.")
+        }
+        return out
+    }
+
+    /// Both ends were read, or the sentence stops after the first one.
+    private static func readsWholeTemperatureLimit(_ notes: [PlateNote], in text: String) -> Bool {
+        for n in notes.prefix(12) {                               // bounded (rule 2)
+            guard case .baroVNAVTemperatureLimit(_, let maxC) = n.effect else { continue }
+            if maxC != nil { return true }
+            let stop = NSRegularExpression.escapedPattern(for: n.text) + #"\s*(?:\(\s*[-\x{2010}\x{2013}\x{2212}]?\d{1,3}\s*°?\s*F\s*\))?\s*\."#
+            return firstMatch(stop, in: text.replacingOccurrences(of: "\u{2212}", with: "-")
+                .replacingOccurrences(of: "\u{2010}", with: "-").replacingOccurrences(of: "\u{2013}", with: "-")
+                .replacingOccurrences(of: "  ", with: " ")) != nil
+        }
+        return false
     }
 
     // MARK: altimeter
@@ -103,14 +143,14 @@ enum PlateNoteParser {
     /// Baro-VNAV, not on the procedure, and it exists because a cold day makes the true altitude of a
     /// barometric path lower than the indicated one — exactly the direction that matters near the ground.
     static func baroVNAVTemperature(_ text: String) -> PlateNote? {
-        let pattern = #"(?i)(?:uncompensated\s+)?Baro-?VNAV[^.]{0,80}?NA\s+below\s+(-?\d{1,2})\s*°?\s*C(?:[^.]{0,60}?above\s+(\d{1,2})\s*°?\s*C)?"#
+        let pattern = #"(?i)(?:uncompensated\s+)?Baro-?VNAV[^.]{0,80}?NA\s+below\s*(-?\d{1,2})\s*°?\s*C(?:[^.]{0,60}?above\s*(\d{1,2})\s*°?\s*C)?"#
         if let m = firstMatch(pattern, in: text), m.count >= 2, let lo = Int(m[1]) {
             let hi = m.count >= 3 ? Int(m[2]) : nil
             return PlateNote(text: m[0].trimmingCharacters(in: .whitespaces),
                              effect: .baroVNAVTemperatureLimit(minC: lo, maxC: hi))
         }
         // Some plates word it the other way round: "LNAV/VNAV NA below -20°C (-4°F)."
-        let alt = #"(?i)LNAV/\s?VNAV\s+NA\s+below\s+(-?\d{1,2})\s*°?\s*C"#
+        let alt = #"(?i)LNAV/\s?VNAV\s+NA\s+below\s*(-?\d{1,2})\s*°?\s*C"#
         if let m = firstMatch(alt, in: text), m.count >= 2, let lo = Int(m[1]) {
             return PlateNote(text: m[0].trimmingCharacters(in: .whitespaces),
                              effect: .baroVNAVTemperatureLimit(minC: lo, maxC: nil))

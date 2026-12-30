@@ -385,7 +385,35 @@ enum MinimaSolver {
     private static func altimeterIncrease(_ minima: PlateMinima, rule: AltimeterRule, request: Request,
                                           base: PlateMinima.Value) -> Int? {
         guard let published = base.altitudeFtMSL, !InopTable.isBelowCategoryI(request.kind, base.visibility),
-              case .change(let amount) = rule.altitude(for: request.kind) else { return nil }
+              case .change(let amount) = rule.altitude(for: request.kind),
+              let feet = increase(amount, published: published, minima, rule: rule, request: request) else { return nil }
+        return agreesWithOtherIncreases(feet, minima, rule: rule, kind: request.kind) ? feet : nil
+    }
+
+    /// How far a DA increase and an MDA increase in one note can lie apart. Both come from the distance to the other
+    /// airport, and the MDA one is rounded up.
+    static let increaseSpreadFt = 60
+    /// With nothing to compare it with, an increase this large is not taken on trust.
+    static let largestLoneIncreaseFt = 400
+
+    /// A digit of a small fraction can end up joined to the figure after it, so `all MDAs 60 feet` reads as 460. The
+    /// other half of the note shows it: the DA goes up by nearly the same amount.
+    private static func agreesWithOtherIncreases(_ feet: Int, _ minima: PlateMinima, rule: AltimeterRule,
+                                                 kind: PlateMinima.Kind) -> Bool {
+        var others: [Int] = []
+        for row in minima.rows.prefix(32) where row.kind.usesDecisionAltitude != kind.usesDecisionAltitude {   // bounded (rule 2)
+            guard case .change(let amount) = rule.altitude(for: row.kind) else { continue }
+            switch amount {
+            case .add(let f): others.append(f)
+            case .to(let altitude): others += row.values.values.compactMap(\.altitudeFtMSL).map { altitude - $0 }.filter { $0 > 0 }
+            }
+        }
+        guard !others.isEmpty else { return feet < largestLoneIncreaseFt }
+        return others.contains { abs($0 - feet) <= increaseSpreadFt }
+    }
+
+    private static func increase(_ amount: AltimeterRule.Amount, published: Int, _ minima: PlateMinima,
+                                 rule: AltimeterRule, request: Request) -> Int? {
         switch amount {
         case .add(let feet):
             return feet

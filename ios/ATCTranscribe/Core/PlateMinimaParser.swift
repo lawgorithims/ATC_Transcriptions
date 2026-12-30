@@ -15,8 +15,9 @@ enum PlateMinimaParser {
     /// A wrapped label (`LNAV/` over `VNAV`) sits within this many points of its value row.
     static let labelWrapWindow = 7.0
     /// How far off the middle of the table, in columns, a value for every category may sit. A value for all but
-    /// one of the categories sits half a column off.
-    static let centredFraction = 0.35
+    /// one of the categories sits half a column off. On the 2613 plates the first kind reaches a quarter of a column
+    /// and the second starts at three tenths, on iOS 26, iOS 27 and macOS alike.
+    static let centredFraction = 0.28
     /// Row labels start under the word CATEGORY, or at most this far to its left.
     static let labelInset = 10.0
     /// `LNAV/` over a row that holds both `VNAV` and the numbers stands a whole label line above it.
@@ -91,10 +92,10 @@ enum PlateMinimaParser {
                 // With no line under it at all, a caption that names no condition is the title below the table.
                 guard pendingHeading != nil || namesACondition(h) else { headingParts = []; return }
                 refusals.append("Conditional block “\(h)” had no readable rows.")
-            } else {
-                conditionals.append(PlateMinima.ConditionalBlock(
-                    heading: h, question: question(from: h), rows: pendingRows, isIncomplete: pendingLostARow))
             }
+            // Kept even with no rows: the plate has figures for this condition, and they can be higher than the main ones.
+            conditionals.append(PlateMinima.ConditionalBlock(
+                heading: h, question: question(from: h), rows: pendingRows, isIncomplete: pendingLostARow || pendingRows.isEmpty))
             pendingHeading = nil
             pendingRows = []
             pendingLostARow = false
@@ -138,6 +139,11 @@ enum PlateMinimaParser {
                 headingParts = []
             }
             if parsed != nil || refusals.count > refused { lastLine = row[0].yMid }
+            if let line = parsed, hasStrayNumbers(row, in: allRows, header: header) {
+                refusals.append("“\(line.label)”: some of its figures could not be placed.")
+                pendingLostARow = true
+                continue
+            }
             guard let parsed else {
                 if refusals.count > refused { pendingLostARow = true }
                 continue
@@ -162,10 +168,13 @@ enum PlateMinimaParser {
             refusals.append("This plate has minimums with a condition that could not be placed. Use the plate.")
             return Result(minima: nil, refusals: unique(refusals))
         }
-        baseRows = withoutTwins(withPrintedMarks(baseRows, prose: notesText), refusals: &refusals)
+        let seen = labelsSeen(allRows, header: header)
+        baseRows = withoutTwins(withPrintedMarks(baseRows, seen: seen, prose: notesText, refusals: &refusals),
+                                refusals: &refusals)
         conditionals = conditionals.map {
             var block = $0
-            let kept = withoutTwins(withPrintedMarks($0.rows, prose: notesText), refusals: &refusals)
+            let kept = withoutTwins(withPrintedMarks($0.rows, seen: seen, prose: notesText, refusals: &refusals),
+                                    refusals: &refusals)
             if kept.count < $0.rows.count {
                 block = PlateMinima.ConditionalBlock(heading: $0.heading, question: $0.question, rows: kept, isIncomplete: true)
             }
@@ -178,11 +187,14 @@ enum PlateMinimaParser {
             return Result(minima: nil, refusals: refusals)
         }
 
+        let notes = PlateNoteParser.notes(inText: notesText)
+        refusals += PlateNoteParser.unread(inText: notesText, notes: notes,
+                                           hasBaroVNAV: baseRows.contains { $0.kind == .baroVNAV })
         let m = PlateMinima(airport: airport,
                             approachName: approachName,
                             rows: baseRows,
                             conditionals: conditionals,
-                            notes: PlateNoteParser.notes(inText: notesText),
+                            notes: notes,
                             amendment: amendment(words).map { respace($0, using: notesText) },
                             cycle: cycle,
                             unreadCategories: unreadCategories)
@@ -199,6 +211,24 @@ enum PlateMinimaParser {
             guard count[squash(r.name), default: 0] > 1 else { return true }
             refusals.append("“\(r.name)” is printed more than once — read it on the chart.")
             return false
+        }
+    }
+
+    /// Do numbers stand just above or below this line, with no label of their own and no other line nearer? A cell
+    /// printed over two rows, such as `521/24` for Category E alone, is read apart from its line. What is left on the
+    /// line would then be shown for that category too.
+    static func hasStrayNumbers(_ row: [PlateWord], in rows: [[PlateWord]], header: Header) -> Bool {
+        func numbers(_ r: [PlateWord]) -> PlateWord? { r.first { isValueStart($0.text) } }
+        func isLabelled(_ r: [PlateWord]) -> Bool {
+            r.contains { $0.x0 >= header.categoryWord.x0 - labelInset && $0.xMid < header.valuesLeft && !isValueStart($0.text) }
+        }
+        guard let own = numbers(row)?.yMid else { return false }
+        let labelled = rows.prefix(maxRows).filter(isLabelled).compactMap { (numbers($0) ?? $0.first)?.yMid }
+        return rows.prefix(maxRows).contains { r in               // bounded (rule 2)
+            guard !isLabelled(r), let stray = numbers(r), stray.x0 >= header.valuesLeft,
+                  stray.xMid < header.bandRight else { return false }
+            let away = abs(stray.yMid - own)
+            return away > 0 && away <= labelWrapWindow && !labelled.contains { abs($0 - stray.yMid) < away }
         }
     }
 
@@ -220,24 +250,78 @@ enum PlateMinimaParser {
         return printed.isEmpty || printed.contains(abs(first))
     }
 
-    /// The reader can miss a small `*` beside a label. The page's own text has it, right after the same label.
-    static func withPrintedMarks(_ rows: [PlateMinima.Row], prose: String) -> [PlateMinima.Row] {
-        let flat = squash(String(prose.prefix(20_000)))
-        return rows.map { r in
-            let label = squash(r.label)
-            // With two such lines on the plate there is no telling whose mark it is. The other one shows its own.
-            guard !r.isMarked, label.count >= 4, !rows.contains(where: { $0.isMarked && squash($0.label) == label }) else { return r }
-            let name = "(?<!/)" + NSRegularExpression.escapedPattern(for: label)
-            // This line's own altitude right after the bare label: the mark is on another line of the same name.
-            // Up to three digits of a fraction can land between the two.
-            let own = Set(r.values.values.compactMap(\.altitudeFtMSL)).map(String.init).joined(separator: "|")
-            let bare = name + "[0-9]{0,3}(?:" + own + ")[-/]"
-            if !own.isEmpty, PlateNoteParser.firstMatch(bare, in: flat) != nil { return r }
-            let pattern = name + "([*#]{1,4})"
-            guard let found = PlateNoteParser.firstMatch(pattern, in: flat), found.count > 1 else { return r }
-            return PlateMinima.Row(label: r.label, kind: r.kind, values: r.values, hasInopAsterisk: found[1].contains("*"),
-                                   pageY: r.pageY, marks: found[1])
+    /// One line of the table as printed, read or not: its label and the marks beside it.
+    struct SeenLabel: Equatable { let label: String; let marks: String }
+
+    /// The form in which two labels are the same line: no marks or spaces, and `LNAV/ DA VNAV` in its usual order.
+    static func comparable(_ label: String) -> String {
+        let bare = squash(label).filter { !isMark($0) }.uppercased()
+        return namedLines(bare) == [.baroVNAV] ? "LNAV/VNAVDA" : bare
+    }
+
+    static func labelsSeen(_ rows: [[PlateWord]], header: Header) -> [SeenLabel] {
+        rows.prefix(maxRows).compactMap { row in                  // bounded (rule 2)
+            guard let split = row.firstIndex(where: { isValueStart($0.text) }) else { return nil }
+            let words = row[..<split].filter { $0.x0 >= header.categoryWord.x0 - labelInset }
+            guard !words.isEmpty else { return nil }
+            return SeenLabel(label: comparable(labelText(words)),
+                             marks: marks(label: words, values: Array(row[split...])))
         }
+    }
+
+    /// The reader can miss a small `*` beside a label. The page's own text has it, right after the same label.
+    ///
+    /// A plate can print the label twice, once with the mark for a lower figure and once without. A mark is given to
+    /// a line only when it cannot belong to the other one, and a line that could be either is not shown.
+    static func withPrintedMarks(_ rows: [PlateMinima.Row], seen: [SeenLabel], prose: String,
+                                 refusals: inout [String]) -> [PlateMinima.Row] {
+        var out: [PlateMinima.Row] = []
+        for r in rows.prefix(maxRows) {                           // bounded (rule 2)
+            switch printedMark(of: r, seen: seen, prose: prose) {
+            case .none: out.append(r)
+            case .mark(let m):
+                out.append(PlateMinima.Row(label: r.label, kind: r.kind, values: r.values,
+                                           hasInopAsterisk: m.contains("*"), pageY: r.pageY, marks: m))
+            case .unknown:
+                refusals.append("“\(r.label)” is printed with and without a mark, and which one this is could not be read. Use the plate.")
+            }
+        }
+        return out
+    }
+
+    enum PrintedMark: Equatable { case none, mark(String), unknown }
+
+    static func printedMark(of r: PlateMinima.Row, seen: [SeenLabel], prose: String) -> PrintedMark {
+        let label = squash(r.label)
+        guard !r.isMarked, label.count >= 4 else { return .none }
+        let printed = marksPrinted(after: label, in: prose)
+        // A mark already read on another line of this name is that line's.
+        let taken = seen.filter { $0.label == comparable(r.label) }.map(\.marks)
+        let free = printed.filter { !$0.isEmpty && !taken.contains($0) }
+        guard let mark = free.first else { return .none }
+        // This line's own altitude right after the label settles it. Up to three digits of a fraction can land between.
+        let flat = squash(String(prose.prefix(20_000)))
+        let own = Set(r.values.values.compactMap(\.altitudeFtMSL)).map(String.init).joined(separator: "|")
+        let name = "(?<!/)" + NSRegularExpression.escapedPattern(for: label)
+        let beside = name + "([*#]{0,4})[0-9]{0,3}(?:" + own + ")[-/]"
+        let settled = own.isEmpty ? [] : firstGroups(beside, in: flat)
+        if settled.count == 1 { return settled[0].isEmpty ? .none : .mark(settled[0]) }
+        return free.count == 1 && !printed.contains("") ? .mark(mark) : .unknown
+    }
+
+    /// The marks the page prints after a label, each once. An empty one means the label also stands without a mark.
+    static func marksPrinted(after label: String, in prose: String) -> [String] {
+        let spaced = label.prefix(40).map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "\\s*")
+        return firstGroups("(?<!/)" + spaced + "(?:\\s*([*#]{1,4})|(?![0-9A-Z]))", in: String(prose.prefix(20_000)))
+    }
+
+    /// What the first group of `pattern` holds at each match, each once, empty where it took no part.
+    private static func firstGroups(_ pattern: String, in text: String) -> [String] {
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let whole = NSRange(location: 0, length: (text as NSString).length)
+        return unique(re.matches(in: text, range: whole).prefix(64).map { m in       // bounded (rule 2)
+            Range(m.range(at: 1), in: text).map { String(text[$0]) } ?? ""
+        })
     }
 
     /// How many times the text heads a set of minimums: `TINKE FIX MINIMUMS`, `DME MINIMA`, `NON-DME`. Notes about

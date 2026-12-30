@@ -41,6 +41,13 @@ enum MinimaValueParser {
     /// feet for a precision approach and under about two thousand for a high circling minimum. The bound
     /// is what rules out reading `18200` as a one-mile visibility followed by an 8,200 ft height.
     static let maxHeightAboveFt = 3_000
+    /// No line open to every pilot is published below 200 feet above the runway or airport. Category II lines, and
+    /// special Category I ones, go to 100.
+    static let minHeightAboveFt = 200
+    /// The only figures the FAA publishes on lines read off the radio altimeter (Order 8400.13): RVR 1000 to 1800,
+    /// and a height of 100 to 200 feet. A digit put on the wrong side of a space gives RVR 1100 and a height of 0.
+    static let radioAltimeterRVR: Set<Int> = [1_000, 1_200, 1_400, 1_600, 1_800]
+    static let radioAltimeterHeights = 100...200
 
     private static let fractionChars = "½¼¾⅛⅜⅝⅞"
 
@@ -156,7 +163,24 @@ enum MinimaValueParser {
             let vis = moved + visibility
             if statuteSixteenths(vis) != nil { return (c, vis) }
         }
-        return nil
+        return denominatorOutOfCeiling(chars, visibility: visibility)
+    }
+
+    /// iOS 27 places the small denominator of a fraction one to three characters too far left, so `(200-½)` arrives as
+    /// `(2020-1)` and `(500-1⅜)` as `(5008-13)`. The one digit that keeps the ceiling from being whole hundreds goes
+    /// back to the end of the visibility. This only restores the REPEATED figures: the visibility and height printed
+    /// before the parentheses are read as they stand, and `agreesWithItself` still has to find them equal to these.
+    private static func denominatorOutOfCeiling(_ ceiling: [Character], visibility: String) -> (ceiling: Int, visibility: String)? {
+        guard (4...5).contains(ceiling.count), !visibility.isEmpty else { return nil }
+        var found: (ceiling: Int, visibility: String)?
+        for i in 1..<ceiling.count {                              // bounded (rule 2)
+            var rest = ceiling
+            let vis = visibility + String(rest.remove(at: i))
+            guard let c = Int(String(rest)), c >= 100, c % 100 == 0, fractionWhitelist[vis] != nil else { continue }
+            if let first = found, first != (c, vis) { return nil }
+            found = (c, vis)
+        }
+        return found
     }
 
     // MARK: agreement inside the cell
@@ -169,12 +193,14 @@ enum MinimaValueParser {
         // Category II lines have no parentheses. Their touchdown elevation is checked instead.
         if v.ceilingFt == nil { return isRadioAltimeterCell(v) }
         guard let height = v.heightAboveFt, let ceiling = v.ceilingFt, let repeated = v.ceilingVisibility,
-              let visibility = v.visibility, abs(ceiling - height) <= 110 else { return false }
+              let visibility = v.visibility, height >= minHeightAboveFt, abs(ceiling - height) <= 110 else { return false }
         return InopTable.sixteenths(of: visibility) == InopTable.sixteenths(of: repeated)
     }
 
     static func isRadioAltimeterCell(_ v: PlateMinima.Value) -> Bool {
-        v.heightAboveFt != nil && v.rawText.uppercased().contains("DA")
+        guard let height = v.heightAboveFt, case .rvrFt(let rvr)? = v.visibility else { return false }
+        return radioAltimeterHeights.contains(height) && radioAltimeterRVR.contains(rvr)
+            && v.rawText.uppercased().contains("DA")
     }
 
     // MARK: CAT II
@@ -189,10 +215,11 @@ enum MinimaValueParser {
         // the anchor that identifies this grammar is the trailing `DA`, not the leading `RA`.
         guard text.uppercased().contains("DA") else { return nil }
         let t = text.filter { !$0.isWhitespace }.uppercased()
-        let pattern = #"^(?:CATII)?(?:RA)?(\d{2,4})/(\d{2})(\d{2,4})DA(\d{2,5})$"#
+        let pattern = #"^(?:CATII)?(?:RA)?(\d{2,3})/(\d{2})(\d{3})DA(\d{2,5})$"#
         guard let m = PlateNoteParser.firstMatch(pattern, in: t), m.count >= 5,
               let rvrHundreds = Int(m[2]), let hat = Int(m[3]), let da = Int(m[4]),
-              rvrHundreds >= 10, rvrHundreds <= 75, da >= 0, da <= 20_000 else { return nil }
+              radioAltimeterRVR.contains(rvrHundreds * 100), radioAltimeterHeights.contains(hat),
+              da >= 0, da <= 20_000 else { return nil }
         return PlateMinima.Value(altitudeFtMSL: da,
                                  visibility: .rvrFt(rvrHundreds * 100),
                                  heightAboveFt: hat,

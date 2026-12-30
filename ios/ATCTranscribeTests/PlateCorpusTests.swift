@@ -4,6 +4,9 @@ import XCTest
 /// Reads a whole folder of FAA plates with this system's own PDF reader and writes every minimums line to a file,
 /// to compare with the same run on another system or another build. Off unless asked for:
 /// TEST_RUNNER_PLATE_DIR=<folder> TEST_RUNNER_PLATE_OUT=<file> [TEST_RUNNER_PLATE_PART=1/4]
+///
+/// Each line is `plate|kind|name with its marks|cells|condition`. The condition is empty for the main table. A block
+/// that lost a line, or all of them, also gets a line of its own, so that nothing conditional goes unlisted.
 final class PlateCorpusTests: XCTestCase {
     func testWriteEveryMinimumsLine() throws {
         let env = ProcessInfo.processInfo.environment
@@ -28,11 +31,22 @@ final class PlateCorpusTests: XCTestCase {
         let p = PlateMinimaParser.parse(words: e.bandWords, notesText: e.notesText,
                                         airport: "K", approachName: name, cycle: "corpus")
         guard let m = p.minima else { return ["\(name)|none|\(p.refusals.count)"] }
-        return ["\(name)|\(m.rows.count)|\(p.refusals.count)"] + m.rows.map { row in
-            let cells = PlateMinima.Category.allCases.compactMap { c in
-                row.values[c].map { "\(c.rawValue):\($0.altitudeFtMSL ?? 0)/\($0.visibility?.label ?? "-")/\($0.heightAboveFt ?? 0)" }
-            }
-            return "\(name)|\(row.kind)|\(row.label)|\(cells.joined(separator: " "))"
+        var out = ["\(name)|\(m.rows.count + m.conditionals.map(\.rows.count).reduce(0, +))|\(p.refusals.count)"]
+        out += m.rows.map { line($0, plate: name, condition: "") }
+        for block in m.conditionals {
+            out += block.rows.map { line($0, plate: name, condition: block.heading) }
+            if block.isIncomplete { out.append("\(name)|incomplete|||\(block.heading)") }
         }
+        return out
+    }
+
+    private static func line(_ row: PlateMinima.Row, plate: String, condition: String) -> String {
+        let cells = PlateMinima.Category.allCases.compactMap { c in
+            row.values[c].map { v in
+                v.isNA ? "\(c.rawValue):NA"
+                    : "\(c.rawValue):\(v.altitudeFtMSL ?? 0)/\(v.visibility?.label ?? "-")/\(v.heightAboveFt ?? 0)"
+            }
+        }
+        return "\(plate)|\(row.kind)|\(row.name)|\(cells.joined(separator: " "))|\(condition)"
     }
 }
