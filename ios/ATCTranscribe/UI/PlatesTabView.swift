@@ -153,8 +153,8 @@ struct PlatesTabView: View {
         .fullScreenCover(item: $plate) { proc in
             PlateViewer(procedure: proc, airport: airport ?? "", palette: model.palette, deviceLocation: model.deviceLocation,
                         minimaStore: model.minima,
-                        onSendToMap: { url in
-                            model.overlayPlate(proc, airport: airport ?? "", pdf: url)
+                        onSendToMap: { chart, url in
+                            model.overlayPlate(chart, airport: airport ?? "", pdf: url)
                             model.selectedTab = .map          // jump to the map so the overlay is visible
                             plate = nil
                         },

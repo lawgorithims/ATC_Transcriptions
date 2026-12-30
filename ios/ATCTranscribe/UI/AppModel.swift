@@ -700,6 +700,13 @@ final class AppModel: ObservableObject {
     /// Returns false, and says why on screen, when nothing was put on the map.
     @discardableResult
     func overlayPlate(_ proc: AirportProcedure, airport: String, pdf: URL) -> Bool {
+        // The name and the placement come from `proc`, the picture from `pdf`. One chart's page at another
+        // chart's position is the worst thing this can draw, so a page that is not `proc`'s own is refused.
+        guard pdf.lastPathComponent == PlateStore.localURL(proc)?.lastPathComponent else {
+            say("That page is not \(proc.name), so it was not placed on the map.",
+                icon: "doc.badge.ellipsis", tone: .warn)
+            return false
+        }
         guard let img = PlateImageRenderer.firstPageImage(pdfURL: pdf) else {
             say("This plate file could not be opened. Clear the plate cache and download it again.",
                 icon: "doc.badge.ellipsis", tone: .warn)
@@ -2618,14 +2625,18 @@ final class AppModel: ObservableObject {
     }
 
     /// Load the coded procedure identified by (kind, ARINC ident) at the active airport (EFB SID/STAR
-    /// clearance). Picks the first matching procedure; no-op if none. Bounded lookup (rule 2).
-    private func loadProcedureByIdent(kind: String, ident: String) {
-        guard !ident.isEmpty else { return }
-        let apt = liveContext?.airportIdent ?? (airport.isEmpty ? "" : airport)
-        guard !apt.isEmpty else { return }
-        for proc in CIFP.procedures(airport: apt).prefix(2048) where proc.kind == kind && proc.ident == ident {
-            loadProcedure(proc); return
+    /// clearance), and say what happened. The row is chosen by `ProcedureRowChoice`, never the first one:
+    /// that is alphabetical, and for many departures it is an exit ATC did not give. Bounded (rule 2).
+    private func loadProcedureByIdent(kind: String, ident: String) -> ProcedureRowChoice {
+        let apt = efbActiveIdent()
+        guard !ident.isEmpty, !apt.isEmpty else { return .notPublished }
+        let rows = CIFP.procedures(airport: apt).prefix(2048).filter { $0.kind == kind && $0.ident == ident }
+        let fix = kind == "SID" ? flightPlan?.route.first : flightPlan?.route.last
+        let choice = ProcedureRowChoice.choose(rows: rows, connectingFix: fix) { row in
+            CIFP.legs(procedureID: row.id).prefix(256).map(\.fix)
         }
+        if case .load(let row) = choice { loadProcedure(row) }
+        return choice
     }
 
     /// Is the procedure a load-accept requested now actually present in the plan? Checks the target
@@ -2660,6 +2671,7 @@ final class AppModel: ObservableObject {
             efbSuggestion = nil
             return
         }
+        var notLoaded: String?              // why a SID or STAR was not loaded, when it was not
         switch ins.kind {
         case .directTo:        directTo(ins.target)
         // `qualifier` is where the approach TYPE actually survives: ATCCommandParser.parseApproach sets
@@ -2669,8 +2681,8 @@ final class AppModel: ObservableObject {
         // silently inert — it fell straight back to first-by-ident, which is the bug it was fixing.
         case .clearedApproach: loadApproachForRunway(ins.target,
                                                      spoken: ins.qualifier + " " + ins.rawTranscript)
-        case .loadSID:         loadProcedureByIdent(kind: "SID", ident: ins.target)
-        case .loadStar:        loadProcedureByIdent(kind: "STAR", ident: ins.target)
+        case .loadSID:         notLoaded = loadProcedureByIdent(kind: "SID", ident: ins.target).problem(ins)
+        case .loadStar:        notLoaded = loadProcedureByIdent(kind: "STAR", ident: ins.target).problem(ins)
         case .altitude:        setAssignedAltitude(ins.value)
         case .heading:         setAssignedHeading(ins.value)
         case .speed:           setAssignedSpeed(ins.value)
@@ -2688,8 +2700,14 @@ final class AppModel: ObservableObject {
         // distinct "didn't take" cue. Test whether the target slot is actually POPULATED afterward, NOT
         // whether the plan changed: re-accepting an already-loaded procedure is a legitimate no-change
         // that must still read as loaded, not "isn't published".
-        if ins.kind.loadsAProcedure, !isProcedureLoaded(kind: ins.kind, target: ins.target) {
-            detail = "\(ins.kind.spokenLabel) \(ins.target) isn't published at this airport — nothing loaded."
+        //
+        // A SID or STAR that needs a transition is the exception: an earlier one can still be in the slot,
+        // so the slot looks right although this accept loaded nothing. Its own result decides.
+        if let notLoaded {
+            detail = notLoaded
+            Haptics.impact(.rigid)
+        } else if ins.kind.loadsAProcedure, !isProcedureLoaded(kind: ins.kind, target: ins.target) {
+            detail = ProcedureRowChoice.notPublishedText(ins)
             Haptics.impact(.rigid)
         } else {
             Haptics.impact(.medium)
@@ -4396,24 +4414,6 @@ final class AppModel: ObservableObject {
         refreshTripStats()                                                // perf numbers changed
     }
 
-    /// Add or update a profile (matched by id), then fly it. Bounded by the store cap — a NEW
-    /// profile at the cap is rejected outright (not silently selected-but-unsaved, which would
-    /// leave the plan's callsign pointing at a profile that doesn't exist).
-    func saveAircraft(_ profile: AircraftProfile) {
-        guard !profile.isEmpty, !makesDuplicateCallsign(profile) else { return }   // param check (rule 7)
-        if let i = aircraftProfiles.firstIndex(where: { $0.id == profile.id }) {
-            aircraftProfiles[i] = profile
-        } else if aircraftProfiles.count < AircraftStore.maxProfiles {
-            aircraftProfiles.append(profile)
-        } else {
-            return                                                        // hangar full → reject whole save
-        }
-        selectAircraft(profile)
-    }
-
-    /// Correct a saved aircraft WITHOUT filing it. The hangar editor (Settings → Aircraft, and the
-    /// strip's "Manage aircraft…") calls this; the flight-plan strip's own add/edit calls
-    /// `saveAircraft`, which also files it.
     /// Does another saved aircraft already have this callsign? The filed plan names its aircraft by
     /// callsign alone, so with two the numbers of the first one listed are used for both.
     func callsignInUse(_ callsign: String, except id: UUID) -> Bool {
@@ -4434,6 +4434,24 @@ final class AppModel: ObservableObject {
             .caseInsensitiveCompare(profile.callsign.trimmingCharacters(in: .whitespaces)) != .orderedSame
     }
 
+    /// Add or update a profile (matched by id), then fly it. Bounded by the store cap — a NEW
+    /// profile at the cap is rejected outright (not silently selected-but-unsaved, which would
+    /// leave the plan's callsign pointing at a profile that doesn't exist).
+    func saveAircraft(_ profile: AircraftProfile) {
+        guard !profile.isEmpty, !makesDuplicateCallsign(profile) else { return }   // param check (rule 7)
+        if let i = aircraftProfiles.firstIndex(where: { $0.id == profile.id }) {
+            aircraftProfiles[i] = profile
+        } else if aircraftProfiles.count < AircraftStore.maxProfiles {
+            aircraftProfiles.append(profile)
+        } else {
+            return                                                        // hangar full → reject whole save
+        }
+        selectAircraft(profile)
+    }
+
+    /// Correct a saved aircraft WITHOUT filing it. The hangar editor (Settings → Aircraft, and the
+    /// strip's "Manage aircraft…") calls this; the flight-plan strip's own add/edit calls
+    /// `saveAircraft`, which also files it.
     ///
     /// ⚠️ WHY THESE ARE TWO METHODS AND NOT A FLAG ON ONE. `saveAircraft` ends in
     /// `selectAircraft`, which overwrites the filed plan's callsign and aircraft type. That is right
