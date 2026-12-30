@@ -25,21 +25,22 @@ import SQLite3
 enum NavDataUpdate {
     /// Datasets that can be overridden by a download.
     enum Dataset: String, CaseIterable {
-        case cifp, apt, procedures
+        case cifp, apt, procedures, airspace
 
         var displayName: String {
             switch self {
             case .cifp:       return "Procedures"
             case .apt:        return "Airports"
             case .procedures: return "Approach plates"
+            case .airspace:   return "Airspace"
             }
         }
 
-        /// `procedures` is JSON, the other two are SQLite. It is in here anyway because it is the
+        /// `procedures` and `airspace` are JSON, the others SQLite. `procedures` It is in here anyway because it is the
         /// dataset whose staleness BROKE A FEATURE OUTRIGHT: `Procedures.plateURL` interpolates the
         /// bundled cycle into https://aeronav.faa.gov/d-tpp/<cycle>/<pdf>, the FAA ages old cycles
         /// off, and so every approach plate in the app 404'd for 74 days with nothing reporting it.
-        var fileExtension: String { self == .procedures ? "json" : "sqlite" }
+        var fileExtension: String { self == .procedures || self == .airspace ? "json" : "sqlite" }
 
         /// The bundled fallback, always present.
         var bundledURL: URL? {
@@ -263,17 +264,29 @@ enum NavDataUpdate {
         meta(url)["cycle"] ?? ""
     }
 
+    private static let jsonMetaLock = NSLock()
+    nonisolated(unsafe) private static var jsonMeta: [String: [String: String]] = [:]
+
     static func meta(_ url: URL) -> [String: String] {
         // procedures.json keeps its provenance as top-level `cycle`/`from`/`to` rather than a meta
         // table. Normalised to the same keys the SQLite path returns so every caller —
         // `isOlderThanBundle`, `isNotYetEffective`, `activeURL`, the Downloads row — is unchanged.
         if url.pathExtension == "json" {
+            // Asked several times per launch and on every redraw of Downloads, of files over a megabyte. The
+            // stamp is path, size and time: an installed file is never rewritten, but tests rewrite theirs.
+            let at = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let stamp = "\(url.path)|\(at?[.size] ?? "")|\((at?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"
+            jsonMetaLock.lock(); let hit = jsonMeta[stamp]; jsonMetaLock.unlock()
+            if let hit { return hit }
             guard let d = try? Data(contentsOf: url),
                   let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return [:] }
             var m: [String: String] = [:]
             if let c = o["cycle"] as? String, !c.isEmpty { m["cycle"] = c }
             if let f = o["from"] as? String, !f.isEmpty { m["effective"] = f }
             if let t = o["to"] as? String, !t.isEmpty { m["expires"] = t }
+            jsonMetaLock.lock(); defer { jsonMetaLock.unlock() }
+            if jsonMeta.count >= 32 { jsonMeta.removeAll() }
+            jsonMeta[stamp] = m
             return m
         }
         var out: [String: String] = [:]
@@ -350,8 +363,8 @@ enum NavDataUpdate {
     /// that accepts a clock and then ignores it at the one step that matters.
     static func verify(_ url: URL, as d: Dataset, allowNotYetEffective: Bool = false,
                        asOf now: Date = Date()) -> Rejection? {
-        if d == .procedures {
-            return verifyProcedures(url, allowNotYetEffective: allowNotYetEffective, asOf: now)
+        if d == .procedures || d == .airspace {
+            return verifyJSON(url, as: d, allowNotYetEffective: allowNotYetEffective, asOf: now)
         }
         var db: OpaquePointer?
         guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return .unopenable }
@@ -381,12 +394,12 @@ enum NavDataUpdate {
             checks = [("SELECT COUNT(*) FROM airport", 1),
                       ("SELECT COUNT(*) FROM runway_end", 1),
                       ("SELECT COUNT(*) FROM frequency", 1)]
-        case .procedures:
-            // Unreachable — `verify` hands this case to `verifyProcedures` before opening SQLite.
+        case .procedures, .airspace:
+            // Unreachable — `verify` hands these to `verifyJSON` before opening SQLite.
             // Spelled out rather than covered by a `default:` on purpose: a `default` here would
             // silently absorb the NEXT dataset someone adds, letting it install having had no corpus
             // check at all, which is the one thing this function exists to prevent.
-            return verifyProcedures(url, allowNotYetEffective: allowNotYetEffective, asOf: now)
+            return verifyJSON(url, as: d, allowNotYetEffective: allowNotYetEffective, asOf: now)
         }
         for (sql, atLeast) in checks {
             guard count(db, sql) >= atLeast else { return .failsInvariants }
@@ -406,18 +419,33 @@ enum NavDataUpdate {
     /// provenance that can be dated, and enough airports to be the real thing rather than a stub. A
     /// 3,197-airport index silently replaced by one holding four would leave most of the country with
     /// no plates and nothing saying why.
-    private static func verifyProcedures(_ url: URL, allowNotYetEffective: Bool = false,
-                                        asOf now: Date = Date()) -> Rejection? {
+    private static func verifyJSON(_ url: URL, as d: Dataset, allowNotYetEffective: Bool = false,
+                                   asOf now: Date = Date()) -> Rejection? {
         guard let data = try? Data(contentsOf: url),
               let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         else { return .unopenable }
         let m = meta(url)
         guard !m.isEmpty else { return .noMeta }
         guard !(m["cycle"] ?? "").isEmpty else { return .noCycle }
-        guard let airports = o["airports"] as? [String: Any], airports.count >= 1000 else {
-            return .failsInvariants
+        if d == .airspace {
+            // Empty reads as clear, so a thinned layer is refused by kind: a fetch has silently lost every
+            // special-use area before (`Tools/build_sua.py`).
+            var n: [String: Int] = [:]
+            for f in o["features"] as? [[String: Any]] ?? [] {
+                guard let c = f["c"] as? String, (f["bb"] as? [Double])?.count == 4,
+                      (f["r"] as? [Any])?.isEmpty == false else { return .failsInvariants }
+                n[c, default: 0] += 1
+            }
+            let cls = ["B", "C"].map { n[$0] ?? 0 }
+            // "D" is Class D and also the SUA code for a danger area; there are 550+ of the former.
+            guard cls.allSatisfy({ $0 >= 200 }), (n["D"] ?? 0) >= 300,
+                  (n["MOA"] ?? 0) >= 300, (n["R"] ?? 0) >= 300, (n["W"] ?? 0) >= 80, (n["P"] ?? 0) >= 5, (n["A"] ?? 0) >= 10,
+                  (n["TFR"] ?? 0) >= 1
+            else { return .failsInvariants }
+        } else {
+            guard let airports = o["airports"] as? [String: Any], airports.count >= 1000 else { return .failsInvariants }
         }
-        if isOlderThanBundle(url, .procedures) { return .olderThanBundle }
+        if isOlderThanBundle(url, d) { return .olderThanBundle }
         if !allowNotYetEffective, isNotYetEffective(url, asOf: now) { return .notYetEffective }
         return nil
     }

@@ -60,6 +60,7 @@ final class RouteGlideExposureUITests: XCTestCase {
         XCTAssertTrue(alt.waitForExistence(timeout: 5))
         replace(alt, with: "8500")
         route.tap()                         // the altitude commits on focus loss (no return key)
+        route.tap()                         // the iPad's floating number pad takes the first tap to close itself
 
         let cell = el("plan-glide-exposure")
         XCTAssertTrue(cell.waitForExistence(timeout: 10), "no OUT OF GLIDE cell in the trip stats")

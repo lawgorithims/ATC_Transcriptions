@@ -656,6 +656,8 @@ struct MapHostView: View {
             statusPill("Zoom in to load the chart here", "plus.magnifyingglass")
         case .empty where model.chartLayer.isRaster:
             statusPill(route.isEmpty ? "Pan and zoom in to load charts" : "No \(model.chartLayer.title) charts here", "map")
+        case .failed(let why) where ChartLibrary.shared.usingFAA:
+            statusPill(why, "hammer").onTapGesture { model.showSettings = true }     // a retry builds nothing
         case .failed:
             statusPill("Chart download failed — tap to retry", "wifi.exclamationmark")
                 .onTapGesture { Task { await store.setLayer(model.chartLayer, routeRects: ChartGeo.routeRects(route)) } }

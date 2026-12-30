@@ -194,9 +194,8 @@ enum NavDatabase {
     }
 
     private static func loadAirspace() -> [Airspace] {
-        let url = Bundle.main.url(forResource: "airspace", withExtension: "json", subdirectory: "nav")
-            ?? Bundle.main.url(forResource: "airspace", withExtension: "json")
-        guard let url, let data = try? Data(contentsOf: url) else { return [] }
+        // A cycle built on the device when one is installed, else the bundled file; read once per launch.
+        guard let url = NavDataUpdate.activeURL(.airspace), let data = try? Data(contentsOf: url) else { return [] }
         // Both shapes: the dated document, and the legacy bare array. A device that has not taken the
         // rebuild must keep its airspace rather than lose the layer to a decode failure.
         let dtos: [AirspaceDTO]

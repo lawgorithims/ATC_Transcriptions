@@ -41,12 +41,18 @@ final class AirportWeatherTabUITests: XCTestCase {
     /// — the lazy rows below the popover's fold never realize, and the assertion reads as "no charts".
     @discardableResult
     private func scrollUntil(_ app: XCUIApplication, _ el: XCUIElement,
-                             in container: XCUIElement? = nil, maxSwipes: Int = 8) -> Bool {
+                             in container: XCUIElement? = nil, maxSwipes: Int = 12) -> Bool {
         if el.waitForExistence(timeout: 3) { return true }
         let list = container ?? scroller(app)
-        for _ in 0..<maxSwipes {
-            list.swipeUp()
-            if el.waitForExistence(timeout: 1) { return true }
+        // Short drags held to a stop, down the list and then back up. A fling can carry a heading past in one go,
+        // and the list drops what is off screen, so it would never be found.
+        for (from, to) in [(0.75, 0.45), (0.45, 0.75)] {
+            for _ in 0..<maxSwipes {
+                list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from))
+                    .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)),
+                           withVelocity: .slow, thenHoldForDuration: 0.1)
+                if el.waitForExistence(timeout: 1) { return true }
+            }
         }
         return el.exists
     }
@@ -71,7 +77,8 @@ final class AirportWeatherTabUITests: XCTestCase {
         XCTAssertTrue(scrollUntil(app, app.staticTexts["Current observations"]) || metarStates.contains { el(app, $0).exists },
                       "METAR sub-tab should render the current-observations section")
 
-        // Switch to History and open the climate charts.
+        // Switch to History and open the climate charts. The picker may have scrolled away with the list.
+        for _ in 0..<4 where !app.buttons["History"].firstMatch.exists { scroller(app).swipeDown(velocity: .slow) }
         app.buttons["History"].firstMatch.tap()
         let climate = el(app, "airport-climate")
         XCTAssertTrue(scrollUntil(app, climate), "History sub-tab should offer Airport Climate")

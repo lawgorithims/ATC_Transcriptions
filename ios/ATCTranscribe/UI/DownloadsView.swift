@@ -14,6 +14,8 @@ struct DownloadsView: View {
     @State private var cycleCheck: ChartLibrary.CycleCheck?
     @State private var cycleUpdateDeclined = false
     @State private var staleUpdateDeclined = false
+    @State private var faaStarting = false
+    @State private var faaStart: ChartLibrary.FAAStart?
     @EnvironmentObject var model: AppModel
     @ObservedObject var library = ChartLibrary.shared
     @ObservedObject var lzLibrary = LZPackLibrary.shared
@@ -170,7 +172,7 @@ struct DownloadsView: View {
         return Section {
             HStack {
                 Text("Cycle \(library.cycle.isEmpty ? "—" : library.cycle)").font(.callout).foregroundStyle(p.text)
-                DataCurrencyBadge(sources: [library.chartProvenance], compact: false).environmentObject(model)
+                DataCurrencyBadge(sources: [library.servedProvenance], compact: false).environmentObject(model)
                 Spacer()
                 Text("56-day").font(.dsLabelS).foregroundStyle(p.textDim)
             }
@@ -204,15 +206,15 @@ struct DownloadsView: View {
                             // hotspot is exactly what it exists to refuse. It returns false when it
                             // declined, which is reported below rather than failing silently.
                             staleUpdateDeclined = !(await library.updateInstalledPacks(
-                                library.installedPackIDs()))
+                                library.updatablePackIDs()))
                         }
                     } label: {
-                        Text("Re-download \(n) pack\(n == 1 ? "" : "s")")
+                        Text("\(library.usingFAA ? "Build" : "Re-download") \(n) pack\(n == 1 ? "" : "s")")
                             .font(.dsLabelBold).foregroundStyle(.white)
                             .padding(.horizontal, 12).padding(.vertical, 6)
                             .background(Capsule().fill(p.accent))
                     }
-                    .buttonStyle(.plainHaptic)
+                    .buttonStyle(.plainHaptic).disabled(library.bulk.isRunning)
                     .accessibilityIdentifier("charts-redownload-stale")
                     if staleUpdateDeclined {
                         Label("Skipped — you are on a metered connection. Reconnect to Wi-Fi and tap "
@@ -302,11 +304,12 @@ struct DownloadsView: View {
                 }
                 .padding(.vertical, 4)
             }
+            faaRow
             if case .running(let done, let total) = library.bulk {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressView(value: Double(done), total: Double(max(total, 1))).tint(p.accent)
                     HStack {
-                        Text("Downloading \(done) of \(total) packs…").font(.dsLabelS).foregroundStyle(p.textDim)
+                        Text("\(library.usingFAA ? "Building" : "Downloading") \(done) of \(total) packs…").font(.dsLabelS).foregroundStyle(p.textDim)
                         Spacer()
                         Button("Cancel") { library.cancelBulkDownload() }
                             .font(.dsLabelSBold).foregroundStyle(p.bad)
@@ -315,6 +318,63 @@ struct DownloadsView: View {
             }
         } header: { Text("Charts · VFR & IFR tile maps") }
         footer: { Text("The FAA raster charts the moving map draws. A cached pack always matches the current 56-day cycle — old cycles are removed automatically, so a re-download is only needed when a new cycle lands.") }
+    }
+
+    /// The way out when the chart server has nothing current: build the charts here from the FAA's own files.
+    @ViewBuilder private var faaRow: some View {
+        let p = model.palette
+        if library.canOfferFAABuild, !warming {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Build current charts from the FAA").font(.callout.weight(.semibold)).foregroundStyle(p.text)
+                Text("If the chart server is down or has nothing newer, this device can download the FAA's own files and make "
+                     + "the charts itself. It takes up to a minute per chart and about twice the storage. "
+                     + "Keep the app open while it works.")
+                    .font(.caption2).foregroundStyle(p.textDim).fixedSize(horizontal: false, vertical: true)
+                Button {
+                    Haptics.impact(.medium)
+                    faaStarting = true
+                    Task { faaStart = await library.buildFromFAA(); faaStarting = false }
+                } label: {
+                    HStack(spacing: 5) {
+                        if faaStarting { ProgressView().controlSize(.mini) }
+                        Text(faaStarting ? "Contacting the FAA…" : "Build from the FAA").font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(Capsule().fill(p.accent.opacity(0.18))).foregroundStyle(p.accent)
+                }
+                .buttonStyle(.plainHaptic).disabled(faaStarting)
+                .accessibilityIdentifier("charts-build-faa")
+                if let problem = faaProblem {
+                    Label(problem, systemImage: "exclamationmark.circle").font(.caption2).foregroundStyle(p.bad)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.vertical, 4)
+        } else if library.usingFAA {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Charts are being made on this device", systemImage: "hammer").font(.callout).foregroundStyle(p.text)
+                Text("Cycle \(library.cycle), straight from the FAA. Download any chart below to build it. The app goes "
+                     + "back to the chart server by itself once the server has this cycle.")
+                    .font(.caption2).foregroundStyle(p.textDim).fixedSize(horizontal: false, vertical: true)
+                if !library.buildFailures.isEmpty {
+                    Label("Could not build: " + library.buildFailures.prefix(5).map {
+                        $0.replacingOccurrences(of: "_SEC", with: "").replacingOccurrences(of: "_", with: " ")
+                    }.joined(separator: ", ") + ". Your older charts are kept.", systemImage: "exclamationmark.circle")
+                        .font(.caption2).foregroundStyle(p.bad).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.vertical, 2)
+            .accessibilityIdentifier("charts-faa-active")
+        }
+    }
+
+    private var faaProblem: String? {
+        switch faaStart {
+        case .declined(let why): return why
+        case .unreachable: return "Could not reach the FAA. Nothing was changed."
+        case .noSpace(let n): return "Not enough free space. About \(size(n)) is needed."
+        case .building, .ready, nil: return nil
+        }
     }
 
     private func chartLayerSection(_ layer: ChartLayer) -> some View {
@@ -540,10 +600,10 @@ struct DownloadsView: View {
                     HStack {
                         Label(d.displayName,
                               systemImage: d == .cifp ? "point.topleft.down.curvedto.point.bottomright.up"
-                                                      : "building.2")
+                                                      : d == .airspace ? "hexagon" : "building.2")
                             .font(.callout).foregroundStyle(p.text)
                         Spacer()
-                        navStateView(d, state: state, update: update, p: p)
+                        navStateView(d, state: state, update: update, serving: serving, p: p)
                     }
                     // Always name the cycle being SERVED, and say plainly whether it came down or
                     // shipped with the app — "up to date" with no provenance is what let three stale
@@ -555,12 +615,34 @@ struct DownloadsView: View {
                 .padding(.vertical, 2)
                 .accessibilityIdentifier("downloads-nav-\(d.rawValue)")
             }
+            let behind = navLibrary.needingFAA()
+            if !behind.isEmpty, !warming {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text((navLibrary.catalog == nil ? "Out of date, and the update server could not be reached: "
+                                                    : "Out of date, with nothing newer on the update server: ")
+                         + behind.map { $0.displayName.lowercased() }.joined(separator: ", ")
+                         + ". This device can build them from the FAA's own files, about \(behind == [.airspace] ? 5 : 40) MB at most, "
+                         + "once per cycle, and keeps them.")
+                        .font(.caption2).foregroundStyle(p.textDim).fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        Haptics.impact(.medium)
+                        navLibrary.buildFromFAA(behind)
+                    } label: {
+                        Text("Build from the FAA").font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(Capsule().fill(p.accent.opacity(0.18))).foregroundStyle(p.accent)
+                    }
+                    .buttonStyle(.plainHaptic)
+                    .accessibilityIdentifier("nav-build-faa")
+                }
+                .padding(.vertical, 2)
+            }
         } header: {
             Text("Procedures & airports · 28-day")
         } footer: {
-            Text("Coded approaches, departures and arrivals, plus runway geometry and published "
-                 + "frequencies. These update over the air — you no longer need an app update to fly "
-                 + "a current cycle. A new cycle is only offered once it has taken effect; the FAA "
+            Text("Coded approaches, departures and arrivals, plus runway geometry, published "
+                 + "frequencies and airspace. These update over the air, except airspace, which this device builds "
+                 + "from the FAA when you ask. A new cycle is only offered once it has taken effect; the FAA "
                  + "publishes them weeks early.")
         }
     }
@@ -569,6 +651,7 @@ struct DownloadsView: View {
     private func navStateView(_ d: NavDataUpdate.Dataset,
                               state: NavDataLibrary.State?,
                               update: NavDataLibrary.Catalog.Entry?,
+                              serving: [String: String],
                               p: Palette) -> some View {
         switch state {
         case .checking, .verifying:
@@ -615,6 +698,10 @@ struct DownloadsView: View {
                 }
                 .buttonStyle(.plainHaptic)
                 .accessibilityIdentifier("nav-update-\(d.rawValue)")
+            } else if NavDataLibrary.isBehind(serving["effective"], .inForce(asOf: Date())) {
+                // Nothing newer to offer is not the same as current: the server never carries airspace.
+                Label("Out of date", systemImage: "exclamationmark.triangle.fill")
+                    .font(.dsLabelS).foregroundStyle(p.warn)
             } else if navLibrary.catalog == nil {
                 // ⚠️ NOT A TICK. `available()` returns [] both when we are current AND when the
                 // manifest could not be fetched (refresh() swallows offline deliberately, because an

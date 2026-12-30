@@ -68,18 +68,11 @@ final class NavDataPairingTests: XCTestCase {
         XCTAssertTrue(withMV.subtracting(NavDatabase.idents(ofKind: 1)).isEmpty)
     }
 
-    /// The airport half of the same pairing, pinned to the drift that ACTUALLY exists rather than to
-    /// the invariant we want.
-    ///
-    /// The shipped tables are not quite one snapshot on the airport side: `airport_meta.json` was
-    /// built from a NEWER OurAirports pull than `nav_coords.json`, leaving 11 idents plotted with no
-    /// metadata (8 fields since marked `closed`, 3 demoted from `large_airport`). Both builders now
-    /// refuse to write that state, so the next paired rebuild clears it — until then a hard equality
-    /// assertion would be permanently red, which trains people to ignore red. So this pins the exact
-    /// residue instead: the safety direction is asserted absolutely, and ANY change to the known drift
-    /// fails and forces a look. A missing `airport_meta` entry is not a variation hazard — it hides
-    /// the field from the Airports tab, favorites and recents.
-    func testAirportIdentDriftIsExactlyTheKnownResidue() throws {
+    /// The airport half of the same pairing. The tables shipped 11 idents apart until the paired rebuild for
+    /// cycle 2613; now they are one snapshot, and both builders refuse to write anything else. A missing
+    /// `airport_meta` entry is not a variation hazard: it hides the field from the Airports tab, favorites and
+    /// recents.
+    func testAirportTablesDescribeTheSameAirports() throws {
         let plotted = NavDatabase.idents(ofKind: 0)
         let described = NavMeta.airportIdents
         try XCTSkipIf(plotted.isEmpty && described.isEmpty, "bundled nav tables unavailable here")
@@ -87,13 +80,9 @@ final class NavDataPairingTests: XCTestCase {
         XCTAssertTrue(described.subtracting(plotted).isEmpty,
                       "airport_meta.json describes airports nav_coords.json cannot plot — the metadata "
                       + "table is NEWER than the coordinate table: \(sample(described.subtracting(plotted)))")
-        let known: Set<String> = ["19WI", "2WI9", "5WN8", "69MO", "78TE", "7TA0", "8KS9",
-                                  "EFMA", "SAWC", "SD97", "VCRI"]
-        let actual = plotted.subtracting(described)
-        XCTAssertEqual(actual, known,
-                       "the airport ident drift changed. If a paired rebuild cleared it, this set is "
-                       + "now empty and the expectation should be too; if it GREW, the tables drifted "
-                       + "further apart — run `python3 ios/Tools/navdb.py verify-pairing`.")
+        let undescribed = plotted.subtracting(described)
+        XCTAssertTrue(undescribed.isEmpty, "plotted with no metadata: \(sample(undescribed)) — run "
+                      + "`python3 ios/Tools/navdb.py verify-pairing`.")
     }
 
     /// A real CONUS airport still gets a variation of the right sign through the whole stack. Cheap
