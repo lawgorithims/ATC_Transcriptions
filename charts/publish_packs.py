@@ -25,6 +25,11 @@ have three defects this script exists to not have:
 The manifest is uploaded only after every pack has uploaded AND verified, so a partial run never
 points pilots at packs that are not there. Resumable: re-running skips packs already done.
 
+A CORRECTED PACK IN A CYCLE THAT IS ALREADY OUT is published the same way: rebuild it into the same OUT
+and run --publish again. Every entry carries the pack's `sha256`, which is how a device that already has
+that pack learns there is a better one. The corrected file gets a path of its own, so nothing a device
+is reading, or is told to expect, changes under it.
+
 ⚠️ RUN IT WITH THE chartenv INTERPRETER, not system python3 — huggingface_hub lives only in that
 venv (the shell scripts all reach for ~/chartenv/bin/hf for the same reason). System python3 gets
 as far as composing the manifest and then dies on the import:
@@ -37,7 +42,7 @@ how a --publish run can look fine right up to the upload. The import is deferred
 branch on purpose, but that means the failure lands after the manifest is written; it lands BEFORE
 any upload, so the hosted cycle is never left half-replaced.
 """
-import os, sys, json, glob, sqlite3, urllib.request, urllib.error, argparse, datetime
+import os, sys, json, glob, hashlib, sqlite3, urllib.request, urllib.error, argparse, datetime
 
 os.environ["HF_HUB_DISABLE_XET"] = "1"   # FORCED before the import below — see defect 1 above.
 os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")
@@ -54,6 +59,14 @@ FAMILIES = [
     ("IFR-high",  "ENR_H*.mbtiles",  "ifrhigh",   "ifrHigh"),
 ]
 EXPECTED = {"sectional": 37, "ifrLow": 37, "ifrHigh": 12}
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def read_pack(path):
@@ -95,6 +108,7 @@ def read_pack(path):
         "id": name,
         "bounds": [float(x) for x in m["bounds"].split(",")],
         "bytes": os.path.getsize(path),
+        "sha256": sha256(path),
         "minzoom": int(m["minzoom"]),
         "maxzoom": int(m["maxzoom"]),
     }
@@ -125,6 +139,59 @@ def hosted_manifest():
     req = urllib.request.Request(f"{BASE}/index.json", headers={"User-Agent": "obelisk-publisher"})
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.loads(r.read().decode("utf-8"))
+
+
+def hosted_or_none():
+    """The live manifest, or None when there is none yet (a 404). Any other failure is the caller's."""
+    try:
+        return hosted_manifest()
+    except urllib.error.HTTPError as ex:
+        if ex.code == 404:
+            return None
+        raise
+
+
+def already_out(hosted, cycle):
+    """pack id -> hosted entry, for `cycle`, whether it is the live cycle or the staged one."""
+    hosted = hosted or {}
+    for block in (hosted, hosted.get("next") or {}):
+        if block.get("cycle") == cycle:
+            return {e["id"]: e for k in EXPECTED for e in block.get(k) or []}
+    return {}
+
+
+def remote_path(rec, subdir, out):
+    """Where this pack goes, given what is `out` for its cycle.
+
+    A pack that differs from the one already out gets a folder of its own, named by its content. The index
+    goes up last, hours after the first pack: written over the old file, a corrected pack would reach
+    devices still holding the old index, which refuse it because it is not the file they were promised.
+    The family stays the LAST folder: that is where the app reads it from.
+    """
+    plain = f"c/{CYCLE}/{subdir}/{rec['id']}.mbtiles"
+    old = out.get(rec["id"])
+    if old is None:
+        return plain
+    if old.get("sha256"):
+        same = old["sha256"] == rec["sha256"]
+    else:
+        same = old.get("bytes") == rec["bytes"]      # published before the index carried hashes
+    return old["path"] if same else f"c/{CYCLE}/{rec['sha256'][:12]}/{subdir}/{rec['id']}.mbtiles"
+
+
+def kept_next(hosted, now):
+    """The staged cycle to carry over when the live one is published again, or None.
+
+    Without this, correcting one live pack took the staged cycle off the index, and devices stopped
+    pre-loading it."""
+    nxt = (hosted or {}).get("next")
+    if not nxt or nxt.get("cycle") == CYCLE:
+        return None
+    try:
+        eff = datetime.datetime.strptime(nxt["cycle"], "%m-%d-%Y").date()
+    except (KeyError, ValueError):
+        return None
+    return None if in_force(eff, now) else nxt
 
 
 def in_force(eff, now):
@@ -290,17 +357,29 @@ def main():
     #     NEW cycle's. Entry says 09-03-2026, bytes say 10-29-2026, nothing can tell.
     #   * Staging would be impossible: there is no second place to put next cycle's pack.
     #
-    # One prefix per cycle fixes both, and makes promotion a manifest rewrite with no data movement.
-    remote_prefix = f"c/{CYCLE}/"
+    # One prefix per cycle fixes both, and makes promotion a manifest rewrite with no data movement. See
+    # `remote_path` for a pack that is corrected within its cycle.
+    try:
+        hosted = hosted_or_none()
+    except Exception as ex:
+        why = f"the hosted manifest could not be read ({type(ex).__name__}: {ex})"
+        if not a.dry_run or a.stage_next:
+            raise SystemExit(f"REFUSING: {why}, so it is not known which packs are already out. "
+                             f"Nothing was uploaded and the live cycle was NOT touched.")
+        print(f"NOTE: {why}. Paths below assume nothing is out for {CYCLE} yet.")
+        hosted = None
+    out = already_out(hosted, CYCLE)
 
     manifest, plan, problems = {"cycle": CYCLE}, [], []
     for label, pattern, subdir, key in FAMILIES:
         recs = []
         for p in sorted(glob.glob(os.path.join(OUT, pattern))):
             r = read_pack(p)
-            r["path"] = f"{remote_prefix}{subdir}/{r['id']}.mbtiles"
+            r["path"] = remote_path(r, subdir, out)
             recs.append(r)
-            plan.append((p, r["path"]))
+            plan.append((p, r["path"], r["sha256"]))
+            if r["id"] in out and r["path"] != out[r["id"]]["path"]:
+                print(f"  CORRECTED {r['id']} -> {r['path']}")
         manifest[key] = recs
         want = EXPECTED[key]
         flag = "" if len(recs) == want else f"  <-- expected {want}"
@@ -325,12 +404,7 @@ def main():
         # publish_nav.py had — on a staging run every local pack is next cycle's, so a locally-composed
         # live block is next cycle's packs advertised as current, or empty. Either one is worse than
         # not staging at all.
-        try:
-            live = hosted_manifest()
-        except Exception as ex:
-            raise SystemExit(
-                f"REFUSING: --stage-next must merge into the hosted manifest, and it could not be "
-                f"read ({type(ex).__name__}: {ex}). The live cycle was NOT touched.")
+        live = hosted or {}
         live_cycle = live.get("cycle")
         if not live_cycle:
             raise SystemExit("REFUSING: the hosted manifest has no live `cycle`. Publish a live cycle "
@@ -352,6 +426,9 @@ def main():
         manifest = merged
         print(f"\nstaging {CYCLE} (effective {eff}) as `next`; live cycle {live_cycle} preserved "
               f"with {sum(len(live[k]) for k in EXPECTED)} packs")
+    elif kept_next(hosted, now):
+        manifest["next"] = kept_next(hosted, now)
+        print(f"staged cycle {manifest['next']['cycle']} carried over")
 
     out_idx = os.path.join(OUT, "index.json")
     json.dump(manifest, open(out_idx, "w"), separators=(",", ":"))
@@ -366,9 +443,11 @@ def main():
     done_path = os.path.join(OUT, ".published_charts.json")
     done = json.load(open(done_path)) if os.path.exists(done_path) else {}
 
-    for i, (local, remote) in enumerate(plan, 1):
+    for i, (local, remote, digest) in enumerate(plan, 1):
         sz = os.path.getsize(local)
-        if done.get(remote) == sz:
+        # By content. This record used to hold sizes, and a corrected pack can be the same size as the bad one.
+        # An old record is therefore not believed; sending a file the host already has moves no data.
+        if done.get(remote) == digest:
             print(f"[{i}/{len(plan)}] skip {remote} (already published)")
             continue
         upload_file(path_or_fileobj=local, path_in_repo=remote, repo_id=REPO,
@@ -377,7 +456,7 @@ def main():
         if not ok:
             raise SystemExit(f"[{i}/{len(plan)}] !! {remote} uploaded but NOT fetchable: {why}\n"
                              f"   index.json was NOT touched, so the hosted cycle is still intact.")
-        done[remote] = sz
+        done[remote] = digest
         json.dump(done, open(done_path, "w"), indent=1)
         print(f"[{i}/{len(plan)}] up+verified {remote} ({sz/2**20:.1f} MiB)")
 

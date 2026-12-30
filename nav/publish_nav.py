@@ -163,6 +163,42 @@ def hosted_manifest():
         return json.loads(r.read().decode("utf-8"))
 
 
+def hosted_or_none():
+    """The live manifest, or None when there is none yet (a 404). Any other failure is the caller's."""
+    try:
+        return hosted_manifest()
+    except urllib.error.HTTPError as ex:
+        if ex.code == 404:
+            return None
+        raise
+
+
+def revision(rec, hosted):
+    """How many times this cycle's data has been corrected since it was first published.
+
+    A device knows the hash of what it downloaded, and takes a different one as a correction. It cannot do
+    that for the copy built into the app, or for one it built itself from the FAA's files, which never match
+    byte for byte: those are looked at only when this says there has been a correction.
+    """
+    hosted = hosted or {}
+    n = 0
+    for block in (hosted.get("datasets") or {}, hosted.get("next") or {}):
+        old = block.get(rec["dataset"]) or {}
+        if old.get("cycle") == rec["cycle"]:
+            was = int(old.get("revision") or 0)
+            n = max(n, was if old.get("sha256") == rec["sha256"] else was + 1)
+    return n
+
+
+def kept_next(hosted, publishing, today):
+    """Staged entries to carry over when a live cycle is published: those still ahead of their date.
+
+    Without this, correcting the live cycle took the staged one off the manifest."""
+    return {k: e for k, e in ((hosted or {}).get("next") or {}).items()
+            if (e.get("effective") or "") > today
+            and e.get("cycle") != (publishing.get(k) or {}).get("cycle")}
+
+
 def main():
     ap = argparse.ArgumentParser()
     # ⚠️ SAME SHAPE AS charts/publish_packs.py, DELIBERATELY. These two scripts do the same job for
@@ -192,6 +228,14 @@ def main():
     # device compares them in UTC (NavDataUpdate.isNotYetEffective), so the publisher must too.
     today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     manifest, plan, staged = {"schema": 1, "datasets": {}}, [], {}
+    try:
+        hosted, unread = hosted_or_none(), None
+    except Exception as ex:
+        hosted, unread = None, f"the hosted manifest could not be read ({type(ex).__name__}: {ex})"
+        if not a.dry_run:
+            raise SystemExit(f"REFUSING: {unread}, so it is not known whether this corrects a cycle that is "
+                             f"already out. Nothing was uploaded.")
+        print(f"NOTE: {unread}. Corrections are not marked below.")
 
     for key, (local_name, remote, queries) in DATASETS.items():
         path = os.path.join(a.from_dir, local_name)
@@ -207,6 +251,10 @@ def main():
 
         rec = {"dataset": key, "cycle": cycle, "effective": eff, "expires": exp,
                "bytes": os.path.getsize(path), "sha256": sha256(path), "path": remote}
+        fixed = revision(rec, hosted)
+        if fixed:
+            rec["revision"] = fixed
+            print(f"  {key:5s} correction {fixed} of cycle {cycle}")
 
         if exp and exp <= today:
             # Not harmful — the device already has this cycle bundled and would reject it as
@@ -245,14 +293,12 @@ def main():
     if staged:
         # Seed from the HOSTED manifest, then let anything in force locally override it. A staging run
         # must leave the live block exactly as it found it for every dataset it is not publishing live.
-        try:
-            live = hosted_manifest().get("datasets", {})
-        except Exception as ex:
+        if unread:
             raise SystemExit(
-                f"REFUSING: --stage-next must merge into the hosted manifest, and it could not be "
-                f"read ({type(ex).__name__}: {ex}).\n"
+                f"REFUSING: --stage-next must merge into the hosted manifest, and {unread}.\n"
                 f"  Publishing the locally-composed manifest instead would drop the live `datasets` "
                 f"entries for every dataset staged in this run.")
+        live = (hosted or {}).get("datasets", {})
         if not live:
             raise SystemExit(
                 "REFUSING: the hosted manifest has no `datasets` block to preserve. Publish a live "
@@ -263,6 +309,11 @@ def main():
         manifest["next"] = staged
         print(f"  (preserved {len(live)} live dataset entr{'y' if len(live) == 1 else 'ies'} "
               f"from the hosted manifest)")
+    else:
+        carried = kept_next(hosted, manifest["datasets"], today)
+        if carried:
+            manifest["next"] = carried
+            print(f"  (carried over what is staged: {', '.join(sorted(carried))})")
     if not manifest["datasets"] and not staged:
         raise SystemExit("REFUSING: nothing to publish.")
 
