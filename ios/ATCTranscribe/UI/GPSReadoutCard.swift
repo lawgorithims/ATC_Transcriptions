@@ -10,9 +10,9 @@ struct GPSReadoutCard: View {
         let r = model.gpsReadout
         Card(title: "GPS") {
             signal(r)
-            KV(r.isLastKnown ? "Last altitude" : "Altitude", r.altitudeFtMSL.map { "\(Int($0.rounded())) ft" } ?? "—")
-            KV(r.isLastKnown ? "Last ground speed" : "Ground speed", r.groundSpeedKt.map { "\(Int($0.rounded())) kt" } ?? "—")
-            KV(r.isLastKnown ? "Last track" : "Track", r.trackDeg.map { String(format: "%03.0f°", $0) } ?? "—")
+            KV(r.isLastKnown || r.isAltitudeOld ? "Last altitude" : "Altitude", r.altitudeFtMSL.map { "\(Int($0.rounded())) ft" } ?? "—")
+            KV(r.isLastKnown || r.isSpeedOld ? "Last ground speed" : "Ground speed", r.groundSpeedKt.map { "\(Int($0.rounded())) kt" } ?? "—")
+            KV(r.isLastKnown || r.isTrackOld ? "Last track" : "Track", r.trackDeg.map { String(format: "%03.0f°", $0) } ?? "—")
         }
         .accessibilityIdentifier("gps-card")
     }

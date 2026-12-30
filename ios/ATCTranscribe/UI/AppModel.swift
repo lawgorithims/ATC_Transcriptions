@@ -472,6 +472,8 @@ final class AppModel: ObservableObject {
     private var gpsAwaySince: Date?
     /// Away from the app for this long is another flight, and Silence was for the last one.
     nonisolated static let gpsSilenceEndsAwayS: TimeInterval = 4 * 3600
+    /// Away for less than this is a glance at another app: the flight, and the loss being counted, go on.
+    nonisolated static let gpsFlightEndsAwayS: TimeInterval = 120
     /// The time every GPS age is measured with. A test supplies its own.
     var gpsClock: () -> Date = { Date() }
 
@@ -503,13 +505,23 @@ final class AppModel: ObservableObject {
 
     func turnGPSAlertsOn() { gpsAlertsEnabled = true }
 
-    /// Feed the policy what the best source says now.
+    /// How wide the fixes still coming in are, when they are too wide to be from satellites. They count as no GPS,
+    /// and the app uses them all the same, so the banner may not say that nothing is coming in.
+    var gpsRoughM: Double? {
+        guard freshStratuxGPS == nil, let f = liveDeviceFix,
+              f.horizontalAccuracyM > gpsAlertPolicy.config.noGPSAccuracyM else { return nil }
+        return f.horizontalAccuracyM
+    }
+
+    /// Feed the policy what the best source says now. Not while the app is away: nobody is watching.
     private func updateGPSAlert(now: Date) {
+        guard gpsAwaySince == nil else { return }
         if deviceLocation.isSimulating || (gpsIntegrity.isApproximate && !stratuxOwnshipTrusted) {
             gpsAlertPolicy.forgetFlight()      // a desk tool, or a position iOS blurs on purpose
         } else {
             let displaced = !stratuxOwnshipTrusted && gpsIntegrity.state == .suspect && gpsIntegrity.displacedM != nil
-            gpsAlertPolicy.update(live: gpsAlertSource(), goodSky: gpsGoodSky, displaced: displaced, now: now)
+            gpsAlertPolicy.update(live: gpsAlertSource(), goodSky: gpsGoodSky, displaced: displaced,
+                                  unproven: !stratuxOwnshipTrusted && gpsIntegrity.isJumpUnproven, now: now)
         }
         #if DEBUG
         let shown = Self.forcedGPSAlert ?? gpsAlertPolicy.current
@@ -521,11 +533,16 @@ final class AppModel: ObservableObject {
 
     private func gpsAlertSource() -> GPSAlertPolicy.Live? {
         if let s = freshStratuxGPS, let at = stratuxGPSAt {
-            return .init(at: at, speedKt: s.groundSpeedKt, aboveGroundFt: nil, isOwnReceiver: false)
+            let ground = s.coordinate.flatMap { TerrainElevation.shared.elevationM(at: $0) }
+            let agl = s.altMSLft.flatMap { ft in ground.map { ft - $0 * GPSReadout.mToFt } }
+            return .init(at: at, speedKt: s.groundSpeedKt, aboveGroundFt: agl, isOwnReceiver: false)
         }
         guard let f = liveDeviceFix, f.horizontalAccuracyM <= gpsAlertPolicy.config.noGPSAccuracyM else { return nil }
-        return .init(at: f.timestamp, speedKt: gpsIntegrity.speedUsable ? f.groundSpeedKt : nil,
-                     aboveGroundFt: aglResult.reading?.aglFt, isOwnReceiver: !f.isFromAccessory)
+        // A speed good to 20 kt still tells flying from taxiing, though not a wind.
+        let isRoughlyRight = f.speedAccuracyMps.map { $0 <= 10 } ?? true
+        return .init(at: f.timestamp, speedKt: isRoughlyRight ? f.groundSpeedKt : nil,
+                     aboveGroundFt: aglResult.reading?.aglFt, isStill: gpsIntegrity.isMoving == false,
+                     isOwnReceiver: !f.isFromAccessory)
     }
 
     #if DEBUG
@@ -3817,7 +3834,8 @@ final class AppModel: ObservableObject {
             return r
         }
         if let f = liveDeviceFix {
-            var r = GPSReadout.merge(stratux: nil, device: f)
+            var r = deviceLocation.known.filling(GPSReadout.merge(stratux: nil, device: f), at: f.timestamp,
+                                                 isMoving: gpsIntegrity.isMoving)
             r.at = f.timestamp
             return r
         }
@@ -3841,7 +3859,8 @@ final class AppModel: ObservableObject {
             r = GPSReadout.merge(stratux: s.gps, device: nil)
             r.at = s.at
         } else if let device {
-            r = GPSReadout.merge(stratux: nil, device: device)
+            r = deviceLocation.known.filling(GPSReadout.merge(stratux: nil, device: device), at: device.timestamp,
+                                             isMoving: gpsIntegrity.isMoving)
             r.at = device.timestamp
         } else {
             return .none
@@ -3863,16 +3882,38 @@ final class AppModel: ObservableObject {
     var presentPositionIsOld: Bool { gpsReadout.isLastKnown }
 
     /// How the approach profile marks its airplane. A Stratux gives no accuracy, and its fix counts as good.
+    ///
+    /// ⚠️ IT IS QUICKER THAN THE REST OF THE APP TO CALL A FIX OLD. Ten seconds late is nothing on a map. On a
+    /// glidepath it is half a mile and three hundred feet, drawn in green. The view asks once a second.
     var profileFixMark: ApproachProfileView.FixMark {
-        if presentPositionIsOld { return .old(age: gpsLastKnownAge ?? "a while") }
+        let r = gpsReadout
+        if r.isLastKnown { return .old(age: gpsLastKnownAge ?? "a while") }
+        let heard = r.source == .device ? deviceLocation.heardAt : r.at
+        if !deviceLocation.isSimulating, (r.groundSpeedKt ?? 0) >= 5, let heard,
+           gpsClock().timeIntervalSince(heard) > Self.profileLateS {
+            return .old(age: GPSStatusText.age(since: heard, now: gpsClock()))
+        }
+        if r.altitudeFtMSL == nil { return .noAltitude(age: nil) }
+        if let at = r.oldAltitudeAt { return .noAltitude(age: GPSStatusText.age(since: at, now: gpsClock())) }
         return stratuxOwnshipTrusted || gpsIntegrity.isTrustedForGuidance ? .good : .poor
     }
+    nonisolated static let profileLateS: TimeInterval = 5
 
     /// "Last GPS position 2 min ago", or nil while the position is current.
     func lastPositionNote(now: Date? = nil) -> String? {
         let r = gpsReadout
         guard r.isLastKnown, let at = r.at else { return nil }
         return "Last GPS position \(GPSStatusText.age(since: at, now: now ?? gpsClock())) ago"
+    }
+
+    /// What the Direct-To question says. The course starts at the last known position when there is no current
+    /// one, and by then the airplane may be ten miles on.
+    func directToNote(_ ident: String) -> String {
+        let r = gpsReadout
+        let from = r.isLastKnown
+            ? "your last GPS position" + (r.at.map { ", \(GPSStatusText.age(since: $0, now: gpsClock())) old," } ?? "")
+            : "your present position"
+        return "Draws a direct course from \(from) to \(ident) and clears intermediate waypoints."
     }
 
     /// Is the aircraft moving, as far as anyone knows? With no live speed the last one stands: GPS that
@@ -3953,7 +3994,10 @@ final class AppModel: ObservableObject {
         deviceLocation.$integrity
             .sink { [weak self] verdict in
                 guard let self else { return }
+                let hadPosition = self.gpsIntegrity.state != .unknown
                 self.gpsIntegrity = verdict
+                // Permission withdrawn, or Location switched off: the position is gone, and that is no lost signal.
+                if hadPosition, verdict.state == .unknown, !self.stratuxOwnshipTrusted { self.gpsAlertPolicy.forgetFlight() }
                 if let vs = verdict.verticalSpeedFpm { self.lastVerticalSpeedFpm = vs }
                 if !verdict.isApproximate, self.deviceLocation.fix != nil, self.gpsPreciseNoteClosed {
                     self.gpsPreciseNoteClosed = false
@@ -3991,7 +4035,13 @@ final class AppModel: ObservableObject {
         let now = gpsClock()
         let readout = gpsReadout
         let isDeviceNumber = readout.source == .device || liveDeviceFix != nil
-        aglResult = isDeviceNumber ? TerrainElevation.shared.agl(fix: fix, integrity: verdict) : .unavailable(.noAltitude)
+        var low = fix                          // with the altitude of a moment ago, when this fix has none
+        if fix.altitudeMSLm == nil,
+           let a = deviceLocation.known.altitude(at: fix.timestamp, within: NearestAirports.maxAltitudeAgeS) {
+            low.altitudeMSLm = a.metres
+            low.verticalAccuracyM = a.accuracyM
+        }
+        aglResult = isDeviceNumber ? TerrainElevation.shared.agl(fix: low, integrity: verdict) : .unavailable(.noAltitude)
 
         let movedNm = lastSkyComputeCoord.map { Geo.nmBetween($0, fix.coord) } ?? .greatestFiniteMagnitude
         let aged = lastSkyComputeAt.map { now.timeIntervalSince($0) >= Self.skyRecomputeS } ?? true
@@ -4051,8 +4101,9 @@ final class AppModel: ObservableObject {
         // A lost fix is a gap in the track, not an aircraft standing still. So is a point miles off the path
         // that nothing has confirmed yet: one wild reading would log miles nobody flew.
         guard !r.isLastKnown, r.source == .stratux || !gpsIntegrity.isJumpUnproven else { return nil }
-        return BreadcrumbFix(coord: coord, altFt: r.altitudeFtMSL, speedKt: r.groundSpeedKt,
-                             track: r.trackDeg, source: r.source)
+        return BreadcrumbFix(coord: coord, altFt: r.isAltitudeOld ? nil : r.altitudeFtMSL,      // measured, or not logged
+                             speedKt: r.isSpeedOld ? nil : r.groundSpeedKt,
+                             track: r.isTrackOld ? nil : r.trackDeg, source: r.source)
     }
 
     /// REC control action: start recording (ensuring the shared GPS feed is up — idempotent, no 2nd session),
@@ -4346,13 +4397,18 @@ final class AppModel: ObservableObject {
     private func resolveNRSTAltitude(readout: GPSReadout, glideRatio: Double,
                                      liveSigmaM: Double?) -> (ftMSL: Double, sigmaM: Double?, ageS: Double)? {
         let now = gpsClock()
-        if !readout.isLastKnown, let live = readout.altitudeFtMSL, live.isFinite {
+        if !readout.isLastKnown, !readout.isAltitudeOld, let live = readout.altitudeFtMSL, live.isFinite {
             // Stamped with the fix's own time, or the carried age would start late once fixes stop.
             let taken = readout.source == .device ? deviceLocation.fix?.timestamp : nil
             lastKnownAltitude = (ftMSL: live, at: min(taken ?? now, now))
             return (live, liveSigmaM, 0)
         }
-        guard let last = Self.newerAltitude(lastKnownAltitude, deviceLocation.lastFix) else { return nil }
+        var newest = Self.newerAltitude(lastKnownAltitude, deviceLocation.lastFix)
+        if let a = deviceLocation.known.altitude(at: now, within: NearestAirports.maxAltitudeAgeS),
+           newest.map({ a.at > $0.at }) ?? true {
+            newest = (ftMSL: a.metres * GPSReadout.mToFt, at: a.at)     // the last fix itself may have had none
+        }
+        guard let last = newest else { return nil }
         let ageS = now.timeIntervalSince(last.at)
         guard ageS >= 0, ageS <= NearestAirports.maxAltitudeAgeS else { return nil }
         // Descend it at the FASTER of "what it was observed doing" and "what a glide costs". A climb is
@@ -4876,8 +4932,9 @@ final class AppModel: ObservableObject {
         // Only while the device is the one giving the position: beside a live Stratux, an old device altitude
         // belongs to another part of the flight.
         let device = liveDeviceFix ?? (gpsReadout.source == .device ? deviceLocation.lastFix : nil)
-        let altitude = device?.altitudeMSLm.map { $0 * 3.280839895 }
-        let verticalAccuracy = device?.verticalAccuracyM
+        let known = device.flatMap { deviceLocation.known.altitude(at: $0.timestamp, within: NearestAirports.maxAltitudeAgeS) }
+        let altitude = known.map { $0.metres * GPSReadout.mToFt }
+        let verticalAccuracy = known?.accuracyM
         return LegConstraintCheck.evaluate(constraint: constraint,
                                            fix: target.ident,
                                            altitudeFtMSL: altitude.map { Int($0.rounded()) },
@@ -5530,8 +5587,8 @@ final class AppModel: ObservableObject {
     /// The ownship state the storm alert reasons from, or nil when there is no position to reason about.
     private func convectiveOwnship() -> ConvectiveOwnship? {
         guard let here = presentPosition else { return nil }
-        // `lastFix`: when GPS drops out short of a storm, the last known track is still the best guess at
-        // what is ahead. Dropping it would end the warning. The storm banner says the position is old.
+        // When GPS drops out short of a storm, or a fix comes without a track, the last known one is still the
+        // best guess at what is ahead. Dropping it would end the warning. The storm banner says an old position is.
         let r = gpsReadout
         return ConvectiveOwnship(position: here, altitudeFtMSL: r.altitudeFtMSL,
                                  trackDeg: r.trackDeg, groundSpeedKt: r.groundSpeedKt)
@@ -5846,11 +5903,7 @@ final class AppModel: ObservableObject {
             syncRadarCells()
             prefetchChartsOnLaunch()        // top up charts around the (possibly moved) position
             if deviceGPSPausedForBackground { deviceGPSPausedForBackground = false; deviceLocation.start() }
-            if let away = gpsAwaySince, gpsClock().timeIntervalSince(away) >= Self.gpsSilenceEndsAwayS {
-                gpsAlertsSilenced = false
-                gpsAlertPolicy.startAfresh()
-            }
-            gpsAwaySince = nil
+            resumeGPSAlerts()
             flightRecorder.setForegrounded(true)   // resume breadcrumb sampling
             syncRadar()                            // resume the weather-radar fetch
             syncWind()                             // and re-evaluate the wind field's staleness
@@ -5891,9 +5944,8 @@ final class AppModel: ObservableObject {
             // Pause device GPS in the background so it doesn't drain the battery off-screen; resume on
             // foreground only if it was running (the map/Airports/plate viewer started it).
             // The last position stays, marked as old, so the map is not empty on the way back.
-            if deviceLocation.isRunning { deviceGPSPausedForBackground = true; deviceLocation.pause(now: gpsClock()) }
-            gpsAlertPolicy.forgetFlight()
             gpsAwaySince = gpsClock()
+            if deviceLocation.isRunning { deviceGPSPausedForBackground = true; deviceLocation.pause(now: gpsClock()) }
             refreshGPSStatus()
             syncTraffic()
             syncEONET()
@@ -5905,6 +5957,22 @@ final class AppModel: ObservableObject {
         @unknown default:
             break
         }
+    }
+
+    /// Back on screen. How long away decides what is still the same flight.
+    private func resumeGPSAlerts() {
+        guard let since = gpsAwaySince else { return }
+        gpsAwaySince = nil
+        let away = gpsClock().timeIntervalSince(since)
+        if away >= Self.gpsSilenceEndsAwayS {
+            gpsAlertsSilenced = false
+            gpsAlertPolicy.startAfresh()
+        } else if away >= Self.gpsFlightEndsAwayS || away < 0 {
+            gpsAlertPolicy.forgetFlight()
+        } else {
+            gpsAlertPolicy.resume(now: gpsClock())
+        }
+        refreshGPSStatus()
     }
 
     /// Build the slow-tier LLM corrector, REUSING a cached llama.cpp engine for the `.local` backend

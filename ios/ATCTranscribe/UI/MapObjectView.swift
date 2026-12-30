@@ -97,7 +97,7 @@ struct MapObjectView: View {
             Button("Go Direct", role: .destructive) { if let o = confirmDirect { model.directTo(o.ident); finish() } }
             Button("Cancel", role: .cancel) { confirmDirect = nil }
         } message: {
-            Text("Draws a direct course from your present position to \(confirmDirect?.ident ?? "") and clears intermediate waypoints.")
+            Text(model.directToNote(confirmDirect?.ident ?? ""))
         }
         // The full approach/departure plate opens over the whole screen (its own "tab"), with the
         // frequencies, altitudes, minimums, and profile the coded waypoints can't show.

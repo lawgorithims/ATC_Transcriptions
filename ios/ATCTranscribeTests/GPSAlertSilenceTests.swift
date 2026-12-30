@@ -228,6 +228,9 @@ final class GPSAlertSilenceTests: XCTestCase {
         XCTAssertNotEqual(V.color(deviationFt: 20, mark: .old(age: "2 min"), p), p.good)
         XCTAssertEqual(V.color(deviationFt: 900, mark: .poor, p), p.bad, "far off is still far off")
         XCTAssertNotNil(V.FixMark.poor.note)
+        XCTAssertNotEqual(V.color(deviationFt: 20, mark: .noAltitude(age: "20 s"), p), p.good)
+        XCTAssertEqual(V.FixMark.noAltitude(age: "20 s").note, "No GPS altitude. The height shown is from 20 s ago.")
+        XCTAssertNotNil(V.FixMark.noAltitude(age: nil).note, "a missing airplane is explained")
         XCTAssertEqual(V.FixMark.old(age: "2 min").note, "No GPS. This is where you were 2 min ago.")
     }
 
@@ -241,7 +244,8 @@ final class GPSAlertSilenceTests: XCTestCase {
             descentAngleDeg: 3.0, thresholdCrossingAltFt: 69, thresholdElevFt: 18, airport: "KBOS",
             approachName: "ILS or LOC RWY 4R", hasVerticalGuidance: true, outerCoord: start)
         let m = AppModel()
-        for (name, mark) in [("good", ApproachProfileView.FixMark.good), ("poor", .poor), ("old", .old(age: "2 min"))] {
+        for (name, mark) in [("good", ApproachProfileView.FixMark.good), ("poor", .poor), ("old", .old(age: "2 min")),
+                             ("no-altitude", .noAltitude(age: "20 s"))] {
             let view = ApproachProfileView(profile: profile, position: .init(distanceNm: 3, altitudeFtMSL: 1_030,
                                                                              deviationFt: 6, insideFAF: true),
                                            fixMark: mark, terrain: []).environmentObject(m).frame(width: 390)
@@ -322,7 +326,7 @@ final class GPSAlertPolicyTests: XCTestCase {
     }
 
     func testNothingIsSaidUnlessItWasFlying() {
-        let cases: [(Double?, Double?)] = [(0, 0), (12, 0), (56, 0), (80, nil), (nil, nil), (130, 20)]
+        let cases: [(Double?, Double?)] = [(0, 0), (12, 0), (56, 0), (80, nil), (nil, nil), (nil, 3000), (0, 3000)]
         for (kt, agl) in cases {
             var p = GPSAlertPolicy()
             run(&p, 0..<120) { self.live($0, kt: kt, agl: agl) }
@@ -337,9 +341,41 @@ final class GPSAlertPolicyTests: XCTestCase {
     func testALandingEndsTheFlight() {
         var p = GPSAlertPolicy()
         run(&p, 0..<60) { self.live($0) }
-        run(&p, 60..<75) { self.live($0, kt: 40, agl: 0) }
+        run(&p, 60..<75) { self.live($0, kt: 12, agl: 0) }
         run(&p, 75..<600) { _ in nil }
         XCTAssertNil(p.current)
+    }
+
+    /// Slow and high, fast and low, or with no speed for a while: each is still a flight.
+    func testNothingButALandingEndsTheFlight() {
+        let cases: [(Double?, Double?)] = [(40, 4_700), (5, 1_500), (116, 410), (116, -80), (60, 200), (nil, nil), (nil, 200)]
+        for (kt, agl) in cases {
+            var p = GPSAlertPolicy()
+            run(&p, 0..<60) { self.live($0) }
+            run(&p, 60..<400) { self.live($0, kt: kt, agl: agl) }
+            run(&p, 400..<600) { _ in nil }
+            XCTAssertEqual(p.current, .lost, "\(String(describing: kt)) kt at \(String(describing: agl)) ft")
+        }
+        // No speed, and not getting anywhere either: parked under a roof.
+        var parked = GPSAlertPolicy()
+        run(&parked, 0..<60) { self.live($0) }
+        run(&parked, 60..<120) { s in var l = self.live(s, kt: nil, agl: nil); l.isStill = true; return l }
+        run(&parked, 120..<600) { _ in nil }
+        XCTAssertNil(parked.current)
+    }
+
+    /// The false position says "standing at an airport". That may not end the flight it is hiding.
+    func testAFalsePositionCannotEndTheFlight() {
+        var p = GPSAlertPolicy()
+        run(&p, 0..<60) { self.live($0) }
+        for s in 60..<90 { p.update(live: live(s, kt: 0, agl: 0), goodSky: true, displaced: false, unproven: true, now: t0.addingTimeInterval(Double(s))) }
+        run(&p, 90..<95, displaced: true) { self.live($0, kt: 0, agl: 0) }
+        XCTAssertEqual(p.current, .falsePosition)
+        p.close()
+        run(&p, 95..<1_500, displaced: true) { self.live($0) }
+        run(&p, 1_500..<2_000) { self.live($0) }
+        run(&p, 2_000..<2_100, displaced: true) { self.live($0) }
+        XCTAssertNil(p.current, "time spent displaced is not steady GPS")
     }
 
     func testOneGoodFixDoesNotBlinkTheBanner() {

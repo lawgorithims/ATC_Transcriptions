@@ -30,15 +30,20 @@ struct ApproachProfileView: View {
         case good
         case poor
         case old(age: String)       // the fixes stopped: the airplane is frozen where the last one put it
+        case noAltitude(age: String?)   // the place is current and the height is an earlier one, or there is none
 
         var note: String? {
             switch self {
             case .good:         return nil
             case .poor:         return "GPS poor. Do not fly the path from this picture."
             case .old(let age): return "No GPS. This is where you were \(age) ago."
+            case .noAltitude(let age?): return "No GPS altitude. The height shown is from \(age) ago."
+            case .noAltitude(nil): return "No GPS altitude, so the airplane is not drawn here."
             }
         }
-        var isOld: Bool { if case .old = self { return true }; return false }
+        /// Nothing worked out from a height or a speed of the past may read as an instruction for now.
+        var isOld: Bool { self != .good && self != .poor }
+        var hasOldAltitude: Bool { if case .noAltitude = self { return true }; return false }
     }
 
     private var p: Palette { model.palette }
@@ -232,16 +237,17 @@ struct ApproachProfileView: View {
 
     private var caption: some View {
         VStack(alignment: .leading, spacing: 2) {
-            if position != nil, let note = fixMark.note {
+            if let note = fixMark.note {
                 Text(note).font(.dsLabelBold).foregroundStyle(p.warn)
                     .accessibilityIdentifier("profile-gps-note")
             }
-            if let pos = position, let dev = pos.deviationFt, profile.hasVerticalGuidance {
+            if let pos = position, let dev = pos.deviationFt, profile.hasVerticalGuidance, !fixMark.hasOldAltitude {
                 Text(String(format: "%.1f NM to threshold · %@ %d ft",
                             pos.distanceNm, dev >= 0 ? "above path" : "below path", Int(abs(dev))))
                     .font(.dsLabelS).foregroundStyle(p.text)
             } else if let pos = position {
-                Text(String(format: "%.1f NM to threshold · %d ft MSL", pos.distanceNm, Int(pos.altitudeFtMSL)))
+                Text(String(format: "%.1f NM to threshold · %@%d ft MSL", pos.distanceNm,
+                            fixMark.hasOldAltitude ? "last " : "", Int(pos.altitudeFtMSL)))
                     .font(.dsLabelS).foregroundStyle(p.text)
             }
             if let vs = verticalSpeedAdvice {
@@ -261,7 +267,8 @@ struct ApproachProfileView: View {
     private var verticalSpeedAdvice: String? {
         guard !fixMark.isOld, let gs = model.gpsReadout.groundSpeedKt, gs > 30,
               let fpm = profile.requiredVerticalSpeedFpm(groundSpeedKt: gs) else { return nil }
-        return String(format: "%.0f kt GS → %d fpm to hold the path", gs, Int(fpm.rounded()))
+        return String(format: "%.0f kt %@ → %d fpm to hold the path", gs,
+                      model.gpsReadout.isSpeedOld ? "last GS" : "GS", Int(fpm.rounded()))
     }
 }
 

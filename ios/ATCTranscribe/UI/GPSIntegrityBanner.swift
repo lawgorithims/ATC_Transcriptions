@@ -14,12 +14,18 @@ enum GPSBannerContent: Equatable {
         }
     }
 
-    func detail(displacedM: Double?) -> String {
+    /// `roughM`: fixes are still coming in, this wide. The app is using them, so it may not say there are none.
+    func detail(displacedM: Double?, roughM: Double? = nil) -> String {
         switch self {
         case .alert(.lost):
+            if let roughM {
+                return String(format: "Only rough positions are coming in, good to about %.1f NM. The app keeps using them.",
+                              roughM / 1852)
+            }
             return "The map keeps the last position it got. Everything else keeps working."
         case .alert(.interference):
-            return "No GPS for over 5 minutes, and the satellites should be in view. "
+            return (roughM == nil ? "No GPS" : "Only rough positions")
+                + " for over 5 minutes, and the satellites should be in view. "
                 + "Use navaids or landmarks, and tell ATC."
         case .alert(.falsePosition):
             let far = displacedM.map { String(format: "about %.1f NM ", $0 / 1852) } ?? ""
@@ -47,6 +53,7 @@ enum GPSBannerContent: Equatable {
 struct GPSIntegrityBanner: View {
     let content: GPSBannerContent
     var displacedM: Double? = nil
+    var roughM: Double? = nil
     let palette: Palette
     var onDismiss: () -> Void = {}
     var onSilence: () -> Void = {}
@@ -58,7 +65,7 @@ struct GPSIntegrityBanner: View {
             Image(systemName: content.icon).font(.dsHeadline).foregroundStyle(tint)
             VStack(alignment: .leading, spacing: 1) {
                 Text(content.headline).font(.dsLabelBold).foregroundStyle(palette.text)
-                Text(content.detail(displacedM: displacedM)).font(.dsLabelS).foregroundStyle(palette.textDim)
+                Text(content.detail(displacedM: displacedM, roughM: roughM)).font(.dsLabelS).foregroundStyle(palette.textDim)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)

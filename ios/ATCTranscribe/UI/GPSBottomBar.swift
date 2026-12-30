@@ -39,18 +39,19 @@ struct GPSBottomBar: View {
         HStack(spacing: spacing) {
             signalBox(r)
             altBox(r)
-            aglBox(old: r.isLastKnown)
-            metricBox("GS", Self.intText(r.groundSpeedKt, "kt"), old: r.isLastKnown)
-            metricBox("TRK", r.trackDeg.map { String(format: "%03.0f°", $0) } ?? "—", old: r.isLastKnown)
+            aglBox(old: r.isLastKnown || r.isAltitudeOld)
+            metricBox("GS", Self.intText(r.groundSpeedKt, "kt"), old: r.isLastKnown || r.isSpeedOld)
+            metricBox("TRK", r.trackDeg.map { String(format: "%03.0f°", $0) } ?? "—", old: r.isLastKnown || r.isTrackOld)
             // Live progress down the filed route at the current ground speed (only while a route + fix + GS
             // exist). TIME REMAINING (ETE, a duration) to the next waypoint and to the destination — the
             // pilot's "how long until I'm there" — plus the clock ARRIVAL time at the destination (its local
             // time zone). ETE was the missing piece: the boxes used to show only clock times.
             if let eta = model.liveETAs {
                 let now = r.isLastKnown ? (r.at ?? Date()) : Date()      // from the fix the time was worked out from
-                metricBox("ETE \(eta.nextIdent)", eta.nextETEText(), old: r.isLastKnown)          // time remaining to next waypoint
-                metricBox("ETE \(eta.destIdent)", eta.destETEText(), old: r.isLastKnown)          // time remaining to destination
-                metricBox("ARR \(eta.destIdent)", eta.destLocalText(now: now), old: r.isLastKnown) // clock arrival (destination local time)
+                let old = r.isLastKnown || r.isSpeedOld
+                metricBox("ETE \(eta.nextIdent)", eta.nextETEText(), old: old)          // time remaining to next waypoint
+                metricBox("ETE \(eta.destIdent)", eta.destETEText(), old: old)          // time remaining to destination
+                metricBox("ARR \(eta.destIdent)", eta.destLocalText(now: now), old: old) // clock arrival (destination local time)
             }
         }
         .fixedSize()
@@ -136,7 +137,7 @@ struct GPSBottomBar: View {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 3) {
                         Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 8))
-                        Text(r.isLastKnown ? "LAST ALT" : "ALT").font(.system(size: 9, weight: .semibold)).tracking(0.5)
+                        Text(r.isLastKnown || r.isAltitudeOld ? "LAST ALT" : "ALT").font(.system(size: 9, weight: .semibold)).tracking(0.5)
                     }
                     .foregroundStyle(p.warn)
                     Text(Self.intText(r.altitudeFtMSL, "ft"))
@@ -149,7 +150,7 @@ struct GPSBottomBar: View {
             .accessibilityIdentifier("gps-alt-warning")
             .popover(isPresented: $showConstraint) { constraintDetail(w) }
         } else {
-            metricBox("ALT", Self.intText(r.altitudeFtMSL, "ft"), old: r.isLastKnown)
+            metricBox("ALT", Self.intText(r.altitudeFtMSL, "ft"), old: r.isLastKnown || r.isAltitudeOld)
         }
     }
 

@@ -75,6 +75,19 @@ final class GPSStatusUITests: XCTestCase {
         }
     }
 
+    /// With GPS lost the course starts behind the airplane, and the question has to say so.
+    func testDirectToNamesAnOldPosition() {
+        let app = launch(cruise + ["--force-gps-integrity", "lost", "--open-route-map", "--demo-flightplan", "--probe-ident", "KBOS"])
+        let direct = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Direct-To'")).firstMatch
+        XCTAssertTrue(direct.waitForExistence(timeout: 60))
+        sleep(2)
+        direct.tap()
+        let words = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'your last GPS position, 2 min old'")).firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: 8))
+        snap("direct-to-old")
+        app.buttons["Cancel"].firstMatch.tap()
+    }
+
     func testTheSettingIsInGeneral() {
         let app = launch(["--start-tab", "map", "--open-settings"])
         let general = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'GPS alerts'")).firstMatch

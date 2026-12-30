@@ -188,9 +188,9 @@ extension CockpitContext {
         i.positionAt = i.positionIsOld ? model.gpsReadout.at : nil
         if i.position != nil {
             let r = i.positionIsOld ? GPSReadout.none : model.gpsReadout   // old numbers are not facts about now
-            i.altitudeFtMSL = r.altitudeFtMSL
-            i.groundSpeedKt = r.groundSpeedKt
-            i.trackDeg = r.trackDeg
+            i.altitudeFtMSL = r.isAltitudeOld ? nil : r.altitudeFtMSL
+            i.groundSpeedKt = r.isSpeedOld ? nil : r.groundSpeedKt
+            i.trackDeg = r.isTrackOld ? nil : r.trackDeg
             i.gpsSource = r.source == .stratux ? "Stratux GPS" : r.source == .device ? "device GPS" : nil
         }
         if let plan = model.flightPlan {

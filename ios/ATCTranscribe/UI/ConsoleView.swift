@@ -354,7 +354,7 @@ struct ConsoleView: View {
     /// is up) and above the awareness banners: it has a time on it.
     @ViewBuilder private var rainBanner: some View {
         if let rain = model.rainNowcastBanner {
-            RainNowcastBanner(result: rain, palette: model.palette,
+            RainNowcastBanner(result: rain, palette: model.palette, positionNote: model.lastPositionNote(),
                               onOpen: { model.openOwnshipRainCard() },
                               onDismiss: { model.dismissRainBanner() })
                 .transition(Self.barTransition)
@@ -378,7 +378,8 @@ struct ConsoleView: View {
         // overlay on the map: the map is full-bleed UNDER this chrome, so a top-aligned overlay
         // on it renders beneath the top bar and is never seen.
         if let content = model.gpsBanner {
-            GPSIntegrityBanner(content: content, displacedM: model.gpsIntegrity.displacedM, palette: model.palette,
+            GPSIntegrityBanner(content: content, displacedM: model.gpsIntegrity.displacedM,
+                               roughM: model.gpsRoughM, palette: model.palette,
                                onDismiss: { model.dismissGPSIntegrityBanner() },
                                onSilence: {
                                    model.silenceGPSAlerts()
@@ -788,28 +789,36 @@ struct ConsoleView: View {
     /// In the top chrome with the other approach state, not floating over the map, because it is read
     /// while flying the approach and a strip cannot be covered by a card or panned off screen. Collapsed
     /// by default on compact width, where 132 points of chart is most of the screen.
-    @ViewBuilder private func approachProfileStrip(_ profile: ApproachProfile) -> some View {
-        let pos = model.presentPosition.flatMap { c -> ApproachProfile.Position? in
-            // Drawn in every GPS state and marked by `profileFixMark`. This used to go blank on a poor fix,
-            // which took the picture away in the middle of an approach.
-            guard let alt = model.gpsReadout.altitudeFtMSL, alt.isFinite else { return nil }
-            let rwy = AppModel.landingThreshold(airport: profile.airport,
-                                                runway: model.activeApproach?.runway ?? "")
-            return profile.position(of: c, altitudeFtMSL: alt, threshold: rwy?.coord)
+    ///
+    /// Once a second, because the airplane in it stops being current when the fixes stop, and nothing sends a
+    /// message about a fix that did not come.
+    private func approachProfileStrip(_ profile: ApproachProfile) -> some View {
+        TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: 1)) { _ in
+            approachProfileNow(profile)
         }
+        .transition(Self.barTransition)
+    }
+
+    @ViewBuilder private func approachProfileNow(_ profile: ApproachProfile) -> some View {
+        let threshold = AppModel.landingThreshold(airport: profile.airport,
+                                                  runway: model.activeApproach?.runway ?? "")?.coord
+        // Drawn in every GPS state and marked by `profileFixMark`. This used to go blank on a poor fix,
+        // which took the picture away in the middle of an approach.
+        let alt = model.gpsReadout.altitudeFtMSL.flatMap { $0.isFinite ? $0 : nil }
+        let along = model.presentPosition.flatMap { profile.position(of: $0, altitudeFtMSL: alt ?? 0, threshold: threshold) }
+        let pos = alt == nil ? nil : along
         // ITEM 32: the NOT-AUTHORISED annotation, placed at the station it applies to. A missing or
         // old temperature keeps the mark and says so (see ApproachProfile.naAnnotations).
         let annotations = profile.naAnnotations(temperatureC: metars.metar(profile.airport)?.currentTempC(),
                                                 baroVNAVLimitC: model.activeBaroVNAVLimitC())
         VStack(spacing: 0) {
-            ApproachProfileView(profile: profile, position: pos, fixMark: model.profileFixMark,
+            ApproachProfileView(profile: profile, position: pos, fixMark: along == nil ? .good : model.profileFixMark,
                                 terrain: model.approachProfileTerrain,
                                 annotations: annotations)
                 .environmentObject(model)
                 .padding(.horizontal, 12).padding(.vertical, 8)
         }
         .background(model.palette.surface)
-        .transition(Self.barTransition)
     }
 
     /// The live engine-out engagement: which field the NRST DIRECT committed to, how far it is NOW,

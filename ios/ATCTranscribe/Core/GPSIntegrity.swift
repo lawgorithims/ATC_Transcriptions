@@ -68,6 +68,8 @@ struct GPSIntegrityAssessment: Equatable, Sendable {
     /// This fix is far from where the flight path says, and nothing yet shows which of the two is right. The
     /// map still draws it. The flight recorder waits, so one wild reading is not logged as ten miles flown.
     var isJumpUnproven = false
+    /// Moving, as far as the fixes can tell, also when they carry no speed. nil: nothing has said.
+    var isMoving: Bool?
     /// How far the position stepped away, in metres, once that is confirmed.
     var displacedM: Double?
     /// The fix is coarse because Precise Location is off, not because of the signal.
@@ -147,6 +149,9 @@ final class GPSIntegrityMonitor {
         /// for minutes — flagging that as a lost fix would cry wolf on every ramp. Below this ground speed the staleness
         /// detector stays silent (the tradeoff: a jam is not detected while stopped, when it matters least).
         var staleMotionMps = 2.5
+        /// With no speed ever given, nobody can say it is parked: an iPad without GPS gets one Wi-Fi position on
+        /// the ramp and none in the air. Past this its age is shown.
+        var staleUnknownS = 300.0
         /// Envelope ceiling for the implied-speed check — generous so a fast turbine never trips it.
         var maxGroundSpeedKt = 700.0
         /// Two speeds a second apart differ by half a g in any poor signal. This is more than an airplane pulls
@@ -193,6 +198,9 @@ final class GPSIntegrityMonitor {
     /// What raised the doubt, so the held mark keeps naming the real cause.
     private var doubtReasons: [GPSIntegrityReason] = []
     private var displacement = GPSDisplacement()
+    private var jumpHold = GPSJumpHold()
+    private var motion = GPSMotion()
+    private var velocity: GPSVelocity?
     private var simulatedSince: Date?
     /// Consecutive observations that wanted `.unreliable` — see `Config.confirmUnreliableCount`.
     private var unreliableRun = 0
@@ -217,7 +225,10 @@ final class GPSIntegrityMonitor {
         let odd = history.last.map { pairReasons(prev: $0, fix: fix) } ?? []
         reasons.append(contentsOf: odd)
         let jumped = odd.contains(.positionJump) || odd.contains(.impossibleSpeed)
-        displacement.note(prev: history.last, fix: fix, jumped: jumped)
+        displacement.note(prev: history.last, fix: fix, jumped: jumped, odd: !odd.isEmpty, before: velocity)
+        jumpHold.note(prev: history.last, fix: fix, jumped: jumped, before: velocity)
+        motion.note(fix, movingMps: config.staleMotionMps)
+        noteVelocity(fix)
         if !odd.isEmpty {
             doubtUntil = fix.timestamp.addingTimeInterval(config.doubtHoldS)
             doubtReasons = odd
@@ -226,8 +237,17 @@ final class GPSIntegrityMonitor {
         history.append(fix)
         if history.count > Self.maxHistory { history.removeFirst(history.count - Self.maxHistory) }
 
-        return apply(reasons: reasons, now: fix.timestamp, accuracy: fix.horizontalAccuracyM, fix: fix,
-                     jumped: jumped)
+        return apply(reasons: reasons, now: fix.timestamp, accuracy: fix.horizontalAccuracyM, fix: fix)
+    }
+
+    /// What the next fix is measured against. A standing aircraft has no course, and needs none.
+    private func noteVelocity(_ fix: DeviceFix) {
+        guard let mps = fix.groundSpeedMps, mps.isFinite else { return }
+        if mps < config.staleMotionMps {
+            velocity = GPSVelocity(mps: 0, courseDeg: 0, at: fix.timestamp)
+        } else if let course = fix.courseDeg, course.isFinite {
+            velocity = GPSVelocity(mps: mps, courseDeg: course, at: fix.timestamp)
+        }
     }
 
     /// Re-evaluate WITHOUT a new fix — this is what catches a fix that simply stops arriving, which is
@@ -235,7 +255,8 @@ final class GPSIntegrityMonitor {
     ///
     /// Staleness is gated on MOTION: a stationary receiver may legitimately deliver nothing for minutes
     /// (an iPad without GPS does), and reporting that as a lost fix would fire on every ramp. Only a fix
-    /// that was MOVING and then went quiet is evidence of anything.
+    /// that was MOVING and then went quiet is evidence of anything. A last fix with no speed in it does not
+    /// say it had stopped: `GPSMotion` remembers.
     @discardableResult
     func tick(now: Date) -> GPSIntegrityAssessment {
         guard let last = history.last else {
@@ -247,8 +268,8 @@ final class GPSIntegrityMonitor {
         assert(config.staleMotionMps >= 0, "motion gate must be non-negative")
         var reasons = accuracyReasons(last)
         if last.isSimulated { reasons.append(.simulatedSource) }
-        let wasMoving = (last.groundSpeedMps ?? 0) >= config.staleMotionMps
-        if wasMoving, age >= config.staleWarnS { reasons.append(.fixStale) }
+        let limit = motion.isMoving.map { $0 ? config.staleWarnS : .infinity } ?? config.staleUnknownS
+        if age >= limit { reasons.append(.fixStale) }
         return apply(reasons: reasons, now: now, accuracy: last.horizontalAccuracyM, fix: last,
                      staleAge: age)
     }
@@ -260,6 +281,9 @@ final class GPSIntegrityMonitor {
         doubtUntil = nil
         doubtReasons = []
         displacement = GPSDisplacement()
+        jumpHold = GPSJumpHold()
+        motion = GPSMotion()
+        velocity = nil
         simulatedSince = nil
         unreliableRun = 0
         assessment = GPSIntegrityAssessment()
@@ -270,9 +294,14 @@ final class GPSIntegrityMonitor {
     @discardableResult
     func pause(now: Date) -> GPSIntegrityAssessment {
         let accuracy = history.last?.horizontalAccuracyM
+        let wasMoving = motion.isMoving
+        var displaced = displacement
+        displaced.interrupt()
         reset()
+        displacement = displaced                   // a glance at another app does not make a false position good
         assessment = GPSIntegrityAssessment(state: .unreliable, reasons: [.fixStale], at: now,
                                             horizontalAccuracyM: accuracy)
+        assessment.isMoving = wasMoving
         return assessment
     }
 
@@ -334,8 +363,7 @@ final class GPSIntegrityMonitor {
 
     /// Map reasons to a state, hold a short doubt, publish, and record a transition event.
     private func apply(reasons: [GPSIntegrityReason], now: Date, accuracy: Double,
-                       fix: DeviceFix, staleAge: TimeInterval = 0,
-                       jumped: Bool = false) -> GPSIntegrityAssessment {
+                       fix: DeviceFix, staleAge: TimeInterval = 0) -> GPSIntegrityAssessment {
         var state = reasons.reduce(GPSIntegrityState.nominal) { max($0, Self.severity(of: $1, staleAge: staleAge, config: config)) }
         var reasons = reasons
 
@@ -370,7 +398,8 @@ final class GPSIntegrityMonitor {
         let ordered = Self.ordered(reasons, staleAge: staleAge, config: config)
         var next = GPSIntegrityAssessment(state: state, reasons: ordered, at: now,
                                           horizontalAccuracyM: accuracy)
-        next.isJumpUnproven = jumped || displacement.isWatching
+        next.isJumpUnproven = jumpHold.isHolding || displacement.isWatching
+        next.isMoving = motion.isMoving
         next.displacedM = displaced ? displacement.displacedM : nil
         next.isApproximate = fix.isApproximate
         // Speed, course and climb go by their own accuracy, not by the state: a wide position fix often comes

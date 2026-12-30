@@ -36,13 +36,15 @@ struct GPSAlertPolicy: Equatable, Sendable {
         var rearmS = 600.0
         /// Only time that was watched counts. A suspended app wakes to one long step, and that is not a loss.
         var maxStepS = 10.0
-        /// Flying, where the ground height is known: this high, this fast.
+        /// This high above the ground it is flying. Not the other way round: the terrain grid holds the highest
+        /// point of each cell, so in a valley an airplane reads low.
         var flyingAGLft = 500.0
-        var flyingKt = 45.0
-        /// Flying, where it is not known: faster than a car on a highway, which goes into tunnels.
-        var flyingKtNoTerrain = 85.0
-        /// Fixes without a speed for this long, and nobody can say it is still flying.
-        var noSpeedS = 60.0
+        /// Slower than this and low, it has landed, or never left.
+        var stoppedKt = 30.0
+        /// Flying at any height: faster than a car on a highway, which goes into tunnels.
+        var flyingKt = 85.0
+        /// Nothing has said either way for this long, and it may have landed.
+        var unknownS = 1800.0
         /// For this long, so that one wild reading on the ramp is not a flight.
         var flyingForS = 10.0
         /// A fix coarser than this came from a phone mast or Wi-Fi, not from satellites.
@@ -55,6 +57,8 @@ struct GPSAlertPolicy: Equatable, Sendable {
         var at: Date
         var speedKt: Double?
         var aboveGroundFt: Double?
+        /// The fixes carry no speed and have stayed in one place.
+        var isStill = false
         /// The device's own receiver, not a Stratux or a Bluetooth puck. Only that one's silence can point to
         /// interference: a flat battery in the other two looks just the same.
         var isOwnReceiver: Bool
@@ -76,7 +80,7 @@ struct GPSAlertPolicy: Equatable, Sendable {
     private var goodForS = 0.0
     private var flyingForS = 0.0
     private var notFlyingForS = 0.0
-    private var noSpeedForS = 0.0
+    private var unknownForS = 0.0
     private var wasFlying = false
     private var ownReceiver = false
 
@@ -86,14 +90,16 @@ struct GPSAlertPolicy: Equatable, Sendable {
     var isLongLoss: Bool { ownReceiver && lostForS >= config.interferenceS }
 
     /// `live` is nil when no source gives a GPS position. `goodSky`: the predicted satellites are good.
-    /// `displaced`: the integrity monitor has confirmed a position that stepped away and stayed away.
-    mutating func update(live: Live?, goodSky: Bool, displaced: Bool, now: Date) {
+    /// `displaced`: the integrity monitor has confirmed a position that stepped away and stayed away. `unproven`:
+    /// it is watching one that may. The speed and height of a false position are false too, and the best known
+    /// kind puts the aircraft at an airport, standing still. So neither may say the flight has ended.
+    mutating func update(live: Live?, goodSky: Bool, displaced: Bool, unproven: Bool = false, now: Date) {
         let dt = lastAt.map { min(max(now.timeIntervalSince($0), 0), config.maxStepS) } ?? 0
         assert(dt >= 0 && dt <= config.maxStepS, "a step is bounded")
         lastAt = max(now, lastAt ?? now)
         if let live {
             if live.at > (lastFixAt ?? .distantPast) {
-                noteFix(live, dt: dt + lateForS)
+                noteFix(live, dt: dt + lateForS, judged: !displaced && !unproven)
                 lastFixAt = live.at
                 lateForS = 0
             } else {
@@ -103,7 +109,8 @@ struct GPSAlertPolicy: Equatable, Sendable {
             noteLost(dt: dt + lateForS)
             lateForS = 0
         }
-        if goodForS >= config.rearmS, !displaced { spoken = nil }
+        if displaced { goodForS = 0 }              // or the same false position counts as steady GPS and speaks again
+        if goodForS >= config.rearmS { spoken = nil }
 
         if let found = candidate(goodSky: goodSky, displaced: displaced) {
             if spoken.map({ found > $0 }) ?? true { current = found; spoken = found }
@@ -119,12 +126,19 @@ struct GPSAlertPolicy: Equatable, Sendable {
     /// A new flight: anything may speak again.
     mutating func startAfresh() { self = GPSAlertPolicy(config: config) }
 
-    /// The app left the screen. It cannot know what happened since, so the flight has to be seen again.
+    /// Back after a short look at another app. The time away was not watched, so it is not counted.
+    mutating func resume(now: Date) {
+        lastAt = now
+        lateForS = 0
+    }
+
+    /// The app was away for minutes, or there is no position left to lose. It cannot know what happened since, so
+    /// the flight has to be seen again.
     mutating func forgetFlight() {
         wasFlying = false
         flyingForS = 0
         notFlyingForS = 0
-        noSpeedForS = 0
+        unknownForS = 0
         lostForS = 0
         goodForS = 0
         lateForS = 0
@@ -132,28 +146,28 @@ struct GPSAlertPolicy: Equatable, Sendable {
         lastAt = nil
     }
 
-    private mutating func noteFix(_ live: Live, dt: Double) {
+    private mutating func noteFix(_ live: Live, dt: Double, judged: Bool) {
         lostForS = 0
         goodForS += dt
         ownReceiver = live.isOwnReceiver
-        // A receiver on its way down sends a few coarse fixes with no speed. They do not say it landed.
-        guard let kt = live.speedKt, kt.isFinite else {
-            noSpeedForS += dt
-            if noSpeedForS >= config.noSpeedS { wasFlying = false; flyingForS = 0 }
-            return
-        }
-        noSpeedForS = 0
-        switch isFlying(kt, aboveGroundFt: live.aboveGroundFt) {
+        guard judged else { return }
+        switch isFlying(live) {
         case true?:
             flyingForS += dt
             notFlyingForS = 0
+            unknownForS = 0
             if flyingForS >= config.flyingForS { wasFlying = true }
         case false?:
             flyingForS = 0
             notFlyingForS += dt
+            unknownForS = 0
             if notFlyingForS >= config.flyingForS { wasFlying = false }
         case nil:
-            flyingForS = 0                  // cannot tell: it proves no flight, and ends none
+            // Cannot tell: it proves no flight, and ends none. A receiver on its way down sends coarse fixes with
+            // no speed, for seconds or for minutes. They do not say it landed.
+            flyingForS = 0
+            unknownForS += dt
+            if unknownForS >= config.unknownS { wasFlying = false }
         }
     }
 
@@ -165,11 +179,12 @@ struct GPSAlertPolicy: Equatable, Sendable {
         if lostForS > config.lossMaxS { wasFlying = false; lostForS = 0 }
     }
 
-    private func isFlying(_ kt: Double, aboveGroundFt: Double?) -> Bool? {
-        guard let agl = aboveGroundFt, agl.isFinite else {
-            return kt >= config.flyingKtNoTerrain ? true : (kt < config.flyingKt ? false : nil)
-        }
-        return kt >= config.flyingKt && agl >= config.flyingAGLft
+    private func isFlying(_ live: Live) -> Bool? {
+        let agl = live.aboveGroundFt.flatMap { $0.isFinite ? $0 : nil }
+        guard let kt = live.speedKt, kt.isFinite else { return live.isStill ? false : nil }
+        if kt >= config.flyingKt { return true }
+        if let agl, agl >= config.flyingAGLft { return kt >= config.stoppedKt ? true : nil }   // it may be hovering
+        return kt < config.stoppedKt ? false : nil
     }
 
     private func candidate(goodSky: Bool, displaced: Bool) -> GPSAlert? {

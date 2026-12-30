@@ -90,6 +90,12 @@ struct GPSReadout: Equatable {
     var at: Date?
     /// The fixes have stopped: these are the numbers of the last one. Always shown marked, never as current.
     var isLastKnown = false
+    /// This fix had a place and no altitude, so the altitude is an earlier one, from this time. The same for the
+    /// speed and the track. Each is shown marked as the last one, like everything in a last known readout.
+    var oldAltitudeAt: Date?
+    var isSpeedOld = false
+    var isTrackOld = false
+    var isAltitudeOld: Bool { oldAltitudeAt != nil }
 
     static let none = GPSReadout(source: .none, fixQuality: .none, horizontalAccuracyM: nil,
                                  satellites: nil, altitudeFtMSL: nil, groundSpeedKt: nil, trackDeg: nil)
