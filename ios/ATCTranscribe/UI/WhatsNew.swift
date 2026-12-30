@@ -36,6 +36,34 @@ enum WhatsNew {
     /// need not be contiguous" is for.
     static let releaseNotes: [ReleaseNote] = [
         ReleaseNote(
+            build: 120, version: "1.0.1", headline: "Download your plates again, and fixes to the map, the FAR/AIM and the logbook",
+            highlights: [
+                WhatsNewHighlight(
+                    icon: "arrow.down.doc",
+                    title: "Saved plates need downloading again",
+                    detail: "Plates are saved for one FAA cycle, and the current one took effect on December 24. Plates you saved before then no longer open. Settings \u{203A} Downloads now tells you how many are from an earlier cycle. Download them again before you fly without a signal. The old files are removed so they stop taking up space."),
+                WhatsNewHighlight(
+                    icon: "location.north.fill",
+                    title: "Your arrow points the right way with a Stratux",
+                    detail: "With a Stratux giving your position, the aircraft on the map pointed east whatever your track was. It now follows the track the Stratux reports."),
+                WhatsNewHighlight(
+                    icon: "books.vertical",
+                    title: "FAR/AIM and Ask corrections",
+                    detail: "The FAA changed the layout of the December AIM, and paragraphs such as 5-1-3 on NOTAMs and 5-4-9 on procedure turns went missing or were cited wrongly. That is fixed, along with several other citations in Ask. If you have the FAR/AIM on this device, open Plates \u{203A} FAR/AIM and tap Check for updates."),
+                WhatsNewHighlight(
+                    icon: "cloud.rain",
+                    title: "The rain banner knows its limits",
+                    detail: "It now says precipitation, because radar cannot tell rain from snow. The forecast is for one fixed spot, so the banner no longer shows while you are moving faster than about 40 knots. You can still tap the map for the forecast at any place."),
+                WhatsNewHighlight(
+                    icon: "record.circle",
+                    title: "The logbook saves the time you reviewed",
+                    detail: "If you left the save sheet open after landing, the time and distance kept growing behind it and were logged. The flight is now saved exactly as the sheet shows it. A double tap on REC no longer ends a recording that has just started."),
+                WhatsNewHighlight(
+                    icon: "thermometer.snowflake",
+                    title: "Cold-temperature airports",
+                    detail: "Added in an earlier build, but we never told you. When an approach plate carries the FAA's snowflake temperature and the reported temperature is at or below it, a banner over the plate says so. If the temperature cannot be found, it says that instead. Plate thumbnails carry a small snowflake too. It is advisory only, so check the plate and the FAA's cold-temperature procedures."),
+            ]),
+        ReleaseNote(
             build: 119, version: "1.0.1", headline: "Your iPad can make its own charts if our server is ever down",
             highlights: [
                 WhatsNewHighlight(

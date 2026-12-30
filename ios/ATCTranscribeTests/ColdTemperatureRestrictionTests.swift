@@ -250,6 +250,38 @@ final class ColdTemperatureRestrictionTests: XCTestCase {
         XCTAssertTrue(a.sourceLine.contains("could not be fetched"), a.sourceLine)
     }
 
+    /// aviationweather.gov answers 204 with no body when none of the stations reports.
+    func testNoContentIsAnAnswerNotAFailure() {
+        XCTAssertEqual(MetarStore.reports(status: 204, data: Data())?.count, 0)
+        XCTAssertNil(MetarStore.reports(status: 500, data: Data()))
+        XCTAssertNil(MetarStore.reports(status: nil, data: Data()))
+        XCTAssertNil(MetarStore.reports(status: 200, data: Data("<html>".utf8)))
+        XCTAssertEqual(MetarStore.reports(status: 200, data: Data(#"[{"icaoId":"KAAA"}]"#.utf8))?.count, 1)
+    }
+
+    /// A failed refresh is recorded even while an old observation is held, so an expired one reads as
+    /// "could not be fetched". The caption still shows the old observation.
+    @MainActor func testAFailedRefreshIsRecordedOverAHeldObservation() async throws {
+        let old = try metar(#"{"icaoId":"KZZ9","temp":3,"rawOb":"KZZ9 03/M01 A3000","obsTime":1700000000}"#)
+        let store = MetarStore()
+        store.fetchSeries = { _ in ["KZZ9": [old]] }
+        store.ensure(["KZZ9"])
+        for _ in 0..<200 where store.state("KZZ9") == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(store.state("KZZ9"), .ok)
+        XCTAssertFalse(store.lastFetchFailed("KZZ9"))
+        store.fetchSeries = { _ in nil }
+        store.ensure(["KZZ9"], now: Date().addingTimeInterval(11 * 60))
+        for _ in 0..<200 where !store.lastFetchFailed("KZZ9") { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(store.lastFetchFailed("kzz9"))
+        XCTAssertEqual(store.state("KZZ9"), .ok)
+    }
+
+    /// Healy River RNAV 15 and King Salmon VOR 30: icon letters joined to the station's name.
+    func testIconLettersAreDroppedFromTheNamedSource() {
+        XCTAssertEqual(ColdTemperatureRestriction.temperatureSourceName(notesText: "Use NA McKinley Park altimeter setting."), "McKinley Park")
+        XCTAssertEqual(ColdTemperatureRestriction.temperatureSourceName(notesText: "Use WSN/PFWS A altimeter setting."), "WSN/PFWS")
+    }
+
     func testSourceResolutionAuditCases() {
         typealias S = ColdTemperatureAdvisor.Station
         let c = [S(ident: "POOH", name: "HOONAH", distanceNm: 1, tempC: nil),

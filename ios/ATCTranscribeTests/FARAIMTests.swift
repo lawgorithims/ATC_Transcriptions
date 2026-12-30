@@ -112,7 +112,61 @@ final class FARAIMTests: XCTestCase {
     }
 
     func testRomanAfterNumberEvenFollowingH() {
-        XCTAssertEqual(CFRIndent.levels(["(h) Letter.", "(1) Number.", "(i) Roman under (1)."]), [1, 2, 3])
+        XCTAssertEqual(CFRIndent.levels(["(h) Letter.", "(1) Number.", "(i) Roman under (1).", "(ii) Roman."]), [1, 2, 3, 3])
+    }
+
+    /// 14 CFR 61.31: the tailwheel rule is (i), after an (h) with numbered items.
+    func testLetterIAfterNumberedH() {
+        XCTAssertEqual(CFRIndent.levels(["(h) Type training.", "(1) One.", "(2) Two.", "(i) Tailwheel.", "(1) No person may.",
+                                         "(i) Takeoffs;", "(ii) Landings.", "(2) Exception.", "(j) Next."]),
+                       [1, 2, 2, 1, 2, 3, 3, 2, 1])
+        XCTAssertEqual(CFRIndent.levels(["(h) Letter.", "(1) Number.", "(i) The last paragraph."]), [1, 2, 1])
+        XCTAssertEqual(CFRIndent.levels(["(h) Letter.", "(2) Number.", "(i)(1) Letter and number."]), [1, 2, 1])
+        XCTAssertEqual(CFRIndent.levels(["(h) Letter.", "(1) Number.", "(i) Roman.", "(A) Capital.", "(1) Deeper.", "(ii) Roman."]),
+                       [1, 2, 3, 4, 2, 3])
+    }
+
+    func testLettersVAndXAfterNumberedParagraphs() {
+        XCTAssertEqual(CFRIndent.levels(["(u) Letter.", "(1) Number.", "(v) Next letter.", "(w) Letter.", "(1) Number.", "(x) Next letter."]),
+                       [1, 2, 1, 1, 2, 1])
+        XCTAssertEqual(CFRIndent.levels(["(u) Letter.", "(1) Number.", "(i) R.", "(ii) R.", "(iii) R.", "(iv) R.", "(v) R.", "(2) Number."]),
+                       [1, 2, 3, 3, 3, 3, 3, 2])
+    }
+
+    // MARK: Fractions and line breaks
+
+    func testFractionsSuperscriptsAndLineBreaksInTables() throws {
+        let xml = """
+        <DIV5 N="91" TYPE="PART"><HEAD>PART 91</HEAD><DIV8 N="91.175" TYPE="SECTION"><HEAD>§ 91.175 Takeoff and landing under IFR.</HEAD>
+        <DIV><TABLE><TR><TD>6,000</TD><TD>1<sup>1</sup>&#x2044;<sub>4</sub></TD></TR>
+        <TR><TD>1,600</TD><TD><sup>1</sup>&#x2044;<sub>4</sub></TD></TR>
+        <TR><TD>Class C</TD><TD>500 feet below.<br/>1,000 feet above.<br/>2,000 feet horizontal.</TD></TR></TABLE></DIV>
+        </DIV8></DIV5>
+        """
+        let s = try XCTUnwrap(CFRParser.parse(Data(xml.utf8))?.sections.first)
+        XCTAssertEqual(s.paragraphs, ["6,000\t1 1⁄4", "1,600\t1⁄4", "Class C\t500 feet below. 1,000 feet above. 2,000 feet horizontal."],
+                       "one and a quarter must not read as eleven quarters")
+        let html = try XCTUnwrap(s.html)
+        XCTAssertTrue(html.contains("<td>1<sup>1</sup>⁄<sub>4</sub></td>"), html)
+        XCTAssertTrue(html.contains("500 feet below.<br>1,000 feet above.<br>2,000 feet"), html)
+    }
+
+    // MARK: Library search
+
+    func testSearchDropsCitationPrefixesAndFallsBackToEveryWord() throws {
+        for typed in ["14 CFR 91.155", "FAR 91.155", "§ 91.155", "14 CFR § 91.155", "91.155(b)", "91.155"] {
+            XCTAssertEqual(LibraryQuery(typed).text, "91.155", typed)
+        }
+        XCTAssertEqual(LibraryQuery("AIM 6−4−2").text, "6-4-2")
+        XCTAssertEqual(LibraryQuery("far from clouds").text, "far from clouds", "a word, not a prefix")
+
+        let secs = try XCTUnwrap(CFRParser.parse(Data(part91.utf8))).sections
+        XCTAssertEqual(CFRSearch.search(LibraryQuery("FAR 91.155"), in: secs).first.map { secs[$0.index].number }, "91.155")
+        let words = CFRSearch.search(LibraryQuery("runway weather"), in: secs)
+        XCTAssertEqual(words.map { secs[$0.index].number }, ["91.103"], "both words are in the section, not side by side")
+        XCTAssertNotNil(words.first?.snippet)
+        XCTAssertTrue(CFRSearch.search(LibraryQuery("runway parachute"), in: secs).isEmpty)
+        XCTAssertTrue(CFRSearch.search(LibraryQuery("5-4-9"), in: secs).isEmpty, "a paragraph number is not three words")
     }
 
     // MARK: AIM discovery
@@ -156,6 +210,105 @@ final class FARAIMTests: XCTestCase {
         XCTAssertFalse(AIMSource.isNewer(remoteURL: URL(string: u)!, remoteLastModified: "Tue, 10 Nov 2026 17:00:59 GMT", than: stored(u)))
         XCTAssertFalse(AIMSource.isNewer(remoteURL: URL(string: u)!, remoteLastModified: nil, than: stored(u)),
                        "a HEAD that returns no date is not evidence of a new edition")
+    }
+
+    // MARK: Checks and partial updates
+
+    /// A library holding the AIM (PDF and text) and Part 91, as left on disk. The PDF is a placeholder.
+    @MainActor
+    private func library(textAge: TimeInterval = -60, aimParser: Int? = AIMHTML.parserVersion,
+                         farParser: Int? = CFRParser.version, page: String? = nil) throws -> FARAIMLibrary {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let html = dir.appendingPathComponent("aim_html")
+        try FileManager.default.createDirectory(at: html, withIntermediateDirectories: true)
+        let now = Date(), enc = JSONEncoder()
+        try Data("pdf".utf8).write(to: dir.appendingPathComponent("aim.pdf"))
+        try enc.encode(AIMEdition(sourceURL: "https://www.faa.gov/a/aim_basic.pdf", edition: "AIM", lastModified: nil, bytes: 3, downloaded: now))
+            .write(to: dir.appendingPathComponent("aim.json"))
+        var text = AIMTextIndex(edition: "Basic", pages: [AIMTextPage(file: "chap5_section_4.html", chapter: nil, title: "Section 4", paragraphs: [])],
+                                downloaded: now.addingTimeInterval(-textAge), missingFigures: 0)
+        text.parser = aimParser
+        try enc.encode(text).write(to: html.appendingPathComponent("index.json"))
+        try page?.write(to: html.appendingPathComponent("chap5_section_4.html"), atomically: true, encoding: .utf8)
+        let r = try XCTUnwrap(CFRParser.parse(Data(part91.utf8)))
+        var doc = CFRDocument(part: RegulationPart.catalog.first { $0.part == "91" }!, heading: r.heading, subparts: r.subparts,
+                              sections: r.sections, asOf: "2026-11-12", amendedOn: "2026-11-10", downloaded: now)
+        doc.parser = farParser
+        try enc.encode(doc).write(to: dir.appendingPathComponent("cfr-14-91.json"))
+        return FARAIMLibrary(directory: dir)
+    }
+
+    @MainActor
+    func testAFailedCheckNeverSaysCurrentAndKeepsBadges() throws {
+        let lib = try library()
+        XCTAssertEqual(lib.updates, [])
+        lib.applyCheck(["aim": true, "14-91": false])
+        XCTAssertEqual(lib.updates, ["aim"])
+        let checked = try XCTUnwrap(lib.lastChecked)
+
+        lib.applyCheck([:])
+        XCTAssertEqual(lib.updates, ["aim"], "no answer does not clear what an earlier check found")
+        XCTAssertEqual(lib.lastChecked, checked)
+        XCTAssertTrue(lib.message?.hasPrefix("Could not check") ?? false, lib.message ?? "nil")
+
+        lib.applyCheck(["aim": false])
+        XCTAssertEqual(lib.message, "Could not check Part 91 for updates. Try again later.")
+
+        lib.applyCheck(["aim": false, "14-91": false])
+        XCTAssertEqual(lib.updates, [])
+        XCTAssertEqual(lib.message, "Everything downloaded is current.")
+    }
+
+    @MainActor
+    func testUnreadablePublicationsPageLeavesTheStoredAIM() async throws {
+        let lib = try library()
+        let before = lib.aim
+        await lib.downloadAIM(from: nil)
+        XCTAssertEqual(lib.aim, before)
+        XCTAssertTrue(lib.message?.contains("unchanged") ?? false, lib.message ?? "nil")
+    }
+
+    @MainActor
+    func testTextOlderThanThePDFKeepsTheUpdateBadge() throws {
+        let lib = try library(textAge: 3600)
+        XCTAssertTrue(lib.aimTextBehind)
+        XCTAssertFalse(lib.aimPDFSuperseded, "only the text needs downloading")
+        XCTAssertEqual(lib.updates, ["aim"], "known at launch, without a check")
+        lib.applyCheck(["aim": false, "14-91": false])
+        XCTAssertEqual(lib.updates, ["aim"])
+        XCTAssertNil(lib.message, "not current")
+    }
+
+    // MARK: Copies stored by an older parser
+
+    @MainActor
+    func testPartFromAnOlderParserNeedsAnUpdate() throws {
+        let lib = try library(farParser: nil)
+        XCTAssertTrue(try XCTUnwrap(lib.parts["14-91"]).isStale)
+        XCTAssertEqual(lib.updates, ["14-91"])
+        lib.applyCheck(["aim": false, "14-91": false])
+        XCTAssertEqual(lib.updates, ["14-91"], "an unchanged regulation still has to be read again")
+    }
+
+    @MainActor
+    func testAIMTextFromAnOlderParserIsReadAgainFromItsPages() async throws {
+        let body = #"<h4 class="paragraph-title" data-rev="basic" id="5-4-9">5-4-9. Procedure Turn</h4><p>Reverse course.</p>"#
+        let lib = try library(aimParser: nil, page: AIMHTML.storedPage(body: body, previous: nil, next: nil))
+        await lib.aimTextReady()
+        XCTAssertEqual(lib.aimText?.paragraph("5-4-9")?.text, "Reverse course.")
+        XCTAssertEqual(lib.updates, [])
+        let again = FARAIMLibrary(directory: lib.dir)
+        XCTAssertEqual(again.aimText?.isStale, false, "stored, so it is read again only once")
+        XCTAssertNotNil(again.aimText?.paragraph("5-4-9"))
+    }
+
+    @MainActor
+    func testAIMTextThatCannotBeReadAgainNeedsAnUpdate() async throws {
+        let lib = try library(aimParser: nil, page: nil)
+        await lib.aimTextReady()
+        XCTAssertTrue(lib.aimTextBehind)
+        XCTAssertEqual(lib.updates, ["aim"])
     }
 
     // MARK: Catalog and storage

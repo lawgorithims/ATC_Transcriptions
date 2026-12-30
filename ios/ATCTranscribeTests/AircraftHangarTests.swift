@@ -35,6 +35,16 @@ final class AircraftHangarTests: XCTestCase {
         return model
     }
 
+    /// The engine card is hidden while nothing listens, and saving must not drop what it cannot show.
+    @MainActor
+    func testAHiddenEngineCardLeavesTheStoredEngineAlone() {
+        var stored = PowerplantSpec()
+        stored.cylinders = 6
+        XCTAssertEqual(AircraftSheet.powerplantToSave(stored: stored, form: nil, cardShown: false), stored)
+        XCTAssertNil(AircraftSheet.powerplantToSave(stored: stored, form: nil, cardShown: true),
+                     "with the card on screen, switching it off removes the description")
+    }
+
     /// THE REPORTED BUG. Correcting the airplane you are not flying must leave the plan alone.
     @MainActor
     func testEditingAnUnfiledAircraftDoesNotTouchTheFlightPlan() {

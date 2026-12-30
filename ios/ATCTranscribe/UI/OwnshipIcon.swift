@@ -110,6 +110,19 @@ enum OwnshipIconStyle: String, CaseIterable, Identifiable {
             }
         }
     }
+
+    /// Ownship with no known direction of travel, whatever shape the pilot picked.
+    static func dotImage(fill: UIColor, d: CGFloat = 32) -> UIImage {
+        assert(d > 8, "ownship dot: too small to draw")
+        return UIGraphicsImageRenderer(size: CGSize(width: d, height: d)).image { _ in
+            let s = d / 34
+            let r = CGRect(x: d / 2 - 8 * s, y: d / 2 - 8 * s, width: 16 * s, height: 16 * s)
+            let p = UIBezierPath(ovalIn: r)
+            fill.setFill(); p.fill()
+            p.lineWidth = 2.6 * s; UIColor.white.setStroke(); p.stroke()
+            p.lineWidth = 0.6 * s; UIColor.black.withAlphaComponent(0.6).setStroke(); p.stroke()
+        }
+    }
 }
 
 /// Settings → Aircraft: choose the ownship shape. Previews are drawn by the same code the maps use,
@@ -149,7 +162,7 @@ struct OwnshipIconPickerCard: View {
                 }
             }
             Text("How your aircraft is drawn on the map. Its colour still shows GPS quality: "
-                 + "blue is good, orange is degraded.")
+                 + "blue is good, orange is degraded. It is a plain dot until GPS gives a direction of travel.")
                 .font(.dsLabelS).foregroundStyle(p.textDim)
                 .fixedSize(horizontal: false, vertical: true)
         }

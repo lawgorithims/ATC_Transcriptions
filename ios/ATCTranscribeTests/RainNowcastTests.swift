@@ -84,13 +84,13 @@ final class RainNowcastTests: XCTestCase {
         let r = RainNowcast.forecast(window: w, frameAt: noon, motion: nil, at: target, now: noon)
         XCTAssertEqual(r.status, .noneNextHour)
         XCTAssertEqual(try XCTUnwrap(r.nearbyRainNm), 10, accuracy: 1)
-        XCTAssertEqual(RainNowcastText.headline(r), "No rain here now · rain 10 NM away, direction unclear")
+        XCTAssertEqual(RainNowcastText.headline(r), "No precipitation on radar here · nearest 10 NM away, direction unclear")
     }
 
     func testPersistenceRainNowGivesNoEndTime() {
         let w = window { _, _ in 25 }
         let r = RainNowcast.forecast(window: w, frameAt: noon, motion: nil, at: target, now: noon)
-        XCTAssertEqual(RainNowcastText.headline(r), "Light rain now · motion unclear, no end time")
+        XCTAssertEqual(RainNowcastText.headline(r), "Light precipitation now · motion unclear, no end time")
     }
 
     func testRainOverheadMovingOffEndsWhenTheTrailingEdgePasses() throws {
@@ -169,6 +169,78 @@ final class RainNowcastTests: XCTestCase {
         XCTAssertEqual(RainNowcast.classify(samples(rain)), .starts(inMin: 60, endsInMin: nil))
     }
 
+    // MARK: - minutes with no coverage
+
+    /// Dry here, but coverage ends 8 NM upwind at 40 kt: the hour is not dry, it is mostly unknown.
+    func testDryThenNoCoverageIsNotADryHour() {
+        let w = window { x, _ in x < -8 ? self.noCoverage : nil }
+        let r = RainNowcast.forecast(window: w, frameAt: noon, motion: westerly(40), at: target, now: noon)
+        guard case let .unavailable(why) = r.status else { return XCTFail("expected unknown, got \(r.status)") }
+        XCTAssertTrue(why.hasPrefix("No precipitation on radar for the next "), why)
+        XCTAssertTrue(why.hasSuffix("min, unknown after that"), why)
+        XCTAssertNotNil(r.frameAt, "a coverage gap is not a failed fetch")
+    }
+
+    func testRainThenNoCoverageHasNoEndTime() {
+        let w = window { x, _ in x < -8 ? self.noCoverage : 32 }
+        let r = RainNowcast.forecast(window: w, frameAt: noon, motion: westerly(40), at: target, now: noon)
+        XCTAssertEqual(r.status, .rainingNow(endsInMin: nil))
+        let h = RainNowcastText.headline(r)
+        XCTAssertTrue(h.contains("end time unknown"), h)
+        XCTAssertFalse(h.contains("continuing"), h)
+    }
+
+    func testAStopSeenOnRadarBeforeTheGapIsKept() {
+        let s = (0...60).map { RainNowcast.Sample(minute: $0, dbz: $0 < 10 ? 30 : 0,
+                                                  coverage: $0 < 10 ? 1 : 0, known: $0 < 30) }
+        XCTAssertEqual(RainNowcast.classify(s), .rainingNow(endsInMin: 10))
+    }
+
+    // MARK: - ageing between refreshes
+
+    private func bandUpwind() -> RainNowcast.Result {
+        let w = window { x, _ in (x >= -10 && x <= -3) ? 35 : nil }       // arrives at about 6 min
+        return RainNowcast.forecast(window: w, frameAt: noon, motion: westerly(30), at: target, now: noon)
+    }
+
+    func testTheStartCountsDownAndThenTheBannerGoes() throws {
+        let r = bandUpwind()
+        guard case let .starts(first, _) = r.status else { return XCTFail("expected a start, got \(r.status)") }
+        XCTAssertTrue((3...6).contains(first), "start at \(first)")
+        let later = try XCTUnwrap(RainNowcast.banner(r, now: noon.addingTimeInterval(125), leadMin: 15))
+        guard case let .starts(second, _) = later.status else { return XCTFail("still ahead") }
+        XCTAssertEqual(second, first - 2)
+        XCTAssertNil(RainNowcast.banner(r, now: noon.addingTimeInterval(Double(first) * 60), leadMin: 15),
+                     "the start time has passed")
+    }
+
+    func testAnOldAnswerIsNotShown() {
+        let r = bandUpwind()
+        XCTAssertNotNil(RainNowcast.aged(r, now: noon.addingTimeInterval(6 * 60)))
+        XCTAssertNil(RainNowcast.aged(r, now: noon.addingTimeInterval(8 * 60)))
+        let failed = RainNowcast.Result.unavailable("Radar is out of date")
+        XCTAssertEqual(RainNowcast.aged(failed, now: noon), failed)
+    }
+
+    func testAStartBeyondTheLeadTimeHasNoBanner() {
+        XCTAssertNil(RainNowcast.banner(bandUpwind(), now: noon, leadMin: 2))
+    }
+
+    // MARK: - when the banner applies
+
+    func testNoBannerForAMovingAircraft() {
+        XCTAssertFalse(AppModel.isTooFastForRainBanner(groundSpeedKt: nil))
+        XCTAssertFalse(AppModel.isTooFastForRainBanner(groundSpeedKt: 20))
+        XCTAssertTrue(AppModel.isTooFastForRainBanner(groundSpeedKt: 150))
+    }
+
+    func testAFailedFetchDoesNotBringBackADismissedBanner() {
+        XCTAssertFalse(AppModel.rearmsRainBanner(.unavailable("Radar unavailable")))
+        XCTAssertFalse(AppModel.rearmsRainBanner(.starts(inMin: 14, endsInMin: nil)))
+        XCTAssertTrue(AppModel.rearmsRainBanner(.noneNextHour))
+        XCTAssertTrue(AppModel.rearmsRainBanner(.rainingNow(endsInMin: 5)))
+    }
+
     // MARK: - motion on reflectivity
 
     /// The echo-top tracker reused on ordinary rain: a 20+ dBZ field moved east reads FROM 270.
@@ -218,11 +290,29 @@ final class RainNowcastTests: XCTestCase {
         XCTAssertEqual(RainNowcastText.minutes(38), "~40 min")
     }
 
+    /// "Now" is minute 0, not the worst minute of the hour.
+    func testHeadlineNamesTheIntensityAtTheStartThenWhatItBecomes() {
+        let w = window { x, _ in x < -14 ? 45 : 24 }
+        let r = RainNowcast.forecast(window: w, frameAt: noon, motion: westerly(30), at: target, now: noon)
+        XCTAssertEqual(RainNowcastText.headline(r),
+                       "Light precipitation now, becoming heavy, continuing past the next hour")
+        XCTAssertEqual(r.peak, .heavy)
+    }
+
+    /// Radar cannot tell rain from snow, so no condition is called rain.
+    func testNoConditionIsCalledRain() {
+        for b in [RainNowcast.Band.none, .light, .moderate, .heavy, .intense] {
+            XCTAssertFalse(b.label.lowercased().contains("rain"), b.label)
+        }
+        let dryHour = RainNowcast.forecast(window: window(), frameAt: noon, motion: westerly(20), at: target, now: noon)
+        XCTAssertEqual(RainNowcastText.headline(dryHour), "No precipitation on radar for the next hour")
+    }
+
     func testHeadlineNamesIntensityAndTimes() {
         let w = window { x, _ in (x >= -26 && x <= -20) ? 35 : nil }
         let r = RainNowcast.forecast(window: w, frameAt: noon, motion: westerly(30), at: target, now: noon)
         let h = RainNowcastText.headline(r)
-        XCTAssertTrue(h.hasPrefix("Moderate rain starting in ~"), h)
+        XCTAssertTrue(h.hasPrefix("Moderate precipitation starting in ~"), h)
         XCTAssertTrue(h.contains("easing"), h)
         XCTAssertEqual(RainNowcastText.motion(r), "Echoes moving from 270° at 30 kt")
     }

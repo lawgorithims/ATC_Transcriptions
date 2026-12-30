@@ -122,6 +122,41 @@ final class OwnshipMotionTests: XCTestCase {
         XCTAssertEqual(nm(run(steps: 1), run(steps: 30)), 0, accuracy: 0.002)
     }
 
+    /// ⚠️ The map re-sends the same fix on every unrelated redraw. That must not restart the clock, or
+    /// the symbol is pulled back to the old fix several times a second and then lunges forward.
+    func testAResentFixDoesNotRestartTheDeadReckoning() {
+        func run(resends: Bool) -> Coord {
+            var m = OwnshipMotion()
+            m.ingest(home, trackDeg: 90, speedKt: 120, at: t0)
+            for i in 0...30 {
+                let t = t0.addingTimeInterval(Double(i) / 30)
+                if resends, i % 6 == 5 { m.ingest(home, trackDeg: 90, speedKt: 120, at: t) }
+                _ = m.position(at: t)
+            }
+            return m.displayed!
+        }
+        XCTAssertEqual(nm(run(resends: true), run(resends: false)), 0, accuracy: 1e-9)
+    }
+
+    /// The symbol's course comes from whichever receiver supplies its position.
+    func testSymbolCourseFollowsTheReceiverInUse() {
+        func gps(_ track: Double?, _ kt: Double?) -> StratuxGPS {
+            StratuxGPS(coordinate: home, fixQuality: 2, satellites: 9, altMSLft: 3000,
+                       groundSpeedKt: kt, trackDeg: track)
+        }
+        func course(_ trusted: Bool, _ s: StratuxGPS?, device: Double?) -> Double? {
+            OwnshipMotion.symbolCourse(stratuxTrusted: trusted, stratux: s, deviceCourse: device)
+        }
+        XCTAssertEqual(course(true, gps(270, 120), device: nil), 270, "a Stratux flying west points west")
+        XCTAssertEqual(course(true, gps(270, 120), device: 268), 270)
+        XCTAssertEqual(course(true, gps(180, 10), device: nil), 180, "and it turns while taxiing")
+        XCTAssertNil(course(true, gps(270, 0.5), device: nil), "parked: the track is noise")
+        XCTAssertNil(course(true, gps(270, nil), device: nil))
+        XCTAssertNil(course(true, gps(nil, 120), device: nil))
+        XCTAssertEqual(course(false, gps(90, 120), device: 270), 270, "a dropped link hands over to the device")
+        XCTAssertNil(course(false, nil, device: nil))
+    }
+
     func testResetForgetsEverything() {
         var m = OwnshipMotion()
         m.ingest(home, trackDeg: 90, speedKt: 300, at: t0)

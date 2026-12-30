@@ -291,6 +291,8 @@ final class PilotAssistant: ObservableObject {
             let hits = await Self.search(index, question)
             guard !Task.isCancelled else { return }
             passages = hits
+            // Nothing for a model to read, so don't ask it.
+            guard !hits.isEmpty else { finish(question, hits, context, .notCovered, nil, started); return }
 
             let (engine, unavailable) = hot ? (nil, "The device is hot or in Low Power Mode, so the model is paused.")
                                             : (engineOverride?() ?? AnswerEngines.current(index: index))

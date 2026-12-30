@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+import MapKit
 @testable import ATCTranscribe
 
 /// Both chart engines rotate ownship by `course - 90`, so every shape must point EAST unrotated.
@@ -25,6 +26,31 @@ final class OwnshipIconTests: XCTestCase {
         // The arrowhead's ink is concentrated toward its tail (west): the tip is a point.
         let (e, w, _, _) = try Self.inkByHalf(OwnshipIconStyle.arrowhead.image(fill: .systemBlue, d: 32))
         XCTAssertLessThan(e, w, "arrowhead should taper to its nose in the east")
+    }
+
+    /// With no course the symbol must not point anywhere, whatever shape is picked.
+    func testTheNoCourseSymbolHasNoDirection() throws {
+        let (e, w, n, s) = try Self.inkByHalf(OwnshipIconStyle.dotImage(fill: .systemBlue, d: 32))
+        XCTAssertGreaterThan(e, 0)
+        XCTAssertEqual(Double(e), Double(w), accuracy: Double(e + w) * 0.05)
+        XCTAssertEqual(Double(n), Double(s), accuracy: Double(n + s) * 0.05)
+        XCTAssertEqual(Double(e), Double(n), accuracy: Double(e + n) * 0.05)
+    }
+
+    /// The classic map: a dot until there is a course, then hold the last course through a gap.
+    @MainActor func testClassicMapHoldsTheLastCourse() throws {
+        let mv = MKMapView()
+        let c = ChartMapView.Coordinator()
+        let here = Coord(lat: 42, lon: -71)
+        func course(_ d: Double?) throws -> Double {
+            c.syncDynamic(mv, aircraft: [], ownship: here, ownshipCourse: d)
+            return try XCTUnwrap(mv.annotations.compactMap { $0 as? OwnshipAnnotation }.first).course
+        }
+        XCTAssertLessThan(try course(nil), 0, "no course yet")
+        XCTAssertEqual(try course(270), 270)
+        XCTAssertEqual(try course(nil), 270, "a gap in the course must not swing the nose")
+        c.syncDynamic(mv, aircraft: [], ownship: nil)
+        XCTAssertLessThan(try course(nil), 0, "a lost fix forgets it")
     }
 
     func testCurrentFollowsStoredSetting() {

@@ -66,6 +66,11 @@ struct MapHostView: View {
     /// the accuracy ring/tint — legitimate while a real Stratux fix is driving ownship, wrong the moment
     /// that fix is stale, because then the device GPS is driving and its integrity verdict DOES apply.
     private var stratuxHasFix: Bool { model.stratuxOwnshipTrusted }
+    /// Course for the ownship symbol, from the same receiver as `engineOwnship`.
+    private var engineCourse: Double? {
+        OwnshipMotion.symbolCourse(stratuxTrusted: stratuxHasFix, stratux: model.freshStratuxGPS,
+                                   deviceCourse: deviceCourse)
+    }
     /// Ground speed for the ownship smoother — the merged value, but only when whoever is driving the
     /// symbol vouches for it. `OwnshipMotion` dead-reckons ALONG this between fixes, and projecting
     /// along a speed nobody stands behind is how a parked airplane starts to wander off its stand.
@@ -436,7 +441,7 @@ struct MapHostView: View {
                      showAirways: model.showAirways,
                      initialCenter: model.stratuxGPS?.coordinate ?? deviceCoord,
                      ownship: engineOwnship,
-                     ownshipCourse: model.stratuxGPS?.coordinate == nil ? deviceCourse : nil,
+                     ownshipCourse: engineCourse,
                      ownshipAccuracyM: stratuxHasFix ? nil : gpsIntegrity.horizontalAccuracyM,
                      ownshipIntegrity: stratuxHasFix ? .unknown : gpsIntegrity.state,
                      onVisibleRegion: { rect in
@@ -492,7 +497,7 @@ struct MapHostView: View {
             ownship: engineOwnship.map {
                 CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)
             },
-            ownshipCourse: model.stratuxGPS?.coordinate == nil ? deviceCourse : nil,
+            ownshipCourse: engineCourse,
             ownshipAccuracyM: stratuxHasFix ? nil : gpsIntegrity.horizontalAccuracyM,
             ownshipIntegrity: stratuxHasFix ? .unknown : gpsIntegrity.state,
             ownshipSpeedKt: ownshipSpeedKt,
@@ -536,10 +541,10 @@ struct MapHostView: View {
                 // retry budget is spent, so the pilot always ends up with a working chart.
                 Task { @MainActor in model.handleMapRenderStall() }
             },
-            onVisibleRegion: { rect in
+            onVisibleRegion: { rect, camera in
                 // Persist the pilot's pan/zoom so a background→foreground remount restores it, and so the
                 // classic-map fallback lands on the same view (M7 camera contract — parity with ChartMapView).
-                model.lastMapCamera = SavedMapCamera(rect: rect, now: Date())
+                model.lastMapCamera = camera
                 model.recenterADSBForMap()   // GPS-less: poll traffic around what's on screen
                 ensureVisibleWeather(rect)   // conditions for the fields on screen → category rings + trend markers
                 aimRadarPrefetch(MKCoordinateRegion(rect))   // warm the radar the pilot is looking at

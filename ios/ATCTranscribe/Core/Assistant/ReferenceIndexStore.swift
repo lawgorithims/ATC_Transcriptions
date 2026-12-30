@@ -5,8 +5,9 @@ import Foundation
 ///
 /// IN STEP BY STAMP, NOT BY NOTIFICATION. The stamp is a string of every content version the index
 /// was built from (each part's amendment and fetch dates, the AIM text edition and its download
-/// time). Asking for the index compares stamps and rebuilds on a mismatch — so a download, an
-/// update, a delete, or an index file left by an older build can never serve stale passages.
+/// time, and the version of the code that read and split them). Asking for the index compares stamps
+/// and rebuilds on a mismatch, so a download, an update, a delete, or an index file left by an older
+/// build can never serve stale passages.
 @MainActor
 final class ReferenceIndexStore: ObservableObject {
     static let shared = ReferenceIndexStore()
@@ -21,14 +22,15 @@ final class ReferenceIndexStore: ObservableObject {
 
     /// What the index must have been built from to be current. Empty when there is nothing to index.
     var currentStamp: String {
-        var parts = library.downloadedParts.map { "\($0.part.id)@\($0.amendedOn)/\($0.asOf)" }
-        if let t = library.aimText { parts.append("aim@\(t.edition)/\(Int(t.downloaded.timeIntervalSince1970))") }
-        return parts.joined(separator: ";")
+        var parts = library.downloadedParts.map { "\($0.part.id)@\($0.amendedOn)/\($0.asOf)/p\($0.parser ?? 1)" }
+        if let t = library.aimText { parts.append("aim@\(t.edition)/\(Int(t.downloaded.timeIntervalSince1970))/p\(t.parser ?? 1)") }
+        return parts.isEmpty ? "" : "v\(ReferenceChunker.version);" + parts.joined(separator: ";")
     }
 
     /// The current index, building it first (off the main thread, about a quarter of a second for
     /// the recommended set plus the AIM) when the content has changed. nil when nothing is downloaded.
     func index() async -> ReferenceIndex? {
+        await library.aimTextReady()
         let stamp = currentStamp
         guard !stamp.isEmpty else { cached = nil; return nil }
         if let c = cached, c.stamp == stamp { return c }

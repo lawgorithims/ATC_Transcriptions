@@ -59,6 +59,8 @@ struct ReferenceHit: Hashable, Sendable {
 enum ReferenceChunker {
     /// Passages longer than this are split; shorter sections stay whole so their context survives.
     static let targetChars = 1_400
+    /// Raise when the same stored text would be split or cited differently, so indexes are rebuilt.
+    static let version = 2
 
     static func chunks(far parts: [CFRDocument], aim: AIMTextIndex?) -> [ReferenceChunk] {
         var out: [ReferenceChunk] = []
@@ -205,9 +207,15 @@ final class ReferenceIndex: @unchecked Sendable {
         var hits: [ReferenceHit] = []
         var seen = Set<String>()
         for cite in q.citations {
-            for h in run("SELECT display, title, body, id, target, 0 FROM chunks WHERE chunks MATCH ? ORDER BY \(Self.rank) LIMIT 3",
-                         "citation : \"\(Self.searchable(cite))\"") where seen.insert(h.chunk.id).inserted {
-                hits.append(h)
+            // "91.155(b)": that paragraph first, then the section, which is also where a rule short
+            // enough to be stored whole is found.
+            var forms = [cite]
+            if let p = cite.firstIndex(of: "(") { forms.append(String(cite[..<p])) }
+            for form in forms {
+                for h in run("SELECT display, title, body, id, target, 0 FROM chunks WHERE chunks MATCH ? ORDER BY \(Self.rank), rowid LIMIT 3",
+                             "citation : \"\(Self.searchable(form))\"") where seen.insert(h.chunk.id).inserted {
+                    hits.append(h)
+                }
             }
         }
         guard let expr = q.matchExpression else { return Array(hits.prefix(limit)) }
@@ -289,7 +297,7 @@ final class ReferenceIndex: @unchecked Sendable {
 /// Turns a pilot's question into an FTS5 expression: citations pulled out, words normalized,
 /// filler dropped, aviation shorthand expanded ("lost comms" → "two-way radio communications failure").
 struct ReferenceQuery {
-    /// Citations named in the question, in stored (searchable) spelling: "91.185", "6-4-2".
+    /// Citations named in the question: "91.185", "91.155(b)", "6-4-2".
     let citations: [String]
     /// Words and phrases to match, after expansion.
     let terms: [String]
@@ -300,15 +308,28 @@ struct ReferenceQuery {
         var q = question.lowercased()
             .replacingOccurrences(of: #"[\x{2212}\x{2013}\x{2010}\x{2011}]"#, with: "-", options: .regularExpression)
             .replacingOccurrences(of: "’", with: "'")
-        // Citations: "91.185", "§ 61.57", "14 cfr 91.3", "aim 6-4-2", "6-4-2".
-        var cites: [String] = []
-        let citeRE = try! NSRegularExpression(pattern: #"\b(\d{1,3}\.\d{1,4}[a-z]?|\d{1,2}-\d{1,2}-\d{1,3})\b"#)
+        // Citations: "91.185", "§ 61.57(c)", "14 cfr 91.3", "aim 6-4-2", "6-4-2". A decimal whose part
+        // is not in the catalog ("121.5", "29.92") is a frequency or a setting: a figure to search for.
+        var cites: [String] = [], figures: [String] = []
+        let citeRE = try! NSRegularExpression(pattern: #"\b(?:(\d{1,3})\.\d{1,4}[a-z]?|\d{1,2}-\d{1,2}-\d{1,3})\b(?:\s?(\([a-z]{1,2}\)))?"#)
         let ns = q as NSString
-        for m in citeRE.matches(in: q, range: NSRange(location: 0, length: ns.length)) {
-            cites.append(ns.substring(with: m.range(at: 1)))
+        for m in citeRE.matches(in: q, range: NSRange(location: 0, length: ns.length)).reversed() {
+            let suffix = m.range(at: 2)
+            let number = ns.substring(with: suffix.location == NSNotFound ? m.range
+                                      : NSRange(location: m.range.location, length: suffix.location - m.range.location))
+                .trimmingCharacters(in: .whitespaces)
+            if m.range(at: 1).location != NSNotFound {
+                guard let part = Int(ns.substring(with: m.range(at: 1))), CitationVerifier.indexedParts.contains(part) else {
+                    figures.insert(number, at: 0)
+                    continue
+                }
+                cites.insert(number + (suffix.location == NSNotFound ? "" : ns.substring(with: suffix)), at: 0)
+            } else {
+                cites.insert(number, at: 0)
+            }
+            q = (q as NSString).replacingCharacters(in: m.range, with: " ")
         }
         citations = cites
-        for c in cites { q = q.replacingOccurrences(of: c, with: " ") }
 
         var phrases: [String] = []
         for (pattern, expansions) in ReferenceSynonyms.table where q.range(of: pattern, options: .regularExpression) != nil {
@@ -320,11 +341,12 @@ struct ReferenceQuery {
             let letter = q[r].suffix(1)
             phrases.insert(contentsOf: ["class \(letter) airspace", "operations in class \(letter) airspace"], at: 0)
         }
+        for f in figures { q = q.replacingOccurrences(of: f, with: " ") }
         let words = q.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
             .map(String.init)
             .filter { $0.count > 1 && !ReferenceSynonyms.stopWords.contains($0) }
         var seen = Set<String>()
-        terms = (phrases + words).filter { seen.insert($0).inserted }
+        terms = (figures + phrases + words).filter { seen.insert($0).inserted }
         aboutSchools = question.range(of: #"\b141\b|school"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
@@ -435,7 +457,7 @@ enum ReferenceSynonyms {
         (#"\bphone|ipad|tablet|laptop|electronic device"#, ["portable electronic devices"]),
         (#"clearance.*(accept|refuse|comply|follow)|(accept|refuse|decline).*clearance"#, ["compliance with atc clearances and instructions", "clearance"]),
         (#"taxi.*(across|cross)|cross.*runway"#, ["taxiing", "taxi across"]),
-        (#"guard freq"#, ["121.5", "emergency frequency"]),
+        (#"guard freq|\b121\.5\b"#, ["121.5", "emergency frequency"]),
         (#"helicopter"#, ["rotorcraft", "helicopter"]),
         (#"\bdme\b|\bvor\b check"#, ["vor receiver check"]),
     ]

@@ -436,6 +436,8 @@ struct ChartCatalog: Decodable {
 struct SavedMapCamera: Equatable {
     let centerLat, centerLon, latDelta, lonDelta: Double
     let savedAt: Date
+    /// The MapLibre zoom level, or nil when the classic map saved this. See `restorePose`.
+    let zoom: Double?
 
     init(rect: MKMapRect, now: Date) {
         let region = MKCoordinateRegion(rect)
@@ -444,6 +446,19 @@ struct SavedMapCamera: Equatable {
         latDelta = region.span.latitudeDelta
         lonDelta = region.span.longitudeDelta
         savedAt = now
+        zoom = nil
+    }
+
+    /// The MapLibre camera: its own center and zoom, with the visible rect kept only for its spans.
+    /// On the globe the rect's midpoint is not where the map is centered.
+    init(center: CLLocationCoordinate2D, zoom: Double, visible rect: MKMapRect, now: Date) {
+        let span = MKCoordinateRegion(rect).span
+        centerLat = center.latitude
+        centerLon = center.longitude
+        latDelta = span.latitudeDelta
+        lonDelta = span.longitudeDelta
+        savedAt = now
+        self.zoom = zoom
     }
 
     var region: MKCoordinateRegion {
@@ -461,6 +476,79 @@ struct SavedMapCamera: Equatable {
     static func cameraIsFresh(savedAt: Date, now: Date) -> Bool {
         let age = now.timeIntervalSince(savedAt)
         return age >= 0 && age < maxAge
+    }
+}
+
+/// Camera framing for the MapLibre map, as a center and a zoom. Never
+/// `setVisibleCoordinateBounds`: on the globe that projects the box's corners, and a corner past the
+/// horizon comes back as a far off-screen point, which put the camera over the South Pole.
+extension SavedMapCamera {
+    struct Pose: Equatable {
+        let center: Coord
+        let zoom: Double
+        var coordinate: CLLocationCoordinate2D { .init(latitude: center.lat, longitude: center.lon) }
+    }
+
+    /// The continental US view the map opens on when it has nothing better to frame.
+    static let launchPose = Pose(center: Coord(lat: 39, lon: -96), zoom: 3.2)
+    /// Wider than this, a region's corners were at or past the globe's horizon: not a view to restore.
+    static let maxLatDelta = 100.0, maxLonDelta = 120.0
+
+    /// True for the untouched launch view. It is a placeholder, not somewhere the pilot chose to look.
+    static func isLaunchPose(_ p: Pose) -> Bool {
+        abs(p.center.lat - launchPose.center.lat) < 1 && abs(p.center.lon - launchPose.center.lon) < 1
+            && abs(p.zoom - launchPose.zoom) < 0.05
+    }
+
+    var isLaunchView: Bool { zoom.map { Self.isLaunchPose(Pose(center: center, zoom: $0)) } ?? false }
+
+    /// Where to put the MapLibre camera to restore this view, or nil when it must not be restored
+    /// (unusable, or just the launch view). nil leaves the map on the continental US until a route or a
+    /// fix frames it.
+    func restorePose(viewSize: CGSize) -> Pose? {
+        guard centerLat.isFinite, centerLon.isFinite, abs(centerLat) <= 80, abs(centerLon) <= 180 else { return nil }
+        if let zoom {
+            guard zoom.isFinite else { return nil }
+            let pose = Pose(center: center, zoom: min(max(zoom, 0), 22))
+            return Self.isLaunchPose(pose) ? nil : pose
+        }
+        guard latDelta.isFinite, lonDelta.isFinite, latDelta > 0, lonDelta > 0,
+              latDelta <= Self.maxLatDelta, lonDelta <= Self.maxLonDelta else { return nil }
+        return Self.fit(minLat: centerLat - latDelta / 2, maxLat: centerLat + latDelta / 2,
+                        lonSpan: lonDelta, center: center, viewSize: viewSize, maxZoom: 22)
+    }
+
+    /// The camera that fits a route, clear of the chrome. nil for fewer than two points.
+    static func routePose(_ route: [CLLocationCoordinate2D], viewSize: CGSize, onGlobe: Bool) -> Pose? {
+        let lats = route.map(\.latitude), lons = route.map(\.longitude)
+        guard route.count >= 2, let a = lats.min(), let b = lats.max(), let c = lons.min(), let d = lons.max(),
+              a.isFinite, b.isFinite, c.isFinite, d.isFinite else { return nil }
+        let y = (mercatorY(a) + mercatorY(b)) / 2
+        let mid = Coord(lat: atan(sinh(y)) * 180 / .pi, lon: (c + d) / 2)
+        let inner = CGSize(width: viewSize.width - 120, height: viewSize.height - 160)
+        let flat = fit(minLat: a, maxLat: b, lonSpan: d - c, center: mid, viewSize: inner, maxZoom: 14)
+        // Below z11 the globe draws the ground smaller than the flat map by cos(latitude), so zoom in to
+        // match. The latitude nearest the equator gives the smallest correction, so the route still fits.
+        guard onGlobe, flat.zoom < 11 else { return flat }
+        let nearest = a <= 0 && b >= 0 ? 0 : min(abs(a), abs(b))
+        let gain = -log2(max(cos(nearest * .pi / 180), 0.15))
+        return Pose(center: mid, zoom: min(flat.zoom + gain, 11))
+    }
+
+    private static func mercatorY(_ lat: Double) -> Double {
+        asinh(tan(min(max(lat, -85), 85) * .pi / 180))
+    }
+
+    /// Largest zoom that shows the whole box. MapLibre's world is 512 points wide at zoom 0.
+    private static func fit(minLat: Double, maxLat: Double, lonSpan: Double, center: Coord,
+                            viewSize: CGSize, maxZoom: Double) -> Pose {
+        assert(minLat <= maxLat, "fit: inverted latitudes")
+        let w = max(Double(viewSize.width), 50), h = max(Double(viewSize.height), 50)
+        let xFrac = max(lonSpan / 360, 1e-7)
+        let yFrac = max((mercatorY(maxLat) - mercatorY(minLat)) / (2 * .pi), 1e-7)
+        let zoom = min(log2(w / 512 / xFrac), log2(h / 512 / yFrac))
+        assert(zoom.isFinite, "fit: non-finite zoom")
+        return Pose(center: center, zoom: min(max(zoom, 1), maxZoom))
     }
 }
 
@@ -1054,7 +1142,8 @@ struct ChartMapView: UIViewRepresentable {
             // M7: after a thermal teardown rebuilt this view, restore the user's last pan/zoom FIRST
             // (a fresh launch has no saved camera → falls through to route/launch framing; a stale
             // one is discarded so an hours-later return re-frames the route).
-            if let cam = restoreCamera, SavedMapCamera.cameraIsFresh(savedAt: cam.savedAt, now: Date()) {
+            if let cam = restoreCamera, !cam.isLaunchView,
+               SavedMapCamera.cameraIsFresh(savedAt: cam.savedAt, now: Date()) {
                 mv.setRegion(cam.region, animated: false)
                 c.didFrame = true
             } else if route.count >= 2 {
@@ -1854,7 +1943,8 @@ struct ChartMapView: UIViewRepresentable {
             case let o as OwnshipAnnotation:
                 let v = mv.dequeueReusableAnnotationView(withIdentifier: "own") ?? MKAnnotationView(annotation: annotation, reuseIdentifier: "own")
                 o.iconStyle = .current
-                v.annotation = annotation; v.image = Self.ownPlane(for: o.integrity, style: o.iconStyle)
+                v.annotation = annotation
+                v.image = Self.ownPlane(for: o.integrity, style: o.iconStyle, directional: o.course >= 0)
                 v.transform = o.course < 0 ? .identity : CGAffineTransform(rotationAngle: CGFloat((o.course - 90) * .pi / 180))
                 return v
             default: return nil
@@ -1898,7 +1988,6 @@ struct ChartMapView: UIViewRepresentable {
                 trafficByKey[hex] = a; mv.addAnnotation(a)
             }
             if let ownship {                                       // ownship: move in place, or add once
-                let course = ownshipCourse ?? -1
                 let a: OwnshipAnnotation
                 if let existing = ownshipAnn {
                     a = existing
@@ -1907,6 +1996,8 @@ struct ChartMapView: UIViewRepresentable {
                         a.coordinate = nc                          // dynamic write fires KVO → MapKit re-layout
                     }
                 } else { a = OwnshipAnnotation(); a.coordinate = ownship.clCoordinate; ownshipAnn = a; mv.addAnnotation(a) }
+                let course = ownshipCourse ?? a.course             // no course now → hold the last one
+                let gainedCourse = a.course < 0 && course >= 0     // dot → pointed symbol
                 if a.course != course {                            // rotate only when the course actually changes
                     a.course = course
                     if let v = mv.view(for: a) {
@@ -1914,9 +2005,11 @@ struct ChartMapView: UIViewRepresentable {
                     }
                 }
                 let style = OwnshipIconStyle.current               // re-draw only on an actual change of
-                if a.integrity != integrity || a.iconStyle != style {   // tint or of the Settings shape
+                if a.integrity != integrity || a.iconStyle != style || gainedCourse {   // tint or shape
                     a.integrity = integrity; a.iconStyle = style
-                    if let v = mv.view(for: a) { v.image = Self.ownPlane(for: integrity, style: style) }
+                    if let v = mv.view(for: a) {
+                        v.image = Self.ownPlane(for: integrity, style: style, directional: course >= 0)
+                    }
                 }
             } else if let a = ownshipAnn { mv.removeAnnotation(a); ownshipAnn = nil }
             syncAccuracyRing(mv, center: ownship, accuracyM: accuracyM, state: integrity)
@@ -1984,12 +2077,14 @@ struct ChartMapView: UIViewRepresentable {
         /// Ownship symbol in the pilot's chosen shape (`OwnshipIconStyle`), tinted by integrity.
         /// `unreliable`/`suspect` are normally suppressed upstream (MapHostView refuses to pass an
         /// untrusted coordinate at all); they map to red here so that if any caller ever does plot
-        /// one, it can never silently look trustworthy.
+        /// one, it can never silently look trustworthy. `directional: false` (no course known yet) draws
+        /// a plain dot: every shape points somewhere, and an unrotated one would claim a 090 heading.
         static func ownPlane(for state: GPSIntegrityState,
-                             style: OwnshipIconStyle = .current) -> UIImage {
-            let key = "\(style.rawValue)-\(state.rawValue)"
+                             style: OwnshipIconStyle = .current, directional: Bool = true) -> UIImage {
+            let key = "\(directional ? style.rawValue : "dot")-\(state.rawValue)"
             if let hit = ownPlaneCache[key] { return hit }
-            let img = style.image(fill: integrityTint(state), d: 32)
+            let img = directional ? style.image(fill: integrityTint(state), d: 32)
+                                  : OwnshipIconStyle.dotImage(fill: integrityTint(state), d: 32)
             ownPlaneCache[key] = img
             return img
         }
@@ -2068,7 +2163,7 @@ enum TrafficReconcile {
 
 final class OwnshipAnnotation: NSObject, MKAnnotation {
     @objc dynamic var coordinate = CLLocationCoordinate2D()
-    var course: Double = -1        // true course in degrees when moving, else -1 (marker points north)
+    var course: Double = -1        // true course in degrees when moving, else -1 (none yet: drawn as a dot)
     /// Integrity of the fix behind this symbol — drives its tint so a degraded position can never look
     /// like a good one. (An unreliable/suspect fix is normally not drawn at all; see MapHostView.)
     var integrity: GPSIntegrityState = .unknown

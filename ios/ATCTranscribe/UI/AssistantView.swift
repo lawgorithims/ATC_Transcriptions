@@ -48,11 +48,12 @@ struct AssistantView: View {
                     Label("Ask is included in \(Capability.pilotAssistant.minimumTier?.label ?? "Pro").", systemImage: "lock")
                         .foregroundStyle(p.textDim)
                 }
-            } else if !lib.hasAnything {
+            } else if !lib.hasSearchableText {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Ask answers from the FAR/AIM stored on this device.").foregroundStyle(p.text)
-                        Text("Download the AIM and the FAR parts you fly under first.").font(.dsLabel).foregroundStyle(p.textDim)
+                        Text(lib.aim == nil ? "Download the AIM and the FAR parts you fly under first."
+                                            : "Only the AIM PDF is on this device, and Ask cannot search it. Add the AIM text edition or the FAR parts you fly under.").font(.dsLabel).foregroundStyle(p.textDim)
                         NavigationLink("Open FAR/AIM downloads") { FARAIMView() }
                     }
                 }
@@ -61,7 +62,7 @@ struct AssistantView: View {
                 if let asked {
                     // The rules first, and they stay put: the model's second opinion arrives below them.
                     resultsSection(asked)
-                    answerSection
+                    if searching || !assistant.passages.isEmpty { answerSection }
                 } else {
                     suggestionsSection
                 }
@@ -75,7 +76,7 @@ struct AssistantView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if asked == nil { focused = true }
-            if entitlements.can(.pilotAssistant) && lib.hasAnything { assistant.warmUp() }
+            if entitlements.can(.pilotAssistant) && lib.hasSearchableText { assistant.warmUp() }
         }
         .accessibilityIdentifier("assistant")
     }

@@ -143,7 +143,7 @@ final class ColdTemperatureStore: ObservableObject {
         }
         let field = current(s.fieldWx, metars)
         let failed = weatherIdents(for: procedure, airport: airport, metars: metars)
-            .contains { metars.state($0) == .failed }
+            .contains { metars.lastFetchFailed($0) && current($0, metars) == nil }
         return ColdTemperatureAdvisor.assess(restrictionC: limit,
                                              fieldIdent: s.fieldWx, fieldTempC: field?.tempC, fieldAge: field?.age,
                                              plateSourceName: info.sourceName, plateSource: source,

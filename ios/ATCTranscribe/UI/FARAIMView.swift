@@ -72,6 +72,8 @@ struct FARAIMView: View {
 
     private var aimSection: some View {
         let p = model.palette
+        // The PDF is current and only the text needs downloading again.
+        let textOnly = lib.aimTextBehind && !lib.aimPDFSuperseded
         return Section {
             if let aim = lib.aim {
                 NavigationLink {
@@ -98,13 +100,14 @@ struct FARAIMView: View {
                         Text("Downloading the text edition and its figures…").font(.dsLabel).foregroundStyle(p.textDim)
                         ProgressView(value: prog)
                     }
-                } else if lib.aimText == nil, !lib.busy.contains(FARAIMLibrary.aimID) {
-                    downloadButton("Add the text edition — tables and figures, about 100 MB", busy: false) {
+                } else if lib.aimText == nil || textOnly, !lib.busy.contains(FARAIMLibrary.aimID) {
+                    downloadButton(textOnly ? "Update the text edition to match the PDF, about 120 MB"
+                                            : "Add the text edition with tables and figures, about 120 MB", busy: false) {
                         Task { await lib.downloadAIMTextEdition() }
                     }
                     .accessibilityIdentifier("faraim-download-aim-text")
                 }
-                if lib.updates.contains(FARAIMLibrary.aimID) {
+                if lib.updates.contains(FARAIMLibrary.aimID), !textOnly {
                     downloadButton("Download the new AIM", busy: lib.busy.contains(FARAIMLibrary.aimID)) {
                         Task { await lib.downloadAIM() }
                     }
@@ -112,7 +115,7 @@ struct FARAIMView: View {
             } else {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Aeronautical Information Manual").foregroundStyle(p.text)
-                    Text("The FAA’s current edition with every change included: the PDF, plus the text edition with its tables and figures. About 140 MB — best on Wi-Fi.")
+                    Text("The FAA’s current edition with every change included: the PDF, plus the text edition with its tables and figures. About 250 MB, best on Wi-Fi.")
                         .font(.dsLabelS).foregroundStyle(p.textDim)
                 }
                 downloadButton("Download the AIM", busy: lib.busy.contains(FARAIMLibrary.aimID)) {
@@ -140,7 +143,8 @@ struct FARAIMView: View {
                         CFRPartView(doc: doc)
                     } label: {
                         PartRow(part: part, palette: p, update: lib.updates.contains(part.id),
-                                detail: "Amended \(Self.isoDay(doc.amendedOn)) · \(doc.sections.count) sections")
+                                detail: "Amended \(Self.isoDay(doc.amendedOn)) · \(doc.sections.count) sections",
+                                warning: doc.isStale ? CFRPartView.staleNote : nil)
                     }
                     .accessibilityIdentifier("faraim-part-\(part.part)")
                     .swipeActions { Button("Delete", role: .destructive) { lib.delete(part) } }
@@ -237,6 +241,7 @@ private struct PartRow: View {
     let palette: Palette
     let update: Bool
     let detail: String?
+    var warning: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -246,6 +251,7 @@ private struct PartRow: View {
             }
             Text(part.name).font(.dsLabelS).foregroundStyle(palette.textDim).lineLimit(2)
             if let detail { Text(detail).font(.dsLabelS).foregroundStyle(palette.textDim) }
+            if let warning { Text(warning).font(.dsLabelS).foregroundStyle(palette.warn) }
         }
     }
 }
@@ -260,29 +266,21 @@ private struct UpdateBadge: View {
 
 // MARK: - Search
 
-/// One search over everything downloaded: FAR sections by number and title first (typing "91.155"
-/// should land on 91.155, not on every paragraph that cites it), then FAR body text, then the AIM's
-/// own contents, then AIM text.
+/// One search over everything downloaded: the FARs (`CFRSearch`), then the AIM (`AIMTextSearch`).
 private struct FARAIMSearchResults: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject var lib = FARAIMLibrary.shared
     let query: String
     @StateObject private var aimSearch = AIMSearch()
 
-    private struct Hit: Identifiable { let doc: CFRDocument; let section: CFRSection; let snippet: String?
+    private struct Hit: Identifiable { let doc: CFRDocument; let section: CFRSection; let snippet: String?; let mark: String?
         var id: String { doc.part.id + section.number } }
 
     private var farHits: [Hit] {
-        var titleHits: [Hit] = [], bodyHits: [Hit] = []
-        for doc in lib.downloadedParts {
-            for s in doc.sections {
-                if s.matches(query) { titleHits.append(Hit(doc: doc, section: s, snippet: nil)) }
-                else if bodyHits.count < 60, let p = s.bodyMatch(query) {
-                    bodyHits.append(Hit(doc: doc, section: s, snippet: Self.snippet(CFRSection.plain(p), query)))
-                }
-            }
+        let all = lib.downloadedParts.flatMap { doc in doc.sections.map { (doc, $0) } }
+        return CFRSearch.search(LibraryQuery(query), in: all.map(\.1)).map {
+            Hit(doc: all[$0.index].0, section: all[$0.index].1, snippet: $0.snippet, mark: $0.mark)
         }
-        return Array(titleHits.prefix(60)) + bodyHits
     }
 
     var body: some View {
@@ -295,7 +293,7 @@ private struct FARAIMSearchResults: View {
             Section("Regulations · \(hits.count)\(hits.count >= 120 ? "+" : "")") {
                 ForEach(hits) { h in
                     NavigationLink {
-                        CFRSectionView(doc: h.doc, section: h.section, highlight: query)
+                        CFRSectionView(doc: h.doc, section: h.section, highlight: h.mark)
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(alignment: .firstTextBaseline) {
@@ -313,7 +311,7 @@ private struct FARAIMSearchResults: View {
             Section {
                 ForEach(aimHits) { h in
                     NavigationLink {
-                        AIMReaderView(start: .paragraph(h.paragraph.id, highlight: query))
+                        AIMReaderView(start: .paragraph(h.paragraph.id, highlight: h.mark))
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(alignment: .firstTextBaseline) {
@@ -355,11 +353,6 @@ private struct FARAIMSearchResults: View {
             }
     }
 
-    static func snippet(_ p: String, _ q: String) -> String {
-        guard let r = p.range(of: q, options: .caseInsensitive) else { return p }
-        let start = p.index(r.lowerBound, offsetBy: -60, limitedBy: p.startIndex) ?? p.startIndex
-        return (start > p.startIndex ? "…" : "") + p[start...]
-    }
 }
 
 /// Searches the AIM off the main thread. Bookmark titles first ("5-1-1. Preflight Preparation"),
@@ -618,8 +611,13 @@ struct AIMReaderView: View {
             Task { await sync(from: old, to: new) }
         }
         .onChange(of: text.anchor) { _, a in
-            guard let a, let f = text.file else { return }
-            UserDefaults.standard.set("\(f)#\(a)", forKey: Self.lastTextKey)
+            guard let a, let place = Self.place(anchor: a, file: text.file, in: lib.aimText) else { return }
+            UserDefaults.standard.set(place, forKey: Self.lastTextKey)
+        }
+        .onChange(of: text.file) { _, f in
+            // A page with no numbered paragraphs reports no anchor, so remember the page itself.
+            guard let f, lib.aimText?.page(f)?.paragraphs.isEmpty == true else { return }
+            UserDefaults.standard.set(f, forKey: Self.lastTextKey)
         }
         .onAppear {
             text.onExternalLink = { openURL($0) }
@@ -632,6 +630,12 @@ struct AIMReaderView: View {
     }
 
     // MARK: opening and switching
+
+    /// "chap6_section_4.html#6-4-2". The file comes from the paragraph: a page reports its first
+    /// paragraph before the web view says it finished loading, so `file` can still be the last page.
+    nonisolated static func place(anchor: String, file: String?, in index: AIMTextIndex?) -> String? {
+        (index?.paragraph(anchor)?.file ?? file).map { "\($0)#\(anchor)" }
+    }
 
     private func loadText(file: String, anchor: String?, highlight: String? = nil) {
         text.load(lib.aimHTMLDir.appendingPathComponent(file), readAccess: lib.aimHTMLDir, anchor: anchor, highlight: highlight)
@@ -685,7 +689,7 @@ struct AIMReaderView: View {
 
     private func showPDF(paragraph id: String, highlight: String?) async {
         guard let spot = await mapped()?.spot(id) else { return }
-        pdf.go(page: spot.page, y: highlight == nil ? spot.y : nil, highlight: highlight)
+        pdf.go(page: spot.page, y: spot.y, highlight: highlight)
     }
 
     /// The paragraph ↔ page map, building it first if this edition has not been indexed yet.
@@ -721,7 +725,8 @@ private struct AIMTextContentsSheet: View {
     private var nodes: [Node] {
         let f = filter.trimmingCharacters(in: .whitespaces)
         if !f.isEmpty {
-            return index.paragraphs.filter { $0.label.localizedCaseInsensitiveContains(f) }
+            let q = LibraryQuery(f)
+            return index.paragraphs.filter { q.range(in: $0.label) != nil }
                 .map { Node(id: $0.file + $0.id, label: $0.label, file: $0.file, anchor: $0.id) }
         }
         var chapters: [Node] = []
@@ -893,6 +898,8 @@ private struct AIMPDFView: UIViewRepresentable {
 /// One part, grouped by subpart, with its own filter.
 struct CFRPartView: View {
     @EnvironmentObject var model: AppModel
+    /// For a part an older app version stored (`CFRDocument.isStale`).
+    static let staleNote = "Stored by an older version of the app. Fractions, line breaks in tables and indenting can be wrong. Install the update to correct them."
     let doc: CFRDocument
     @State private var filter = ""
 
@@ -900,7 +907,8 @@ struct CFRPartView: View {
 
     private var groups: [Group] {
         let f = filter.trimmingCharacters(in: .whitespaces)
-        let secs = f.isEmpty ? doc.sections : doc.sections.filter { $0.matches(f) || $0.bodyMatch(f) != nil }
+        let q = LibraryQuery(f)
+        let secs = f.isEmpty ? doc.sections : doc.sections.filter { $0.matches(q) || $0.bodyMatch(q) != nil }
         let titles = Dictionary(doc.subparts.map { ($0.letter, $0.title) }, uniquingKeysWith: { a, _ in a })
         var order: [String] = []
         var bucket: [String: [CFRSection]] = [:]
@@ -931,6 +939,7 @@ struct CFRPartView: View {
             Section {
                 Text("Amended \(FARAIMView.isoDay(doc.amendedOn)) · current to \(FARAIMView.isoDay(doc.asOf))")
                     .font(.dsLabelS).foregroundStyle(p.textDim)
+                if doc.isStale { Text(Self.staleNote).font(.dsLabelS).foregroundStyle(p.warn) }
             }
             ForEach(groups) { g in
                 Section {
@@ -1025,6 +1034,7 @@ struct CFRSectionView: View {
         <meta name="viewport" content="width=device-width, initial-scale=1"></head><body>
         <div class="doc-label">\(e(section.isAppendix ? doc.part.citation : section.label))</div>
         <h2 class="doc-title">\(e(section.isAppendix ? section.number + " — " + section.title : section.title))</h2>
+        \(doc.isStale ? "<div class=\"note\">\(e(CFRPartView.staleNote))</div>" : "")
         \(section.html ?? "")
         <p class="doc-footer">\(e(doc.part.citation)) · amended \(e(FARAIMView.isoDay(doc.amendedOn))) · eCFR current to \(e(FARAIMView.isoDay(doc.asOf)))</p>
         </body></html>

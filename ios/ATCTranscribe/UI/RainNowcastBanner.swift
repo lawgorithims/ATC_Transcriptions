@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// "Rain starting in ~12 min" over the aircraft: a full-width bar in the console stack, never a modal,
+/// "Light precipitation starting in ~12 min" over the aircraft: a full-width bar in the console stack, never a modal,
 /// in the same style as `ConvectiveAlertBanner` and ranked below it. Tap opens the point card at the
 /// aircraft, where the whole hour is shown; ✕ silences it until the forecast stops calling for a start.
+/// The minutes count down between refreshes, and the bar goes away once the start time has passed.
 struct RainNowcastBanner: View {
     let result: RainNowcast.Result
     let palette: Palette
@@ -10,14 +11,23 @@ struct RainNowcastBanner: View {
     let onDismiss: () -> Void
 
     var body: some View {
+        TimelineView(.periodic(from: result.computedAt ?? .now, by: 60)) { ctx in
+            if let live = RainNowcast.banner(result, now: max(ctx.date, Date()),
+                                             leadMin: AppModel.rainBannerLeadMin) {
+                bar(live)
+            }
+        }
+    }
+
+    private func bar(_ result: RainNowcast.Result) -> some View {
         let tint = RainNowcastSection.tint(result.peak, palette)
-        HStack(spacing: 10) {
+        return HStack(spacing: 10) {
             Button { Haptics.impact(.light); onOpen() } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "cloud.drizzle.fill").font(.dsHeadline).foregroundStyle(tint)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(RainNowcastText.headline(result))
-                            .font(.dsHeadline).foregroundStyle(palette.text).lineLimit(1)
+                            .font(.dsHeadline).foregroundStyle(palette.text).lineLimit(2)
                             .accessibilityIdentifier("rain-banner-headline")
                         Text(RainNowcastText.motion(result) + " · radar extrapolation")
                             .font(.dsLabelS).foregroundStyle(palette.textDim).lineLimit(2)
@@ -31,7 +41,7 @@ struct RainNowcastBanner: View {
                 Image(systemName: "xmark.circle.fill").foregroundStyle(palette.textDim)
             }
             .buttonStyle(.plainHaptic)
-            .accessibilityLabel("Dismiss rain advisory")
+            .accessibilityLabel("Dismiss precipitation advisory")
             .accessibilityIdentifier("rain-banner-dismiss")
         }
         .padding(.horizontal, 12).padding(.vertical, 8)

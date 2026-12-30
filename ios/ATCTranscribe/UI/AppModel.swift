@@ -1429,7 +1429,7 @@ final class AppModel: ObservableObject {
 
     // Rain in the next hour, read off MRMS reflectivity and extrapolated along the measured echo motion.
     // Ownship is polled; any tapped point is answered on demand through `rainNowcast(at:)`. See
-    // `RainNowcastService` for the data cost (~1 MB per refresh, ~12 MB/hour) and `RainNowcast` for the
+    // `RainNowcastService` for the data cost (~1 MB per refresh, 15 to 30 MB/hour) and `RainNowcast` for the
     // method. Defaults ON: it is passive (a card row and an advisory banner), US-only, and has its own switch.
     @Published var rainNowcastEnabled =
         UserDefaults.standard.object(forKey: "atc.wx.rainnowcast") as? Bool ?? true {
@@ -1449,6 +1449,11 @@ final class AppModel: ObservableObject {
     private static let rainNowcastRecentreNm: Double = 5
     /// Banner lead time: rain forecast to start within this many minutes, and not already raining.
     static let rainBannerLeadMin = 15
+    /// The forecast is for a fixed point, so above this ground speed its times mean nothing to the
+    /// aircraft: the ownship poll stops and the banner goes away.
+    nonisolated static let rainBannerMaxGroundSpeedKt = 40.0
+    /// Whether the ownship poll was last told to run.
+    private var rainNowcastPolling = false
 
     /// Ownship position last handed to the MRMS poller. Coarser than the alert's own recompute edge —
     /// the service only needs to know when the aircraft is leaving the window it decoded.
@@ -3814,7 +3819,7 @@ final class AppModel: ObservableObject {
 
     /// REC control action: start recording (ensuring the shared GPS feed is up — idempotent, no 2nd session),
     /// or stop and hand the finished flight to the save-to-logbook prompt.
-    func toggleFlightRecording() {
+    func toggleFlightRecording(now: Date = Date()) {
         // ⚠️ A RECOVERED RECORDING OWNS THIS BUTTON UNTIL THE PILOT ANSWERS ITS BANNER, and saying
         // so is the point. Without this branch the tap fell through to `startRecording`, which
         // refuses over `.recovered` and returns — so the button did NOTHING, with nothing on screen
@@ -3827,6 +3832,12 @@ final class AppModel: ObservableObject {
             return
         }
         if flightRecorder.isRecording {
+            // A finger bouncing on REC in turbulence lands before the first GPS sample. It used to end
+            // the flight and blame GPS. Answer it, but do not act on it.
+            if flightRecorder.justStarted(now: now) {
+                say("Recording started. Tap REC again when the flight is over.", icon: "record.circle")
+                return
+            }
             // ⚠️ THE SHEET OPENS OVER A RECORDING THAT IS STILL RUNNING. REC sits among the map
             // controls, and stopping on the first tap meant a stray touch ended the flight with no
             // way back — the sheet offered only Save or Discard (reported: "what if I clicked it by
@@ -3864,11 +3875,12 @@ final class AppModel: ObservableObject {
         pendingLoggedFlight = nil
     }
 
-    /// Log the flight with the pilot's edits. A live recording is closed off HERE rather than when
-    /// the sheet opened, so the minutes spent on the sheet are in the logbook too; a flight that was
-    /// already stopped (recovered after a crash) is saved as reviewed.
+    /// Log the flight the pilot REVIEWED, with their edits. A live recording keeps running under the
+    /// sheet, but what it adds there is not logged: a sheet left open for three hours after landing
+    /// would otherwise put three hours, and any drive home, into the logbook unseen.
     func saveFlight(_ reviewed: LoggedFlight, callsign: String, type: String, notes: String) {
-        var f = (flightRecorder.isRecording ? flightRecorder.stopRecording() : nil) ?? reviewed
+        if flightRecorder.isRecording { _ = flightRecorder.stopRecording() }
+        var f = reviewed
         f.aircraftCallsign = callsign.isEmpty ? nil : callsign
         f.aircraftType = type.isEmpty ? nil : type
         f.notes = notes
@@ -4818,10 +4830,25 @@ final class AppModel: ObservableObject {
 
     private var rainNowcastActive: Bool {
         scenePhaseActive && !thermalSerious && rainNowcastEnabled && !demoStormMode
+            && presentPosition != nil && !rainTooFast
+    }
+
+    private var rainTooFast: Bool {
+        Self.isTooFastForRainBanner(
+            groundSpeedKt: GPSReadout.merge(stratux: freshStratuxGPS, device: deviceLocation.fix).groundSpeedKt)
+    }
+
+    /// A parked receiver often reports no speed, so none counts as slow.
+    nonisolated static func isTooFastForRainBanner(groundSpeedKt: Double?) -> Bool {
+        (groundSpeedKt ?? 0) > rainBannerMaxGroundSpeedKt
     }
 
     func syncRainNowcast() {
         let active = rainNowcastActive
+        rainNowcastPolling = active
+        // Nothing refreshes a paused answer, so it does not stay up.
+        if !active, ownshipRainNowcast != nil { ownshipRainNowcast = nil }
+        if rainTooFast, rainBannerDismissed { rainBannerDismissed = false }   // the next stop is a new place
         let service = rainNowcastService
         let here = active ? presentPosition : nil
         lastRainNowcastCenter = here
@@ -4833,7 +4860,9 @@ final class AppModel: ObservableObject {
 
     /// Keep the nowcast's ownship current. Finer than the echo-top edge: the answer is about THIS spot.
     private func maybeRecentreRainNowcast() {
-        guard rainNowcastActive, let here = presentPosition else { return }
+        // Speeding up, slowing down, or gaining or losing the position starts or stops the poll.
+        guard rainNowcastActive == rainNowcastPolling else { syncRainNowcast(); return }
+        guard rainNowcastPolling, let here = presentPosition else { return }
         if let last = lastRainNowcastCenter,
            Geo.nmBetween(last, here) < Self.rainNowcastRecentreNm { return }
         lastRainNowcastCenter = here
@@ -4850,19 +4879,26 @@ final class AppModel: ObservableObject {
     }
 
     private func applyOwnshipRainNowcast(_ result: RainNowcast.Result) {
-        guard rainNowcastEnabled else { return }
+        guard rainNowcastPolling else { return }   // one that was in flight when the poll stopped
         ownshipRainNowcast = result
-        if case .starts = result.status { return }
-        rainBannerDismissed = false               // re-arm for the next shower
+        if Self.rearmsRainBanner(result.status) { rainBannerDismissed = false }   // for the next shower
+    }
+
+    /// Only a forecast that no longer calls for a start ends a dismissal. A failed fetch says nothing.
+    nonisolated static func rearmsRainBanner(_ status: RainNowcast.Status) -> Bool {
+        switch status {
+        case .rainingNow, .noneNextHour: return true
+        case .starts, .unavailable: return false
+        }
     }
 
     /// What the console banner shows: a start inside the lead time, not dismissed, and never on top of
     /// a storm warning, which is the advisory with a deadline.
     var rainNowcastBanner: RainNowcast.Result? {
-        guard rainNowcastEnabled, !rainBannerDismissed, convectiveThreats.isEmpty,
-              let r = ownshipRainNowcast, case let .starts(inMin, _) = r.status,
-              inMin <= Self.rainBannerLeadMin else { return nil }
-        return r
+        guard rainNowcastActive, !rainBannerDismissed, convectiveThreats.isEmpty,
+              let r = ownshipRainNowcast,
+              RainNowcast.banner(r, now: Date(), leadMin: Self.rainBannerLeadMin) != nil else { return nil }
+        return r                                   // the banner restates it each minute
     }
 
     func dismissRainBanner() { rainBannerDismissed = true }

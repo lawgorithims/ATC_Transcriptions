@@ -65,6 +65,8 @@ enum RainNowcast {
     static let stopRunMin = 3
     /// A frame older than this is not a nowcast any more.
     static let maxFrameAgeMin = 20.0
+    /// An answer older than this is not shown. Just over the 5-minute refresh, so a slow fetch does not blink.
+    static let maxResultAgeMin = 7.0
     /// The intensity shown for a minute: this percentile of the covered disc.
     static let displayPercentile = 0.75
     /// Histogram bins: 0…80 dBZ in 1 dB steps; everything below 0 (incl. −99 "no echo") lands in bin 0.
@@ -91,13 +93,25 @@ enum RainNowcast {
             }
         }
 
+        /// "Precipitation", never "rain": reflectivity does not say which, and light rain at or below
+        /// freezing would read as freezing rain.
         var label: String {
             switch self {
-            case .none: return "No rain"
-            case .light: return "Light rain"
-            case .moderate: return "Moderate rain"
-            case .heavy: return "Heavy rain"
-            case .intense: return "Intense rain"
+            case .none: return "No precipitation"
+            case .light: return "Light precipitation"
+            case .moderate: return "Moderate precipitation"
+            case .heavy: return "Heavy precipitation"
+            case .intense: return "Intense precipitation"
+            }
+        }
+
+        var word: String {
+            switch self {
+            case .none: return "none"
+            case .light: return "light"
+            case .moderate: return "moderate"
+            case .heavy: return "heavy"
+            case .intense: return "intense"
             }
         }
 
@@ -123,7 +137,8 @@ enum RainNowcast {
     }
 
     enum Status: Sendable, Equatable {
-        /// Raining at minute 0; `endsInMin` nil means it continues past the horizon.
+        /// Raining at minute 0; `endsInMin` nil means it continues past the horizon, or past the minutes
+        /// the radar covers.
         case rainingNow(endsInMin: Int?)
         case starts(inMin: Int, endsInMin: Int?)
         case noneNextHour
@@ -147,6 +162,11 @@ enum RainNowcast {
         let confidence: Confidence
         /// Distance from the target to the nearest ≥ 20 dBZ echo now, within `nearbySearchNm`.
         var nearbyRainNm: Double? = nil
+        /// The time minute 0 refers to. Nil only when there is no forecast.
+        var computedAt: Date? = nil
+
+        /// Some of the hour has no radar coverage.
+        var hasUnknownMinutes: Bool { samples.contains { !$0.known } }
 
         static func unavailable(_ reason: String, frameAt: Date? = nil) -> Result {
             assert(!reason.isEmpty, "say why")
@@ -197,7 +217,35 @@ enum RainNowcast {
         return Result(status: status, samples: samples, peak: peakBand(samples, status),
                       frameAt: frameAt, motion: tracked ? motion : nil,
                       confidence: tracked ? .tracked : .persistence,
-                      nearbyRainNm: nearestRainNm(w, from: target))
+                      nearbyRainNm: nearestRainNm(w, from: target), computedAt: now)
+    }
+
+    /// `r` restated for `now`: the minutes that have passed are dropped, so "~8 min" counts down between
+    /// refreshes. Nil once it is older than `maxResultAgeMin`. A result with no forecast is unchanged.
+    static func aged(_ r: Result, now: Date) -> Result? {
+        assert(r.samples.count <= horizonMin + 1, "one hour of samples")
+        assert(maxResultAgeMin > 0 && maxResultAgeMin < Double(horizonMin), "expires inside the hour")
+        guard let at = r.computedAt, !r.samples.isEmpty else { return r }
+        let elapsedMin = max(0, now.timeIntervalSince(at) / 60)
+        guard elapsedMin <= maxResultAgeMin else { return nil }
+        let k = Int(elapsedMin)
+        guard k > 0, k < r.samples.count else { return r }
+        let left = r.samples.dropFirst(k).map {                           // bounded by the hour (rule 2)
+            Sample(minute: $0.minute - k, dbz: $0.dbz, coverage: $0.coverage, known: $0.known)
+        }
+        let status = classify(left)
+        return Result(status: status, samples: left, peak: peakBand(left, status), frameAt: r.frameAt,
+                      motion: r.motion, confidence: r.confidence, nearbyRainNm: r.nearbyRainNm,
+                      computedAt: at.addingTimeInterval(Double(k) * 60))
+    }
+
+    /// What the banner shows at `now`: a start still ahead and within `leadMin`, or nothing.
+    static func banner(_ r: Result, now: Date, leadMin: Int) -> Result? {
+        assert(leadMin > 0, "positive lead")
+        assert(leadMin <= horizonMin, "lead inside the hour")
+        guard let live = aged(r, now: now), case let .starts(inMin, _) = live.status,
+              inMin > 0, inMin <= leadMin else { return nil }
+        return live
     }
 
     // MARK: Steps
@@ -290,7 +338,8 @@ enum RainNowcast {
         return Float(histogramBins - 1)
     }
 
-    /// Start and stop from the per-minute rain flags, with hysteresis.
+    /// Start and stop from the per-minute rain flags, with hysteresis. An unknown minute is not a dry one:
+    /// it gives no stop time, and an hour with any is never called dry.
     static func classify(_ samples: [Sample]) -> Status {
         assert(samples.count <= horizonMin + 1, "one hour of samples")
         assert(startRunMin >= 1 && stopRunMin >= 1, "runs at least one minute")
@@ -298,12 +347,22 @@ enum RainNowcast {
         guard let start = firstRun(rain, of: true, length: startRunMin, from: 0) else {
             // Rain only at minute 0 and then dry is a shower already ending: still "raining now".
             if rain.first == true {
-                return .rainingNow(endsInMin: firstRun(rain, of: false, length: stopRunMin, from: 1) ?? 1)
+                let dry = firstRun(rain, of: false, length: stopRunMin, from: 1) ?? 1
+                return .rainingNow(endsInMin: knownStop(samples, dry))
             }
-            return .noneNextHour
+            guard let gap = samples.firstIndex(where: { !$0.known }) else { return .noneNextHour }
+            return .unavailable(RainNowcastText.dryUntilCoverageEnds(lastKnownMin: gap - 1))
         }
         let stop = firstRun(rain, of: false, length: stopRunMin, from: start + 1)
+            .flatMap { knownStop(samples, $0) }
         return start == 0 ? .rainingNow(endsInMin: stop) : .starts(inMin: start, endsInMin: stop)
+    }
+
+    /// `stop` when the dry run beginning there was seen on radar, nil when any of it is unknown.
+    static func knownStop(_ samples: [Sample], _ stop: Int) -> Int? {
+        assert(stop >= 0, "stop inside the hour")
+        assert(stopRunMin >= 1, "a run is at least one minute")
+        return samples.dropFirst(stop).prefix(stopRunMin).allSatisfy(\.known) ? stop : nil
     }
 
     /// First index ≥ `from` that begins `length` consecutive values equal to `of`. A run cut off by the
@@ -357,26 +416,49 @@ enum RainNowcastText {
     static func headline(_ r: RainNowcast.Result) -> String {
         assert(r.samples.count <= RainNowcast.horizonMin + 1, "one hour of samples")
         assert(r.peak != .none || !isRainStatus(r.status), "rain has a band")
-        let kind = r.peak == .none ? "Rain" : r.peak.label
+        let (kind, later) = r.peak == .none ? ("Precipitation", "") : intensity(r)
         switch r.status {
         case .rainingNow(nil) where r.confidence == .persistence:
-            return "\(kind) now · motion unclear, no end time"
+            return "\(kind) now\(later) · motion unclear, no end time"
+        case .rainingNow(nil) where r.hasUnknownMinutes:
+            return "\(kind) now\(later), end time unknown (no radar coverage upwind)"
         case .rainingNow(nil):
-            return "\(kind) now, continuing past the next hour"
+            return "\(kind) now\(later), continuing past the next hour"
         case .rainingNow(let end?):
-            return "\(kind) now, easing in \(minutes(end))"
+            return "\(kind) now\(later), easing in \(minutes(end))"
         case .starts(let start, nil):
-            return "\(kind) starting in \(minutes(start))"
+            return "\(kind) starting in \(minutes(start))\(later)"
         case .starts(let start, let end?):
-            return "\(kind) starting in \(minutes(start)), easing \(minutes(end)) from now"
+            return "\(kind) starting in \(minutes(start))\(later), easing \(minutes(end)) from now"
         case .noneNextHour:
             guard r.confidence == .persistence, let nm = r.nearbyRainNm else {
-                return "No rain expected in the next hour"
+                return "No precipitation on radar for the next hour"
             }
-            return "No rain here now · rain \(Int(nm.rounded())) NM away, direction unclear"
+            return "No precipitation on radar here · nearest \(Int(nm.rounded())) NM away, direction unclear"
         case .unavailable(let reason):
             return reason
         }
+    }
+
+    /// The band when it begins (minute 0 if it already has), plus what it builds to: "Light
+    /// precipitation now, becoming heavy". The peak alone would call light rain "heavy now".
+    private static func intensity(_ r: RainNowcast.Result) -> (now: String, later: String) {
+        assert(r.peak != .none, "called only with precipitation")
+        assert(!r.samples.isEmpty, "a band comes from samples")
+        var start = 0
+        if case let .starts(inMin, _) = r.status { start = inMin }
+        let first = r.samples.first { $0.minute == start }?.band ?? r.peak
+        let band = first == .none ? r.peak : first
+        return (band.label, r.peak > band ? ", becoming \(r.peak.word)" : "")
+    }
+
+    /// A dry stretch that runs into minutes without radar coverage.
+    static func dryUntilCoverageEnds(lastKnownMin m: Int) -> String {
+        assert(m >= -1, "minute before the first gap")
+        assert(m < RainNowcast.horizonMin, "a gap inside the hour")
+        if m < 0 { return "Radar coverage has gaps here, so the next hour is unknown" }
+        if m == 0 { return "No precipitation on radar now, unknown after that" }
+        return "No precipitation on radar for the next \(m) min, unknown after that"
     }
 
     /// "Echoes moving from 250° at 25 kt" or the persistence caveat.

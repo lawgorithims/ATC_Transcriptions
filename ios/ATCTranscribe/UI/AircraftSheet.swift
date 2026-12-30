@@ -143,7 +143,8 @@ struct AircraftSheet: View {
                         }
                     }
                     turnbackCard(p)
-                    powerplantCard(p)
+                    // Nothing reads this unless the listener is compiled in, so do not ask for it.
+                    if Features.engineListener { powerplantCard(p) }
                     Card(title: isRotorcraft ? "Landing (rotorcraft minimum used instead)" : "Landing") {
                         VStack(alignment: .leading, spacing: 10) {
                             labeled("Approach speed", "kts Vref — e.g. 62", $vRefText, keyboard: .numberPad)
@@ -256,6 +257,13 @@ struct AircraftSheet: View {
         return spec.isValid ? spec : nil
     }
 
+    /// With the card hidden, a stored description passes through untouched: a form the pilot cannot
+    /// see must not be able to drop it.
+    static func powerplantToSave(stored: PowerplantSpec?, form: PowerplantSpec?,
+                                 cardShown: Bool = Features.engineListener) -> PowerplantSpec? {
+        cardShown ? form : stored
+    }
+
     /// Persist through the model (add-or-update by id) and fly the aircraft.
     private func save() {
         var updated = profile
@@ -291,7 +299,7 @@ struct AircraftSheet: View {
         // fraction of the ground an airplane needs, so keeping a book over-50-ft figure here would
         // make the landability layer demand a runway's worth of open ground from a helicopter.
         if isRotorcraft { updated.landingOver50Ft = nil }
-        updated.powerplant = powerplantFromForm()
+        updated.powerplant = Self.powerplantToSave(stored: profile.powerplant, form: powerplantFromForm())
         if filesOnSave { model.saveAircraft(updated) } else { model.updateAircraft(updated) }
         dismiss()
     }

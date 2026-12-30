@@ -154,12 +154,15 @@ extension Int {
     /// Idents for which a fetch COMPLETED (whether or not that field reports) — lets a caption show a
     /// terminal "no current METAR" instead of spinning forever for a non-reporting airport.
     @Published private(set) var checked: Set<String> = []
-    /// Idents whose last fetch was a transport failure — a terminal "weather unavailable" (retryable via
+    /// Idents whose last fetch was a transport failure, even when an older observation is still held.
+    /// With none held it is a terminal "weather unavailable" (retryable via
     /// the 30 s backoff on the next `ensure`) rather than an eternal spinner.
     @Published private(set) var failed: Set<String> = []
     private var fetchedAt: [String: Date] = [:]
     private var inFlight: Set<String> = []
     private let ttl: TimeInterval = 600
+    /// The network seam (tests replace it).
+    var fetchSeries: @Sendable ([String]) async -> [String: [Metar]]? = { await MetarStore.downloadSeries($0) }
 
     func metar(_ ident: String) -> Metar? { metars[Self.key(ident)] }
 
@@ -185,6 +188,9 @@ extension Int {
         return nil
     }
 
+    /// The last request for `ident` failed, whether or not an older observation is held.
+    func lastFetchFailed(_ ident: String) -> Bool { failed.contains(Self.key(ident)) }
+
     /// Fetch any of `idents` that are missing or older than the TTL (deduped against in-flight requests).
     func ensure(_ idents: [String], now: Date = Date()) {
         let stale = Set(idents.map(Self.key)).filter { id in
@@ -199,7 +205,7 @@ extension Int {
     private func load(_ icaos: [String]) async {
         // ONE request serves both needs: the series' newest report is the current observation, and the
         // whole series is what the trend is fitted to.
-        let series = await Self.downloadSeries(icaos)
+        let series = await fetchSeries(icaos)
         let result = series.map { d in d.compactMapValues { $0.first } }
         if let series { for (k, v) in series { history[k] = v } }
         let now = Date()
@@ -207,10 +213,10 @@ extension Int {
         guard let result else {
             // Transport/decode failure → short backoff (retry in ~30 s), NOT the full 10-min TTL, so a
             // transient blip doesn't leave every airport "unavailable" for ten minutes. Mark failed so the
-            // caption shows a terminal state (only when we don't already hold a good obs to keep showing).
+            // caption shows a terminal state (`state` still answers `.ok` while a good obs is held).
             for id in icaos {
                 fetchedAt[id] = now.addingTimeInterval(30 - ttl)
-                if metars[id] == nil { failed.insert(id) }
+                failed.insert(id)
             }
             return
         }
@@ -243,10 +249,17 @@ extension Int {
         guard let url = comps.url else { return nil }
         var req = URLRequest(url: url); req.timeoutInterval = 12
         guard let (data, resp) = try? await NetworkActivity.data(for: req, "METARs", .weather, .urgent),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let list = try? JSONDecoder().decode([Metar].self, from: data) else { return nil }
+              let list = reports(status: (resp as? HTTPURLResponse)?.statusCode, data: data) else { return nil }
         return Dictionary(list.filter { !$0.icaoId.isEmpty }.map { ($0.icaoId.uppercased(), $0) },
                           uniquingKeysWith: { a, _ in a })
+    }
+
+    /// The reports in a response, or nil when it is a failure. The service answers 204 with an empty body
+    /// when none of the requested stations has a report: that is an answer, not a failed fetch.
+    nonisolated static func reports(status: Int?, data: Data) -> [Metar]? {
+        if status == 204 { return [] }
+        guard status == 200 else { return nil }
+        return try? JSONDecoder().decode([Metar].self, from: data)
     }
 
     /// How far back the trend fit looks. Six hours covers 4-6 hourly observations at most stations.
@@ -262,8 +275,7 @@ extension Int {
         guard let url = comps.url else { return nil }
         var req = URLRequest(url: url); req.timeoutInterval = 15
         guard let (data, resp) = try? await NetworkActivity.data(for: req, "METARs", .weather, .urgent),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let list = try? JSONDecoder().decode([Metar].self, from: data) else { return nil }
+              let list = reports(status: (resp as? HTTPURLResponse)?.statusCode, data: data) else { return nil }
         var out: [String: [Metar]] = [:]
         for m in list where !m.icaoId.isEmpty {
             out[m.icaoId.uppercased(), default: []].append(m)

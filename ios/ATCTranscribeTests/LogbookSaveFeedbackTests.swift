@@ -25,6 +25,9 @@ final class LogbookSaveFeedbackTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
+    /// Past the few seconds in which a second tap on REC counts as a bounce.
+    private var later: Date { Date().addingTimeInterval(FlightRecorder.bounceGuardSec + 1) }
+
     private func recorder() -> FlightRecorder { FlightRecorder(directory: dir) }
 
     private func crashedRecorder(points: Int = 12) -> FlightRecorder {
@@ -52,7 +55,7 @@ final class LogbookSaveFeedbackTests: XCTestCase {
         r.forceSampleForTests()
         XCTAssertTrue(r.trail.isEmpty, "setup: nothing was recorded")
 
-        model.toggleFlightRecording()
+        model.toggleFlightRecording(now: later)
 
         XCTAssertNil(model.pendingLoggedFlight, "there is genuinely no flight to save")
         let said = model.transientMessage
@@ -70,7 +73,7 @@ final class LogbookSaveFeedbackTests: XCTestCase {
         let model = AppModel(flightRecorder: r)
         let trailBefore = r.trail.count
 
-        model.toggleFlightRecording()
+        model.toggleFlightRecording(now: later)
 
         XCTAssertEqual(r.state, .recovered, "the recovered flight is still untouched")
         XCTAssertEqual(r.trail.count, trailBefore, "and still whole")
@@ -116,7 +119,7 @@ final class LogbookSaveFeedbackTests: XCTestCase {
         let model = AppModel(flightRecorder: r)
         let points = r.trail.count
 
-        model.toggleFlightRecording()
+        model.toggleFlightRecording(now: later)
 
         XCTAssertNotNil(model.pendingLoggedFlight, "the save sheet opens")
         XCTAssertTrue(r.isRecording, "but the recording is still running underneath it")
@@ -127,7 +130,7 @@ final class LogbookSaveFeedbackTests: XCTestCase {
     func testClosingTheSheetCarriesOnRecording() {
         let r = liveRecorder()
         let model = AppModel(flightRecorder: r)
-        model.toggleFlightRecording()
+        model.toggleFlightRecording(now: later)
 
         model.keepRecording()
 
@@ -143,11 +146,47 @@ final class LogbookSaveFeedbackTests: XCTestCase {
                      "no half-saved flight is left to resurface at the next launch")
     }
 
+    /// A finger bouncing on REC lands before the first sample. It must neither end the flight nor blame GPS.
+    func testASecondTapRightAfterStartingDoesNotEndTheRecording() {
+        let r = recorder()
+        let model = AppModel(flightRecorder: r)
+        r.fixProvider = { nil }                      // the first fix has not arrived
+        r.startRecording(aircraftCallsign: "N123AB")
+
+        model.toggleFlightRecording()
+
+        XCTAssertTrue(r.isRecording, "the flight is still being recorded")
+        XCTAssertNil(model.pendingLoggedFlight)
+        XCTAssertTrue(model.transientMessage?.text.contains("Recording started") == true)
+    }
+
+    /// The sheet left open after landing: what the recorder adds behind it stays out of the logbook.
+    func testSavingLogsTheFlightTheSheetShowed() throws {
+        let r = liveRecorder()
+        let model = AppModel(flightRecorder: r)
+        model.toggleFlightRecording(now: later)
+        let reviewed = try XCTUnwrap(model.pendingLoggedFlight)
+        r.fixProvider = { BreadcrumbFix(coord: Coord(lat: 34.5, lon: -97.0), altFt: 600,
+                                        speedKt: 60, track: 0, source: .device) }   // the drive home
+        r.forceSampleForTests()
+        XCTAssertGreaterThan(r.distanceNM, reviewed.distanceNM + 50, "setup: the recorder moved on")
+
+        model.saveFlight(reviewed, callsign: "N123AB", type: "", notes: "")
+        defer { model.logbook.delete(reviewed.id) }
+
+        let logged = try XCTUnwrap(model.logbook.flights.first { $0.id == reviewed.id })
+        XCTAssertEqual(logged.durationSec, reviewed.durationSec, accuracy: 0.001)
+        XCTAssertEqual(logged.distanceNM, reviewed.distanceNM, accuracy: 0.001)
+        XCTAssertEqual(logged.breadcrumb.count, reviewed.breadcrumb.count)
+        XCTAssertFalse(r.isRecording, "and the recorder stopped")
+        XCTAssertNil(FlightRecorder(directory: dir).recoveredPendingSave, "nothing left to resurface")
+    }
+
     /// Discard from the sheet stops the live recorder too — a discarded flight must not keep recording.
     func testDiscardingFromTheSheetStopsTheRecording() {
         let r = liveRecorder()
         let model = AppModel(flightRecorder: r)
-        model.toggleFlightRecording()
+        model.toggleFlightRecording(now: later)
 
         model.discardFlight()
 

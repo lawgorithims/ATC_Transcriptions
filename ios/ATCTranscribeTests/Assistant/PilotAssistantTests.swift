@@ -262,6 +262,27 @@ final class PilotAssistantTests: XCTestCase {
     }
 
     @MainActor
+    func testNoPassagesMeansNoModelRun() async throws {
+        let r = try await run(StubEngine(reply: EngineAnswer(answerable: true, summary: "x", sentences: [1])), question: "zzzz qqqq")
+        XCTAssertEqual(r.outcome, .notCovered)
+        XCTAssertNil(r.engine)
+        XCTAssertTrue(r.passages.isEmpty)
+    }
+
+    @MainActor
+    func testAIMPDFAloneIsNothingToAsk() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        try Data("pdf".utf8).write(to: dir.appendingPathComponent("aim.pdf"))
+        try JSONEncoder().encode(AIMEdition(sourceURL: "u", edition: "AIM", lastModified: nil, bytes: 3, downloaded: Date()))
+            .write(to: dir.appendingPathComponent("aim.json"))
+        let lib = FARAIMLibrary(directory: dir)
+        XCTAssertTrue(lib.hasAnything)
+        XCTAssertFalse(lib.hasSearchableText)
+    }
+
+    @MainActor
     func testHotDeviceSkipsModel() async throws {
         let r = try await run(StubEngine(reply: EngineAnswer(answerable: true, summary: "x", sentences: [1])), hot: true)
         guard case .passagesOnly(let why) = r.outcome else { return XCTFail() }

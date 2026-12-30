@@ -7,9 +7,10 @@ import PDFKit
 ///
 /// - **AIM**: the FAA's consolidated PDF (basic edition with every change folded in), from
 ///   `faa.gov/air_traffic/publications`. Its file name changes with each change ("…_chg1_chg2_and_chg3_
-///   dtd_7_9_26…"), so the link is DISCOVERED by reading the publications page, never hard-coded —
-///   `fallbackAIMURL` is only used when the page cannot be read. The PDF carries a full bookmark
-///   outline (chapter › section › paragraph), which the reader uses as its contents.
+///   dtd_7_9_26…"), so the link is DISCOVERED by reading the publications page, never hard-coded:
+///   superseded files stay on the FAA's server, so an old link would quietly install an old AIM.
+///   The PDF carries a full bookmark outline (chapter › section › paragraph), which the reader uses
+///   as its contents.
 /// - **FARs**: the eCFR API (`ecfr.gov`), the official, daily-updated Code of Federal Regulations.
 ///   Each part is fetched as structured XML and parsed into sections once, so the reader can list,
 ///   search and display them natively and offline.
@@ -94,13 +95,12 @@ struct CFRSection: Identifiable, Hashable, Codable, Sendable {
     /// "§ 91.103" or the appendix name, for headings and search results.
     var label: String { isAppendix ? number : "§ \(number)" }
 
-    /// Lower-cased once, for search. Not stored.
-    func matches(_ q: String) -> Bool {
-        number.localizedCaseInsensitiveContains(q) || title.localizedCaseInsensitiveContains(q)
+    func matches(_ q: LibraryQuery) -> Bool {
+        number.localizedCaseInsensitiveContains(q.text) || q.range(in: title) != nil
     }
-    func bodyMatch(_ q: String) -> String? {
-        paragraphs.first { $0.localizedCaseInsensitiveContains(q) }
-    }
+    func bodyMatch(_ q: LibraryQuery) -> String? { paragraphs.first { q.range(in: $0) != nil } }
+    func matches(_ q: String) -> Bool { matches(LibraryQuery(q)) }
+    func bodyMatch(_ q: String) -> String? { bodyMatch(LibraryQuery(q)) }
 }
 
 /// A downloaded part, as stored on disk.
@@ -116,6 +116,11 @@ struct CFRDocument: Codable, Sendable {
     /// The part's latest amendment date (yyyy-MM-dd) — what an update check compares.
     let amendedOn: String
     let downloaded: Date
+    /// `CFRParser.version` that read it; nil for copies stored before versions existed.
+    var parser: Int? = CFRParser.version
+
+    /// Read by an older parser. The XML is not kept, so only a new download corrects it.
+    var isStale: Bool { (parser ?? 1) < CFRParser.version }
 
     struct Subpart: Codable, Hashable, Sendable { let letter: String; let title: String }
 }
@@ -129,6 +134,10 @@ struct CFRDocument: Codable, Sendable {
 /// (`CFRSection.cellSeparator`) — a character `collapse` guarantees never occurs in ordinary text, so
 /// the reader can tell a table row from prose and lay rows out as a grid.
 final class CFRParser: NSObject, XMLParserDelegate {
+    /// Raise when a fix changes what is stored, so older copies are marked for a new download.
+    /// 2: paragraph (i) after a numbered (h), superscripts and fractions, line breaks in tables.
+    static let version = 2
+
     struct Result {
         var heading = ""; var subparts: [CFRDocument.Subpart] = []; var sections: [CFRSection] = []
         /// eCFR figure paths the sections reference ("/graphics/er21fe14.021.gif").
@@ -189,6 +198,11 @@ final class CFRParser: NSObject, XMLParserDelegate {
             beginCapture()
         case "TR":
             row = []
+        case "br", "BR":
+            buf?.append(" ")
+        case "sup", "SUP", "SU":
+            // "1<sup>1</sup>⁄4" is one and a quarter: without the space the plain text reads 11⁄4.
+            if let c = buf?.last, c.isNumber || c == "%" { buf?.append(" ") }
         default:
             if Self.textBlocks.contains(el) { beginCapture() }
         }
@@ -246,7 +260,9 @@ final class CFRParser: NSObject, XMLParserDelegate {
         case "HD1", "HD2", "HD3", "HEAD": html += "<h5>"; return "</h5>"
         case "HED": html += "<b>"; return "</b> "
         case "I": html += "<i>"; return "</i>"
-        case "SU": html += "<sup>"; return "</sup>"
+        case "SU", "sup", "SUP": html += "<sup>"; return "</sup>"
+        case "sub", "SUB": html += "<sub>"; return "</sub>"
+        case "br", "BR": html += "<br>"; return nil
         case "E":
             switch a["T"] ?? "" {
             case "02", "7462": html += "<b>"; return "</b>"
@@ -318,20 +334,53 @@ final class CFRParser: NSObject, XMLParserDelegate {
 
 /// How deeply a CFR paragraph is nested, from its designator: (a) → 1, (1) → 2, (i) → 3, (A) → 4.
 ///
-/// `(i)`, `(v)` and `(x)` are both letters and roman numerals; the previous level decides — after
-/// `(h)` at level 1, `(i)` is the next letter, otherwise it opens a roman list under a number.
+/// `(i)`, `(v)` and `(x)` are both letters and roman numerals. After `(h)`, `(u)` or `(w)` the
+/// paragraphs that FOLLOW decide: `(ii)` next means a roman list, anything else the next letter.
 enum CFRIndent {
     static func levels(_ paragraphs: [String]) -> [Int] {
+        let ds = paragraphs.map(designator)
         var out: [Int] = []
-        var lastLetter: Character?
-        var last = 0
-        for p in paragraphs {
-            let lvl = level(of: p, lastLetter: lastLetter, previous: last)
-            if lvl == 1, let d = designator(p), let c = d.first { lastLetter = c }
+        var lastLetter: String?
+        var lastRoman: String?
+        for (i, p) in paragraphs.enumerated() {
+            var lvl = level(of: p)
+            if lvl == 3, let d = ds[i], let s = ambiguous[d], lastLetter == s.letterBefore,
+               startsNumber(p, after: d) || isNextLetter(s, following: ds[(i + 1)...], lastRoman: lastRoman) { lvl = 1 }
+            switch lvl {
+            case 1: lastLetter = ds[i]; lastRoman = nil
+            case 2: lastRoman = nil
+            case 3: lastRoman = ds[i]
+            default: break
+            }
             out.append(lvl)
-            if lvl > 0 { last = lvl }
         }
         return out
+    }
+
+    private struct Neighbours { let letterBefore, letterAfter: String; let romanBefore: String?; let romanAfter: String }
+    private static let ambiguous: [String: Neighbours] = [
+        "i": .init(letterBefore: "h", letterAfter: "j", romanBefore: nil, romanAfter: "ii"),
+        "v": .init(letterBefore: "u", letterAfter: "w", romanBefore: "iv", romanAfter: "vi"),
+        "x": .init(letterBefore: "w", letterAfter: "y", romanBefore: "ix", romanAfter: "xi"),
+    ]
+
+    /// Reads ahead to the next lower-case designator. A number met first ends a roman list, unless it
+    /// sits under a capital: (i)(A)(1).
+    private static func isNextLetter(_ s: Neighbours, following: ArraySlice<String?>, lastRoman: String?) -> Bool {
+        var underCapital = false
+        scan: for case let d? in following {
+            if d.allSatisfy(\.isNumber) { if underCapital { continue } else { break scan } }
+            if d.allSatisfy(\.isUppercase) { underCapital = true; continue }
+            if d == s.romanAfter { return false }
+            if d == s.letterAfter { return true }
+            if d.allSatisfy(\.isLowercase) { break scan }
+        }
+        return s.romanBefore == nil || lastRoman != s.romanBefore
+    }
+
+    /// "(i)(1) …": numbers hang from letters, never from roman numerals.
+    private static func startsNumber(_ p: String, after d: String) -> Bool {
+        designator(p.dropFirst(d.count + 2).trimmingCharacters(in: .whitespaces))?.allSatisfy(\.isNumber) ?? false
     }
 
     static func designator(_ p: String) -> String? {
@@ -341,19 +390,13 @@ enum CFRIndent {
         return String(inner)
     }
 
-    static func level(of p: String, lastLetter: Character?, previous: Int) -> Int {
+    /// The level a designator has on its own; `levels` settles (i), (v) and (x).
+    static func level(of p: String) -> Int {
         guard let d = designator(p) else { return 0 }
         if d.allSatisfy(\.isNumber) { return 2 }
         let romans: Set<Character> = ["i", "v", "x"]
         if d.allSatisfy({ $0.isLowercase }) {
-            if d.count == 1, let c = d.first, !romans.contains(c) { return 1 }
-            if d.allSatisfy({ romans.contains($0) }) {
-                // Single (i)/(v)/(x) continuing a letter run: (h)→(i), (u)→(v), (w)→(x).
-                if d.count == 1, let c = d.first?.asciiValue, let l = lastLetter?.asciiValue,
-                   l == c - 1, previous == 1 { return 1 }
-                return 3
-            }
-            return 1
+            return d.allSatisfy({ romans.contains($0) }) ? 3 : 1
         }
         if d.allSatisfy({ $0.isUppercase }) { return 4 }
         return 0
@@ -374,8 +417,6 @@ struct AIMEdition: Codable, Sendable, Equatable {
 
 enum AIMSource {
     static let publicationsPage = URL(string: "https://www.faa.gov/air_traffic/publications/")!
-    /// Used only when the publications page cannot be read. Correct as of 2026-11-15.
-    static let fallbackAIMURL = URL(string: "https://www.faa.gov/air_traffic/publications/media/aim_basic_w_chg1_chg2_and_chg3_dtd_7_9_26_notice_to_airmen.pdf")!
 
     /// The consolidated AIM link on the publications page. The page also links each change on its
     /// own ("AIM_Chg_3_dtd_7-9-26.pdf") — those are only the changed pages, so only `aim_basic…` counts.
@@ -419,8 +460,11 @@ final class FARAIMLibrary: ObservableObject {
     @Published private(set) var parts: [String: CFRDocument] = [:]
     /// Ids being downloaded ("aim" or a part id).
     @Published private(set) var busy: Set<String> = []
-    /// Ids with a newer version at the source, from the last `checkForUpdates`.
+    /// Ids with a newer version at the source, from the last `checkForUpdates`, and ids whose stored
+    /// copy needs downloading again (`localUpdates`).
     @Published private(set) var updates: Set<String> = []
+    /// The last check found a newer AIM PDF than the one stored.
+    @Published private(set) var aimPDFSuperseded = false
     @Published private(set) var lastChecked: Date?
     /// One line for the pilot when something did not happen. Never "failed" alone — says why.
     @Published var message: String?
@@ -457,6 +501,24 @@ final class FARAIMLibrary: ObservableObject {
     var cfrGraphicsDir: URL { dir.appendingPathComponent("cfr-graphics", isDirectory: true) }
 
     var hasAnything: Bool { aim != nil || !parts.isEmpty }
+    /// Something Ask can read. The AIM PDF alone is not indexed.
+    var hasSearchableText: Bool { aimText != nil || !parts.isEmpty }
+
+    /// The text edition is older than the PDF (an update stopped part way), or was read by an older
+    /// parser and could not be read again from its stored pages.
+    var aimTextBehind: Bool {
+        guard let t = aimText, let aim else { return false }
+        return t.downloaded < aim.downloaded || (t.isStale && aimRebuild == nil)
+    }
+
+    /// What needs downloading again whatever the source says.
+    private var localUpdates: Set<String> {
+        Set(parts.values.filter(\.isStale).map(\.part.id)).union(aimTextBehind ? [Self.aimID] : [])
+    }
+
+    private func refreshAIMBadge() {
+        if aimPDFSuperseded || aimTextBehind { updates.insert(Self.aimID) } else { updates.remove(Self.aimID) }
+    }
 
     /// Downloaded parts in catalog order.
     var downloadedParts: [CFRDocument] {
@@ -487,7 +549,35 @@ final class FARAIMLibrary: ObservableObject {
             }
         }
         parts = loaded
+        rebuildStaleAIMText()
+        updates = localUpdates
     }
+
+    private var aimRebuild: Task<Void, Never>?
+
+    /// Reads the stored AIM pages again when an older parser made the index, which could file a
+    /// paragraph's text under the paragraph before it. No download needed.
+    private func rebuildStaleAIMText() {
+        guard let old = aimText, old.isStale else { return }
+        let dir = aimHTMLDir, out = aimTextIndexURL
+        aimRebuild = Task { [weak self] in
+            let fresh = await Task.detached(priority: .userInitiated) { () -> (AIMTextIndex, Data)? in
+                guard let i = old.reparsed(from: dir), let d = try? JSONEncoder().encode(i) else { return nil }
+                return (i, d)
+            }.value
+            guard let self else { return }
+            self.aimRebuild = nil
+            // A download or a delete may have replaced it meanwhile.
+            if let fresh, self.aimText?.downloaded == old.downloaded {
+                try? fresh.1.write(to: out, options: .atomic)
+                self.aimText = fresh.0
+            }
+            self.refreshAIMBadge()
+        }
+    }
+
+    /// Waits for a rebuild in progress, so Ask never indexes the old reading.
+    func aimTextReady() async { await aimRebuild?.value }
 
     // MARK: Policy
 
@@ -505,7 +595,17 @@ final class FARAIMLibrary: ObservableObject {
         guard !busy.contains(Self.aimID), await allowed() else { return }
         busy.insert(Self.aimID); defer { busy.remove(Self.aimID) }
         message = nil
-        let src = await discoverAIM() ?? AIMSource.fallbackAIMURL
+        await downloadAIM(from: await discoverAIM())
+    }
+
+    /// `src` is nil when the publications page could not be read. There is no built-in link to fall
+    /// back on: it would install a superseded edition as the current one.
+    func downloadAIM(from src: URL?) async {
+        guard let src else {
+            message = "Could not find the current AIM on the FAA’s publications page. Try again later."
+                + (aim == nil ? "" : " The copy on this device is unchanged.")
+            return
+        }
         do {
             var req = URLRequest(url: src)
             req.timeoutInterval = 600
@@ -530,6 +630,7 @@ final class FARAIMLibrary: ObservableObject {
                                   bytes: bytes, downloaded: Date())
             try JSONEncoder().encode(meta).write(to: aimMetaURL, options: .atomic)
             aim = meta
+            aimPDFSuperseded = false
             try? FileManager.default.removeItem(at: aimPageMapURL)
             aimPageMap = nil
         } catch {
@@ -538,7 +639,7 @@ final class FARAIMLibrary: ObservableObject {
         }
         // The text edition and its figures. A failure here keeps the PDF and says so.
         await downloadAIMText()
-        if aimText != nil { updates.remove(Self.aimID) }
+        refreshAIMBadge()    // stays on while the text is older than the PDF
         await buildAIMPageMapIfNeeded()
     }
 
@@ -617,12 +718,13 @@ final class FARAIMLibrary: ObservableObject {
         }
     }
 
-    /// The text edition on its own — for a device that has the PDF but not the text.
+    /// The text edition on its own, for a device that has the PDF but not the text, or older text.
     func downloadAIMTextEdition() async {
         guard aim != nil, !busy.contains(Self.aimID), await allowed() else { return }
         busy.insert(Self.aimID); defer { busy.remove(Self.aimID) }
         message = nil
         await downloadAIMText()
+        refreshAIMBadge()
         await buildAIMPageMapIfNeeded()
     }
 
@@ -666,6 +768,7 @@ final class FARAIMLibrary: ObservableObject {
         aim = nil
         aimText = nil
         aimPageMap = nil
+        aimPDFSuperseded = false
         updates.remove(Self.aimID)
     }
 
@@ -721,26 +824,54 @@ final class FARAIMLibrary: ObservableObject {
     func checkForUpdates() async {
         guard hasAnything, await allowed() else { return }
         busy.insert("check"); defer { busy.remove("check") }
-        var found: Set<String> = []
-        if let stored = aim, let remote = await discoverAIM() {
-            var head = URLRequest(url: remote); head.httpMethod = "HEAD"; head.timeoutInterval = 30
-            let lm = (try? await NetworkActivity.data(for: head, "AIM edition", .other, .normal))
-                .flatMap { ($0.1 as? HTTPURLResponse)?.value(forHTTPHeaderField: "Last-Modified") }
-            if AIMSource.isNewer(remoteURL: remote, remoteLastModified: lm, than: stored) { found.insert(Self.aimID) }
-        }
+        var newer: [String: Bool] = [:]    // absent = could not be checked
+        if let stored = aim { newer[Self.aimID] = await aimIsSuperseded(stored) }
         for doc in downloadedParts {
-            if let amended = try? await Self.latestAmendment(doc.part), amended > doc.amendedOn {
-                found.insert(doc.part.id)
-            }
+            if let amended = try? await Self.latestAmendment(doc.part) { newer[doc.part.id] = amended > doc.amendedOn }
         }
-        updates = found
-        lastChecked = Date()
-        message = found.isEmpty ? "Everything downloaded is current." : nil
+        applyCheck(newer)
+    }
+
+    /// nil when the FAA could not be asked.
+    private func aimIsSuperseded(_ stored: AIMEdition) async -> Bool? {
+        guard let remote = await discoverAIM() else { return nil }
+        if AIMSource.isNewer(remoteURL: remote, remoteLastModified: nil, than: stored) { return true }
+        var head = URLRequest(url: remote); head.httpMethod = "HEAD"; head.timeoutInterval = 30
+        guard let (_, resp) = try? await NetworkActivity.data(for: head, "AIM edition", .other, .normal),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+        return AIMSource.isNewer(remoteURL: remote, remoteLastModified: http.value(forHTTPHeaderField: "Last-Modified"), than: stored)
+    }
+
+    /// Records what a check learned: id → whether the source has something newer. An id that is
+    /// missing was not checked, so it keeps the badge it had and is never called current.
+    func applyCheck(_ newer: [String: Bool]) {
+        var onDevice = downloadedParts.map { ($0.part.id, $0.part.shortLabel) }
+        if aim != nil { onDevice.insert((Self.aimID, "the AIM"), at: 0) }
+        let unchecked = onDevice.filter { newer[$0.0] == nil }
+        if let a = newer[Self.aimID] { aimPDFSuperseded = a }
+        updates = Set(onDevice.map(\.0).filter { newer[$0] == true })    // one may have been deleted meanwhile
+            .union(updates.intersection(unchecked.map(\.0)))
+            .union(localUpdates)
+        refreshAIMBadge()
+        if unchecked.isEmpty {
+            lastChecked = Date()
+            message = updates.isEmpty ? "Everything downloaded is current." : nil
+        } else if unchecked.count == onDevice.count {
+            message = "Could not check for updates because the FAA and eCFR sites did not answer. What is on this device may be out of date."
+        } else {
+            message = "Could not check \(unchecked.map(\.1).joined(separator: ", ")) for updates. Try again later."
+        }
     }
 
     func installUpdates() async {
-        if updates.contains(Self.aimID) { await downloadAIM() }
+        var aimMessage: String?
+        if updates.contains(Self.aimID) {
+            // Only the text is behind: leave the PDF, which is current, alone.
+            if aimTextBehind && !aimPDFSuperseded { await downloadAIMTextEdition() } else { await downloadAIM() }
+            aimMessage = message
+        }
         await download(RegulationPart.catalog.filter { updates.contains($0.id) })
+        if message == nil { message = aimMessage }
     }
 
     // MARK: eCFR
@@ -764,7 +895,8 @@ final class FARAIMLibrary: ObservableObject {
         let req = URLRequest(url: URL(string: "\(api)/versions/title-\(p.title).json?part=\(p.part)")!, timeoutInterval: 30)
         let (data, resp) = try await NetworkActivity.data(for: req, "\(p.shortLabel) version", .other, .normal)
         try ok(resp)
-        return try JSONDecoder().decode(Versions.self, from: data).meta.latest_amendment_date ?? ""
+        guard let date = try JSONDecoder().decode(Versions.self, from: data).meta.latest_amendment_date else { throw FARAIMError.unreadable }
+        return date
     }
 
     /// Figures a part references, from eCFR's `/graphics/`. Best effort: a missing figure shows as a

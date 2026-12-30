@@ -36,6 +36,19 @@ import Foundation
 ///
 /// Pure and deterministic: `now` is injected, nothing reads the clock, so every branch is testable.
 struct OwnshipMotion: Equatable {
+    /// Below this a receiver's track is noise. The same 1.5 m/s the device GPS monitor uses.
+    static let minCourseSpeedKt = 2.9
+
+    /// The course the ownship symbol points along. It must come from the receiver that supplies the
+    /// position: a trusted Stratux fix uses the Stratux track, otherwise the device course (already
+    /// gated by the integrity monitor). nil means "no usable course", never "east".
+    static func symbolCourse(stratuxTrusted: Bool, stratux: StratuxGPS?, deviceCourse: Double?) -> Double? {
+        guard stratuxTrusted else { return deviceCourse }
+        guard let t = stratux?.trackDeg, t.isFinite,
+              let gs = stratux?.groundSpeedKt, gs >= minCourseSpeedKt else { return nil }
+        return t
+    }
+
 
     /// How far ahead of the last fix the symbol may be projected.
     static let maxExtrapolationS: TimeInterval = 2.0
@@ -62,8 +75,9 @@ struct OwnshipMotion: Equatable {
     mutating func ingest(_ coord: Coord, trackDeg: Double?, speedKt: Double?, at now: Date) {
         assert(coord.lat.isFinite && coord.lon.isFinite, "a non-finite fix must not reach the smoother")
         guard coord.lat.isFinite, coord.lon.isFinite else { return }
-        fix = coord
-        fixAt = now
+        // Restart the clock only for a NEW position. The map re-sends the same fix on every unrelated
+        // redraw, and restarting then pulled the symbol back to the old fix several times a second.
+        if coord != fix { fix = coord; fixAt = now }
         self.trackDeg = trackDeg
         self.speedKt = speedKt
     }

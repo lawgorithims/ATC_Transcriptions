@@ -231,6 +231,6 @@ struct RecordButton: View {
         }
         .buttonStyle(.plainHaptic)
         .accessibilityIdentifier("record-button")
-        .accessibilityLabel(rec ? "Stop recording" : "Record flight")
+        .accessibilityLabel(rec ? "Recording. Finish flight" : "Record flight")
     }
 }

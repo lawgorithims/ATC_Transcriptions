@@ -290,5 +290,6 @@ enum AIMListStyle {
         ol.ol ol.ol ol.ol ol.ol ol.ol { list-style-type: aim-ba; }
         ol.ol ol.ol ol.ol ol.ol ol.ol ol.ol { list-style-type: aim-b1; }
         body aside ol.ol.ol.ol.ol.ol.ol { list-style-type: decimal; }
+        ol.ol.authored-marker { list-style-type: none !important; padding-left: 0; }  /* carries its own "2." */
         """
 }

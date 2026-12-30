@@ -49,6 +49,22 @@ struct AIMTextIndex: Codable, Sendable {
     let downloaded: Date
     /// Figures that could not be fetched. Shown, never hidden: a missing diagram is a missing rule.
     let missingFigures: Int
+    /// `AIMHTML.parserVersion` that read the pages; nil for copies stored before versions existed.
+    var parser: Int? = AIMHTML.parserVersion
+
+    var isStale: Bool { (parser ?? 1) < AIMHTML.parserVersion }
+
+    /// The same edition read again from its stored pages. nil unless every page is there and readable.
+    func reparsed(from dir: URL) -> AIMTextIndex? {
+        var fresh: [AIMTextPage] = []
+        for p in pages {
+            guard let html = try? String(contentsOf: dir.appendingPathComponent(p.file), encoding: .utf8),
+                  let body = AIMHTML.storedBody(html) else { return nil }
+            fresh.append(AIMHTML.page(file: p.file, body: body))
+        }
+        guard !fresh.isEmpty else { return nil }
+        return AIMTextIndex(edition: edition, pages: fresh, downloaded: downloaded, missingFigures: missingFigures)
+    }
 
     var paragraphs: [AIMParagraph] { pages.flatMap(\.paragraphs) }
 
@@ -63,6 +79,10 @@ struct AIMTextIndex: Codable, Sendable {
 /// past an oddity is the right failure mode for a reference — an HTML parser that rejects a page
 /// would lose the page.
 enum AIMHTML {
+    /// Raise when a fix changes what `page` returns, so stored copies are read again.
+    /// 2: headings the FAA marks as revised (`data-rev`) are paragraphs too.
+    static let parserVersion = 2
+
     static let base = URL(string: "https://www.faa.gov/air_traffic/publications/atpubs/aim_html/")!
     static var indexURL: URL { base.appendingPathComponent("index.html") }
 
@@ -110,11 +130,12 @@ enum AIMHTML {
 
     /// Chapter/section titles and the paragraphs of one page.
     static func page(file: String, body: String) -> AIMTextPage {
-        let chapter = firstText(#"<h1 class="chapter-title[^"]*">([\s\S]*?)</h1>"#, body)
-        let section = firstText(#"<h2 class="section-title[^"]*">([\s\S]*?)</h2>"#, body)
-            ?? firstText(#"<h1 class="title topictitle1"[^>]*>([\s\S]*?)</h1>"#, body)
+        let chapter = firstText(#"<h1\b[^>]*\sclass="chapter-title[^"]*"[^>]*>([\s\S]*?)</h1>"#, body)
+        let section = firstText(#"<h2\b[^>]*\sclass="section-title[^"]*"[^>]*>([\s\S]*?)</h2>"#, body)
+            ?? firstText(#"<h1\b[^>]*\sclass="title topictitle1[^"]*"[^>]*>([\s\S]*?)</h1>"#, body)
             ?? file
-        let re = try! NSRegularExpression(pattern: #"<h4 class="paragraph-title" id="([^"]+)">([\s\S]*?)</h4>"#)
+        // Other attributes come and go: a revised paragraph is `<h4 class="…" data-rev="basic" id="5-4-9">`.
+        let re = try! NSRegularExpression(pattern: #"<h4\b(?=[^>]*\sclass="paragraph-title[ "])[^>]*\sid="([^"]+)"[^>]*>([\s\S]*?)</h4>"#)
         let ns = body as NSString
         let hits = re.matches(in: body, range: NSRange(location: 0, length: ns.length))
         var paras: [AIMParagraph] = []
@@ -146,6 +167,14 @@ enum AIMHTML {
         <nav class="pager">\(link(previous, "‹", "prev"))\(link(next, "›", "next"))</nav>
         </body></html>
         """
+    }
+
+    /// The FAA's content back out of a `storedPage`.
+    static func storedBody(_ html: String) -> String? {
+        guard let start = html.range(of: #"<body class="aim">"#),
+              let end = html.range(of: #"<nav class="pager">"#, options: .backwards),
+              start.upperBound <= end.lowerBound else { return nil }
+        return String(html[start.upperBound..<end.lowerBound])
     }
 
     // MARK: text helpers
@@ -270,25 +299,144 @@ struct AIMPageMap: Codable, Sendable {
 
 // MARK: - Search
 
+/// What was typed in a library search box, ready to compare with FAR and AIM text: citation
+/// prefixes dropped ("14 CFR 91.155", "FAR 91.155(b)", "§ 91.155" → "91.155"), and any dash,
+/// apostrophe or space matching any other (the FAA writes "Two‐way" with U+2010).
+struct LibraryQuery: Sendable {
+    let text: String
+    private let literal: NSRegularExpression?
+    /// Used when nothing contains the query as typed.
+    private let words: [NSRegularExpression]
+
+    init(_ typed: String) {
+        var t = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"[\x{2212}\x{2010}-\x{2013}]"#, with: "-", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"(?i)^(?:(?:(?:14|49)\s*)?(?:cfr|fars?|aim)\b\s*)?(?:(?:§+|sections?\b)\s*)?(?=\d)"#,
+                                   with: "", options: .regularExpression)
+        if let r = t.range(of: #"^\d+\.\d+[a-z]?(?=\s*\([A-Za-z0-9]{1,5}\)[()A-Za-z0-9 ]*$)"#, options: .regularExpression) { t = String(t[r]) }
+        text = t
+        literal = t.isEmpty ? nil : Self.regex(t, wordStart: false)
+        // "two-way" is two words; "6-4-2" is one.
+        let all = t.lowercased().split(whereSeparator: { $0.isWhitespace || $0 == "," })
+            .flatMap { w in w.contains(where: \.isNumber) ? [String(w)] : w.split(separator: "-").map(String.init) }
+        let telling = all.filter { !ReferenceSynonyms.stopWords.contains($0) }
+        words = all.count < 2 || telling.isEmpty ? [] : telling.compactMap { Self.regex($0, wordStart: true) }
+    }
+
+    private static func regex(_ s: String, wordStart: Bool) -> NSRegularExpression? {
+        let body = s.map { c -> String in
+            switch c {
+            case "-": return #"[\-\x{2212}\x{2010}-\x{2013}]"#
+            case "'", "’": return "['’]"
+            case _ where c.isWhitespace: return #"\s"#
+            default: return NSRegularExpression.escapedPattern(for: String(c))
+            }
+        }.joined()
+        return try? NSRegularExpression(pattern: (wordStart ? #"(?<![\p{L}\p{N}])"# : "") + body, options: .caseInsensitive)
+    }
+
+    private static func first(_ re: NSRegularExpression, _ s: String) -> Range<String.Index>? {
+        re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)).flatMap { Range($0.range, in: s) }
+    }
+
+    /// Where `s` contains the query as typed.
+    func range(in s: String) -> Range<String.Index>? { literal.flatMap { Self.first($0, s) } }
+
+    /// The passage of `texts` holding the most of the query's words, when every word is in one of
+    /// them. The range is the most telling word: a number, else the longest.
+    func wordMatch(in texts: [String]) -> (text: Int, range: Range<String.Index>)? {
+        guard !words.isEmpty else { return nil }
+        var best: (text: Int, count: Int, range: Range<String.Index>)?
+        var found = Set<Int>()
+        for (i, s) in texts.enumerated() {
+            let hits = words.enumerated().compactMap { n, re in Self.first(re, s).map { (n, $0) } }
+            found.formUnion(hits.map(\.0))
+            guard hits.count > best?.count ?? 0 else { continue }
+            let telling = hits.map(\.1).max { a, b in
+                let x = s[a], y = s[b]
+                let nx = x.first?.isNumber ?? false, ny = y.first?.isNumber ?? false
+                return nx != ny ? ny : x.count < y.count
+            }
+            best = telling.map { (i, hits.count, $0) }
+        }
+        guard found.count == words.count, let b = best else { return nil }
+        return (b.text, b.range)
+    }
+
+    static func snippet(_ s: String, _ r: Range<String.Index>) -> String {
+        let start = s.index(r.lowerBound, offsetBy: -60, limitedBy: s.startIndex) ?? s.startIndex
+        let end = s.index(r.upperBound, offsetBy: 120, limitedBy: s.endIndex) ?? s.endIndex
+        return (start > s.startIndex ? "…" : "") + s[start..<end] + (end < s.endIndex ? "…" : "")
+    }
+}
+
+/// FAR sections by number and title first (typing "91.155" should land on 91.155, not on every
+/// paragraph that cites it), then body text, then sections holding every word typed.
+enum CFRSearch {
+    struct Hit: Sendable {
+        let index: Int
+        /// nil for a number or title match.
+        let snippet: String?
+        /// The matched text as published, for the reader to mark.
+        let mark: String?
+    }
+
+    static func search(_ q: LibraryQuery, in sections: [CFRSection], limit: Int = 60) -> [Hit] {
+        var heads: [Hit] = [], bodies: [Hit] = []
+        for (i, s) in sections.enumerated() {
+            if s.matches(q) {
+                heads.append(Hit(index: i, snippet: nil, mark: q.range(in: s.title).map { String(s.title[$0]) } ?? q.text))
+            } else if bodies.count < limit, let p = s.bodyMatch(q), let h = body(i, p, q.range(in: CFRSection.plain(p))) {
+                bodies.append(h)
+            }
+        }
+        if heads.isEmpty && bodies.isEmpty {
+            for (i, s) in sections.enumerated() where bodies.count < limit {
+                let texts = [s.title] + s.paragraphs.map(CFRSection.plain)
+                if let m = q.wordMatch(in: texts), let h = body(i, texts[m.text], m.range) { bodies.append(h) }
+            }
+        }
+        return Array(heads.prefix(limit)) + bodies
+    }
+
+    private static func body(_ i: Int, _ paragraph: String, _ r: Range<String.Index>?) -> Hit? {
+        let p = CFRSection.plain(paragraph)
+        guard let r else { return Hit(index: i, snippet: p, mark: nil) }
+        return Hit(index: i, snippet: LibraryQuery.snippet(p, r), mark: String(p[r]))
+    }
+}
+
 enum AIMTextSearch {
     struct Hit: Identifiable, Hashable, Sendable {
         let paragraph: AIMParagraph
         /// nil for a heading match.
         let snippet: String?
+        /// The matched text as published, for the reader to mark.
+        var mark: String? = nil
         var id: String { paragraph.id }
     }
 
-    /// Paragraph number or title first ("6-4-2", "transponder"), then body text.
-    static func search(_ q: String, in index: AIMTextIndex, limit: Int = 60) -> [Hit] {
-        let normalized = q.replacingOccurrences(of: #"[\x{2212}\x{2013}\x{2010}]"#, with: "-", options: .regularExpression)
+    /// Paragraph number or title first ("6-4-2", "transponder"), then body text, then paragraphs
+    /// holding every word typed.
+    static func search(_ typed: String, in index: AIMTextIndex, limit: Int = 60) -> [Hit] {
+        let q = LibraryQuery(typed)
+        guard !q.text.isEmpty else { return [] }
+        let all = index.paragraphs
         var heads: [Hit] = [], bodies: [Hit] = []
-        for p in index.paragraphs {
-            if p.id == normalized || p.id.hasPrefix(normalized + "-") || p.title.localizedCaseInsensitiveContains(q) {
+        for p in all {
+            if p.id == q.text || p.id.hasPrefix(q.text + "-") {
                 heads.append(Hit(paragraph: p, snippet: nil))
-            } else if bodies.count < limit, let r = p.text.range(of: q, options: .caseInsensitive) {
-                let start = p.text.index(r.lowerBound, offsetBy: -60, limitedBy: p.text.startIndex) ?? p.text.startIndex
-                let end = p.text.index(r.upperBound, offsetBy: 120, limitedBy: p.text.endIndex) ?? p.text.endIndex
-                bodies.append(Hit(paragraph: p, snippet: (start > p.text.startIndex ? "…" : "") + p.text[start..<end] + (end < p.text.endIndex ? "…" : "")))
+            } else if let r = q.range(in: p.title) {
+                heads.append(Hit(paragraph: p, snippet: nil, mark: String(p.title[r])))
+            } else if bodies.count < limit, let r = q.range(in: p.text) {
+                bodies.append(Hit(paragraph: p, snippet: LibraryQuery.snippet(p.text, r), mark: String(p.text[r])))
+            }
+        }
+        if heads.isEmpty && bodies.isEmpty {
+            for p in all where bodies.count < limit {
+                guard let m = q.wordMatch(in: [p.text, p.title]) else { continue }
+                let t = m.text == 0 ? p.text : p.title
+                bodies.append(Hit(paragraph: p, snippet: LibraryQuery.snippet(t, m.range), mark: String(t[m.range])))
             }
         }
         return Array(heads.prefix(limit)) + bodies

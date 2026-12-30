@@ -31,7 +31,7 @@ struct SaveFlightSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if live {
-                        Label("Still recording. Close to keep recording, or save to stop.",
+                        Label("Still recording. Close to keep recording, or save the flight as shown here.",
                               systemImage: "record.circle")
                             .font(.dsLabelS).foregroundStyle(p.textDim)
                             .fixedSize(horizontal: false, vertical: true)

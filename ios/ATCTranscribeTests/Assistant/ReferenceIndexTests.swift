@@ -100,6 +100,18 @@ final class ReferenceIndexTests: XCTestCase {
         XCTAssertFalse(q.terms.contains("aim"), "filler words are dropped")
     }
 
+    func testQueryKeepsTheParagraphLetter() {
+        XCTAssertEqual(ReferenceQuery("91.155(b)").citations, ["91.155(b)"])
+        XCTAssertEqual(ReferenceQuery("What does 61.57 (c)(1) say").citations, ["61.57(c)"])
+    }
+
+    func testFrequencyIsSearchedNotTakenForACitation() {
+        let q = ReferenceQuery("What is 121.5 used for?")
+        XCTAssertEqual(q.citations, [])
+        XCTAssertTrue(q.terms.contains("121.5"), q.terms.description)
+        XCTAssertFalse(q.terms.contains("121"))
+    }
+
     func testShorthandExpands() {
         XCTAssertTrue(ReferenceQuery("lost comms in IMC").terms.contains("two-way radio communications failure"))
         XCTAssertTrue(ReferenceQuery("Am I current?").terms.contains("recent flight experience"))
@@ -118,6 +130,13 @@ final class ReferenceIndexTests: XCTestCase {
     func testDirectCitationComesFirst() throws {
         let hits = try index().search("tell me about 91.151")
         XCTAssertEqual(hits.first?.chunk.citation, "14 CFR 91.151")
+    }
+
+    func testParagraphAskedForComesFirst() throws {
+        for l in ["a", "b", "c"] {
+            XCTAssertEqual(try index().search("91.185(\(l))").first?.chunk.citation, "14 CFR 91.185(\(l))")
+        }
+        XCTAssertEqual(try index().search("91.151(a)").first?.chunk.citation, "14 CFR 91.151", "stored whole")
     }
 
     func testShorthandFindsTheRule() throws {

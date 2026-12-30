@@ -70,6 +70,20 @@ final class AIMTextTests: XCTestCase {
         XCTAssertEqual(page.paragraphs[1].file, "chap6_section_4.html")
     }
 
+    /// The 24 Dec 2026 edition marks revised paragraphs with `data-rev` between class and id.
+    func testRevisedParagraphsAreParagraphs() {
+        let body = """
+        <h4 class="paragraph-title" id="5-4-8">5-4-8. Special Instrument Approach Procedures</h4><p>Special.</p>
+        <h4 class="paragraph-title" data-rev="basic" id="5-4-9">5-4-9. Procedure Turn</h4><p>Reverse course.</p>
+        <h4 data-rev="basic" id="5-4-10" class="paragraph-title">5-4-10. Timed Approaches</h4><p>Timed.</p>
+        """
+        let p = AIMHTML.page(file: "chap5_section_4.html", body: body).paragraphs
+        XCTAssertEqual(p.map(\.id), ["5-4-8", "5-4-9", "5-4-10"])
+        XCTAssertEqual(p.map(\.text), ["Special.", "Reverse course.", "Timed."])
+        XCTAssertEqual(AIMHTML.storedBody(AIMHTML.storedPage(body: body, previous: nil, next: nil))
+            .map { AIMHTML.page(file: "chap5_section_4.html", body: $0).paragraphs }, p, "a stored page reads the same again")
+    }
+
     func testImagesIncludeFiguresAndTableArt() throws {
         let body = try XCTUnwrap(AIMHTML.mainContent(sectionHTML))
         XCTAssertEqual(AIMHTML.images(in: body), ["images/aim0604_Auto1.png", "images/aim0604_Auto2.svg"])
@@ -134,6 +148,28 @@ final class AIMTextTests: XCTestCase {
         XCTAssertTrue(AIMTextSearch.search("transponder", in: index).first?.snippet == nil, "a title match is a heading hit")
     }
 
+    func testSearchIgnoresPrefixesAndHyphenKindAndFindsEveryWord() {
+        XCTAssertEqual(AIMTextSearch.search("two-way radio communications failure", in: index).first?.id, "6-4-1", "the FAA writes U+2010")
+        XCTAssertEqual(AIMTextSearch.search("AIM 6-4-2", in: index).map(\.id), ["6-4-2"])
+        let words = AIMTextSearch.search("transponder 7600", in: index)
+        XCTAssertEqual(words.map(\.id), ["6-4-2"])
+        XCTAssertEqual(words.first?.mark, "7600")
+        XCTAssertTrue(AIMTextSearch.search("transponder parachute", in: index).isEmpty)
+    }
+
+    // MARK: Remembered place
+
+    func testPlaceTakesItsFileFromTheParagraph() {
+        XCTAssertEqual(AIMReaderView.place(anchor: "6-4-1", file: "chap6_section_3.html", in: index), "chap6_section_4.html#6-4-1",
+                       "the page reports its paragraph before the web view reports the page")
+        XCTAssertEqual(AIMReaderView.place(anchor: "9-9-9", file: "chap6_section_3.html", in: index), "chap6_section_3.html#9-9-9")
+        XCTAssertNil(AIMReaderView.place(anchor: "9-9-9", file: nil, in: index))
+    }
+
+    func testListsThatCarryTheirOwnNumberGetNoSecondMarker() {
+        XCTAssertTrue(AIMListStyle.css.contains("ol.ol.authored-marker { list-style-type: none !important;"))
+    }
+
     // MARK: FAR section HTML
 
     func testCFRSectionHTMLKeepsTablesLevelsAndFigures() throws {
@@ -172,5 +208,7 @@ final class AIMTextTests: XCTestCase {
         let old = #"{"number":"91.103","title":"Preflight action.","subpart":"B","paragraphs":["x"]}"#
         let s = try JSONDecoder().decode(CFRSection.self, from: Data(old.utf8))
         XCTAssertNil(s.html)
+        let doc = #"{"part":{"title":14,"part":"91","name":"x","recommended":true},"heading":"h","subparts":[],"sections":[\#(old)],"asOf":"2026-11-12","amendedOn":"2026-11-10","downloaded":0}"#
+        XCTAssertTrue(try JSONDecoder().decode(CFRDocument.self, from: Data(doc.utf8)).isStale, "builds 118 and 119 stored no parser version")
     }
 }

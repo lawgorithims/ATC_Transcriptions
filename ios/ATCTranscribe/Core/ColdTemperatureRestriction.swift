@@ -158,7 +158,10 @@ enum ColdTemperatureRestriction {
         ]
         for p in patterns {
             guard let m = PlateNoteParser.firstMatch(p, in: text), m.count >= 2 else { continue }
-            let name = m[1].trimmingCharacters(in: .whitespaces)
+            var words = m[1].split(separator: " ").map(String.init)
+            while let f = words.first, words.count > 1, ColdTemperatureAdvisor.isGlyphDebris(f) { words.removeFirst() }
+            while let l = words.last, words.count > 1, ColdTemperatureAdvisor.isGlyphDebris(l) { words.removeLast() }
+            let name = words.joined(separator: " ")
             let lower = name.lowercased()
             if lower == "local" || lower.hasSuffix(" local") || lower.isEmpty { continue }
             return name

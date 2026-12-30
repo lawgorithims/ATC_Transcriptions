@@ -97,6 +97,17 @@ private struct ActiveRecording: Codable {
 
     var isRecording: Bool { state == .recording }
 
+    /// Longer than one sampler tick, so by the time a second tap counts there has been a sample.
+    static let bounceGuardSec: TimeInterval = 3
+
+    /// Did this recording start so recently that another tap on REC is a bounce, not a decision?
+    /// A clock set backwards reads as "no", so it can never lock the button.
+    func justStarted(now: Date = Date()) -> Bool {
+        guard state == .recording, trail.isEmpty, let start = startedAt else { return false }
+        let elapsed = now.timeIntervalSince(start)
+        return elapsed >= 0 && elapsed < Self.bounceGuardSec
+    }
+
     /// A recording reloaded from disk after the app died, waiting for the pilot to resume or save it.
     /// nil in every other state.
     var recovered: RecoveredRecording? {
@@ -160,8 +171,8 @@ private struct ActiveRecording: Codable {
 
     /// The flight as it stands, WITHOUT stopping. The save sheet opens over a recording that is still
     /// running, so a mistaken tap on REC can be backed out of with nothing lost: the sampler, the
-    /// on-disk mirror and the accumulators are all untouched here. The flight actually logged comes
-    /// from `stopRecording` when the pilot taps Save. nil when not recording or nothing was caught.
+    /// on-disk mirror and the accumulators are all untouched here. This snapshot is what gets logged
+    /// if the pilot taps Save (see `AppModel.saveFlight`). nil when not recording or nothing was caught.
     func previewFlight() -> LoggedFlight? {
         guard state == .recording, let start = startedAt else { return nil }
         let flight = buildFlight(start: start, end: Date())

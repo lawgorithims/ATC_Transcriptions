@@ -1,21 +1,26 @@
 import SwiftUI
 
-/// "Rain, next hour" for any point on the map card: one sentence, a 60-minute intensity strip, and the
+/// "Precipitation, next hour" for any point on the map card: one sentence, a 60-minute intensity strip, and the
 /// two facts that say how much to trust it (radar time and the echo motion used).
 ///
-/// Lives in a `List`, so the body is a `Section`. Refreshes every `refreshSeconds` while visible — MRMS
-/// publishes every two minutes, and the service answers from cache until a new frame is out.
+/// Lives in a `List`, so the body is a `Section`. Refreshes every `refreshSeconds` while visible, and
+/// restates the minutes in between.
 struct RainNowcastSection: View {
     let coord: Coord
     @EnvironmentObject var model: AppModel
     @State private var result: RainNowcast.Result?
 
-    static let refreshSeconds: Double = 120
+    /// Bumped every minute so the body restates the result against the clock.
+    @State private var tick = Date()
+
+    /// The ownship poll's cadence. Each refresh is a ~1 MB frame, so faster only costs data.
+    static let refreshSeconds: Double = 300
 
     var body: some View {
         let p = model.palette
+        let _ = tick
         Section {
-            if let r = result {
+            if let r = result.flatMap({ RainNowcast.aged($0, now: Date()) }) {
                 content(r, p)
             } else {
                 HStack(spacing: 10) {
@@ -24,10 +29,11 @@ struct RainNowcastSection: View {
                 }
             }
         } header: {
-            Text("Rain, next hour")
+            Text("Precipitation, next hour")
         } footer: {
             Text(RainNowcastService.attribution
-                 + " Shows rain that is already on radar; it cannot see showers that have not formed yet.")
+                 + " Shows precipitation already on radar; it cannot see showers that have not formed yet."
+                 + " Radar cannot tell rain from snow, and light snow is often too weak to show.")
                 .font(.dsLabelS).foregroundStyle(p.textDim)
         }
         .task(id: UserPoint.token(coord)) { await poll() }
@@ -73,7 +79,11 @@ struct RainNowcastSection: View {
             let r = await model.rainNowcast(at: coord)
             guard !Task.isCancelled else { return }
             result = r
-            try? await Task.sleep(nanoseconds: UInt64(Self.refreshSeconds * 1e9))   // throws only on cancel
+            let next = Date().addingTimeInterval(Self.refreshSeconds)
+            while !Task.isCancelled, Date() < next {                     // bounded by `refreshSeconds`
+                tick = Date()
+                try? await Task.sleep(nanoseconds: 60 * 1_000_000_000)   // throws only on cancel
+            }
         }
     }
 
@@ -102,7 +112,7 @@ struct RainNowcastSection: View {
 }
 
 /// One bar per minute, height by reflectivity, colour by band; ticks at 15/30/45. Unknown minutes are
-/// left blank rather than drawn as dry.
+/// shaded grey, so they do not look dry.
 struct RainNowcastStrip: View {
     let samples: [RainNowcast.Sample]
     let palette: Palette
@@ -125,6 +135,10 @@ struct RainNowcastStrip: View {
         let w = size.width / CGFloat(n)
         let base = CGRect(x: 0, y: size.height - 1, width: size.width, height: 1)
         ctx.fill(Path(base), with: .color(palette.hairline))
+        for s in samples.prefix(n) where !s.known {                     // bounded by the horizon
+            let r = CGRect(x: CGFloat(s.minute) * w, y: 0, width: w, height: size.height - 1)
+            ctx.fill(Path(r), with: .color(palette.textDim.opacity(0.2)))
+        }
         for s in samples.prefix(n) where s.isRain {                     // bounded by the horizon
             // 20 dBZ → a third of the height, 55+ dBZ → full.
             let frac = min(1, max(0.33, CGFloat((s.dbz - 8) / 47)))

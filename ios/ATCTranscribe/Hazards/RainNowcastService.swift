@@ -13,7 +13,8 @@ import Foundation
 /// One answer needs two frames ~10 minutes apart over the SAME window — `fieldMotion` refuses windows of
 /// different geometry — so windows are decoded around a centre snapped to a 0.25° grid and cached by
 /// (frame, centre). Ownship keeps its centre until it leaves the window's inner box; on each refresh the previous
-/// newest frame is already in the cache, so steady-state cost is one frame per refresh: ~12 MB/hour.
+/// newest frame is already in the cache, so steady-state cost is one frame per refresh: ~14 MB/hour,
+/// or ~28 MB/hour with a card open on a point outside that window.
 ///
 /// NASA/JPL Power-of-Ten: the cache is a fixed-size ring (`maxCachedWindows`), the frame list is capped by
 /// the fetcher, the poll loop is the same cancellable, backed-off loop as `MRMSEchoTopService`, every
@@ -52,7 +53,10 @@ actor RainNowcastService {
 
     static let attribution = "Rain nowcast from NOAA/NWS MRMS radar, extrapolated. "
                            + "Not an official forecast."
-    static let maxCachedWindows = 6
+    /// Two places polled every 5 minutes, each needing its frames from now, 5 and 10 minutes ago, plus
+    /// the older baselines from start-up. At 6, and even at 8, a baseline was dropped just before it was
+    /// used and every poll downloaded two frames.
+    static let maxCachedWindows = 10
 
     /// One decoded window, tagged with the frame it came from and the centre it was cut around.
     private struct Cached {

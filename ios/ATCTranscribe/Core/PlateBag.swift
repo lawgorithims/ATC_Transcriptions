@@ -10,18 +10,34 @@ final class PlateBag: ObservableObject {
     @Published private(set) var job = Job(label: "", done: 0, total: 0, running: false)
     @Published private(set) var cachedBytes: Int64 = 0
     @Published private(set) var cachedCount: Int = 0
+    /// Saved plates from an earlier cycle that have not been downloaded again. Drives the notice in Downloads.
+    @Published private(set) var earlierCycleCount: Int = 0
 
     private var task: Task<Void, Never>?
     private var generation = 0          // bumped on every start/cancel so a stale run's tail writes are ignored
     private static let maxConcurrent = 4
 
-    init() { refreshCacheStats() }
+    init() {
+        refreshCacheStats()
+        Task { [weak self] in await self?.reconcileEarlierCycles() }
+    }
 
     var isRunning: Bool { job.running }
 
     func refreshCacheStats() {
         cachedBytes = PlateStore.cachedBytes()
         cachedCount = PlateStore.cachedCount()
+    }
+
+    /// Count the plates left behind by a cycle change and clear their old files, off the main actor.
+    func reconcileEarlierCycles() async {
+        earlierCycleCount = await Task.detached(priority: .utility) { PlateStore.reconcileEarlierCycles() }.value
+        refreshCacheStats()
+    }
+
+    func dismissEarlierCycleNotice() {
+        PlateStore.forgetEarlierCycles()
+        earlierCycleCount = 0
     }
 
     /// Download all plates for `airports` (deduped). `label` names the job for the UI. No-op while a
@@ -52,6 +68,7 @@ final class PlateBag: ObservableObject {
     func clearCache() {
         guard !isRunning else { return }
         PlateStore.clearAll()
+        earlierCycleCount = 0
         refreshCacheStats()
         job = Job(label: "Cache cleared", done: 0, total: 0, running: false)
     }

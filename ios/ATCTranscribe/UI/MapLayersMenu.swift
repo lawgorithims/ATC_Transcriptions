@@ -210,10 +210,12 @@ struct MapLayersPanel: View {
             layerToggle($model.rainNowcastEnabled, "Rain in the next hour", "cloud.drizzle", p,
                         id: "layer-rainnowcast")
             if model.rainNowcastEnabled {
-                Text("Reads NOAA MRMS radar, measures which way the rain is moving, and gives start "
-                     + "and stop times for the next hour at your position or any point you tap (US "
-                     + "only). Warns when rain is about to reach you. Costs about 1 MB each refresh "
-                     + "— roughly 12 MB an hour.")
+                Text("Reads NOAA MRMS radar, measures which way precipitation is moving, and gives "
+                     + "start and stop times for the next hour at your position or any point you tap "
+                     + "(US only). Each forecast is for a fixed point, so the banner warns you only "
+                     + "while you are parked or taxiing (under 40 kt). Radar cannot tell rain from "
+                     + "snow, and light snow is often too weak to show. Costs about 1 MB each refresh, "
+                     + "roughly 15 to 30 MB an hour while it is updating.")
                     .font(.dsLabelS).foregroundStyle(p.textDim)
                     .padding(.leading, 30)
                     .accessibilityIdentifier("layers-rainnowcast-note")

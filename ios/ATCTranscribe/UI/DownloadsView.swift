@@ -77,6 +77,7 @@ struct DownloadsView: View {
         .tint(p.accent)
         .task {
             warming = true
+            await bag.reconcileEarlierCycles()      // first: it is local, and the rest waits on the network
             _ = await library.warm()
             library.refreshCachedBytes()
             await lzLibrary.warm()
@@ -99,7 +100,8 @@ struct DownloadsView: View {
                                    size: size))
         .modifier(EntitlementDialog(capability: $upgradeNeeded))
         .onChange(of: bag.isRunning) { _, running in
-            if !running { Task { await refreshPlateStatus() } }   // a plate job finished → refresh region counts
+            // a plate job finished → refresh region counts, and what is still left from the earlier cycle
+            if !running { Task { await refreshPlateStatus(); await bag.reconcileEarlierCycles() } }
         }
         .confirmationDialog("Download region bundle?",
                             isPresented: Binding(get: { confirmRegion != nil },
@@ -507,10 +509,34 @@ struct DownloadsView: View {
                 Spacer()
                 plateCycleBadge
             }
+            if bag.earlierCycleCount > 0 { earlierPlatesRow }
             if bag.isRunning { plateProgressRow }
             ForEach(Procedures.regionNames, id: \.self) { plateRegionRow($0) }
         } header: { Text("Plates · approach charts (28-day cycle)") }
         footer: { Text("Approach plates download from the FAA on demand. A region covers hundreds of airports — a large download, best done on Wi-Fi.") }
+    }
+
+    /// Plates are filed by cycle, so a new cycle leaves every saved plate unopenable. Say so here,
+    /// before the pilot finds out in the air.
+    private var earlierPlatesRow: some View {
+        let p = model.palette
+        return HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(p.warn)
+            Text(Self.earlierPlatesNotice(bag.earlierCycleCount))
+                .font(.dsLabel).foregroundStyle(p.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("downloads-plates-earlier-cycle")
+            Spacer(minLength: 0)
+            Button("Dismiss") { bag.dismissEarlierCycleNotice() }
+                .font(.dsLabelS).buttonStyle(.borderless)
+                .accessibilityIdentifier("downloads-plates-earlier-dismiss")
+        }
+    }
+
+    nonisolated static func earlierPlatesNotice(_ n: Int) -> String {
+        n == 1
+            ? "1 saved plate is from an earlier cycle and cannot be opened. Download it again before flying without a signal."
+            : "\(n) saved plates are from an earlier cycle and cannot be opened. Download them again before flying without a signal."
     }
 
     private var plateCycleBadge: some View {

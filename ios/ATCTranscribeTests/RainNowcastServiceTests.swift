@@ -13,6 +13,8 @@ final class RainNowcastServiceTests: XCTestCase {
         var frames: [MRMSFrame]
         var payloads: [URL: Data]
         var failWith: Error?
+        func publish(_ f: [MRMSFrame]) { frames = f }
+
         private(set) var downloads = 0
         private(set) var listings = 0
 
@@ -119,6 +121,27 @@ final class RainNowcastServiceTests: XCTestCase {
         XCTAssertEqual(downloads, 2, "the second point sits inside the first window's inner box")
         let cached = await s.cachedWindowCount
         XCTAssertEqual(cached, 2)
+    }
+
+    /// Two places polled every five minutes for an hour cost one frame each per poll. The baseline from
+    /// ten minutes ago must still be in the ring, or every poll downloads two.
+    func testTwoPolledPlacesReuseTheirBaselineFrames() async {
+        let dryFrame = reflectivity(rainLon: nil)
+        let all = (0...40).map { frame(Double($0) * 2) }                 // every 2 min, 80 min back
+        let fetcher = ScriptedFetcher(frames: [], payloads: Dictionary(uniqueKeysWithValues: all.map { ($0.url, dryFrame) }))
+        var cfg = RainNowcastService.Config()
+        cfg.fetcher = fetcher
+        cfg.maxFrameAge = 2 * 3600                                       // the clock is fixed; frames advance
+        let fixed = now
+        let s = RainNowcastService(config: cfg, now: { fixed }, onOwnship: { _ in })
+        for poll in 0...12 {
+            let age = Double(60 - poll * 5)
+            await fetcher.publish(all.filter { fixed.timeIntervalSince($0.at) >= age * 60 })
+            _ = await s.nowcast(at: target)
+            _ = await s.nowcast(at: Coord(lat: 34, lon: -96))
+        }
+        let downloads = await fetcher.downloads
+        XCTAssertEqual(downloads, 2 * (13 + 2), "one per poll, plus a baseline for each of the first two")
     }
 
     func testOnlyOneFrameMeansPersistenceNotFailure() async {

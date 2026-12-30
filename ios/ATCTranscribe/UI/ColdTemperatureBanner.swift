@@ -17,8 +17,11 @@ struct ColdTemperatureBannerHost: View {
     var plateReady = true
     @ObservedObject var store: ColdTemperatureStore
     @EnvironmentObject var metars: MetarStore
+    /// Bumped every minute so the observation's age limit is checked again on screen.
+    @State private var tick = Date()
 
     var body: some View {
+        let _ = tick
         let advisory = store.advisory(for: procedure, airport: airport, metars: metars)
         Group {
             // A temperature that is still being fetched is not "unknown" — say nothing until it lands.
@@ -29,6 +32,15 @@ struct ColdTemperatureBannerHost: View {
             }
         }
         .task(id: "\(procedure.id)-\(plateReady)") { store.ensure(procedure) }
+        // A plate left up must notice the next METAR. `MetarStore` only sends a request once its own
+        // TTL has passed. Ends when the plate leaves the screen.
+        .task(id: "\(procedure.id)-\(airport)") {
+            while !Task.isCancelled {
+                fetch()
+                tick = Date()
+                try? await Task.sleep(nanoseconds: 60 * 1_000_000_000)   // throws only on cancel
+            }
+        }
         // Re-ask as each answer lands: the plate read first, then the field's METAR, then (only if the
         // field has no temperature) the stand-in stations.
         .onChange(of: store.info(for: procedure)) { _, new in

@@ -69,7 +69,7 @@ struct MapLibreChartView: UIViewRepresentable {
     var onSearchPoint: (CGPoint?) -> Void = { _ in }             // its screen-point → the SwiftUI pulsing overlay
     var mapCommand: MapCommandRequest? = nil                      // one-shot side-bar camera command (zoom / center)
     var onRenderStalled: () -> Void = {}                           // map drew 0 frames → host falls back to classic map
-    var onVisibleRegion: (MKMapRect) -> Void = { _ in }            // settle → host persists model.lastMapCamera
+    var onVisibleRegion: (MKMapRect, SavedMapCamera) -> Void = { _, _ in }   // settle → host persists model.lastMapCamera
     var renderMeter: MapRenderMeter? = nil                         // battery diagnostics: per-frame counter → map fps
     var globeProjection: Bool = false                             // DEV: emit projection:globe (inert on stock 6.27.0)
     var theme: AppTheme = .cockpit                                // map palette; re-applied LIVE (no remount)
@@ -272,16 +272,6 @@ struct MapLibreChartView: UIViewRepresentable {
         private static let baseNames: [ChartLayer: String] = [.sectional: "vfr", .ifrLow: "ifrlow",
                                                              .ifrHigh: "ifrhigh", .smartDark: "terrain"]
 
-        /// Web-Mercator latitude limit. Anything beyond this is not representable and makes mbgl::LatLng throw.
-        private static let maxMercatorLat = 85.05112878
-        private static func clampLat(_ v: Double) -> Double {
-            guard v.isFinite else { return 0 }
-            return min(maxMercatorLat, max(-maxMercatorLat, v))
-        }
-        private static func clampLon(_ v: Double) -> Double {
-            guard v.isFinite else { return 0 }
-            return min(180, max(-180, v))
-        }
         private var regionDebounce: DispatchWorkItem?  // coalesces a burst of region-settle events (pan/zoom)
         private var layer: ChartLayer = .sectional     // FAA base layer; drives ensureVisiblePacks
         private var appliedLayer: ChartLayer?          // last-applied — a change re-requests packs for the new layer
@@ -289,7 +279,7 @@ struct MapLibreChartView: UIViewRepresentable {
         private var declutterOn = false                                          // the pilot's declutter mask
         private var appliedToggles: String?            // last-applied toggle triple — a change re-runs refreshOverlays
         private var lastFocus: Coord?                  // search-recenter dedupe
-        var onVisibleRegion: ((MKMapRect) -> Void)?    // settle → host persists model.lastMapCamera (M7)
+        var onVisibleRegion: ((MKMapRect, SavedMapCamera) -> Void)?    // settle → host persists model.lastMapCamera (M7)
         private var restoreCamera: SavedMapCamera?     // pilot's last pan/zoom, restored once on first frame
         private var didFrame = false                   // one-shot: frame to camera/route/GPS once real data exists
         private var probeGen = 0                       // tap-identify generation guard (a newer tap supersedes)
@@ -545,33 +535,15 @@ struct MapLibreChartView: UIViewRepresentable {
         /// else the ownship/GPS — so the map auto-centers instead of stranding the pilot at continental scale.
         private func frameIfNeeded(on map: MLNMapView) {
             guard !didFrame else { return }
-            if let cam = restoreCamera, SavedMapCamera.cameraIsFresh(savedAt: cam.savedAt, now: Date()) {
-                // CLAMP (crash fix): MKCoordinateRegion(rect) reports a MERCATOR-midpoint center with an
-                // ARITHMETIC latitudeDelta, so reconstructing center ± delta/2 overshoots ±90° for any wide or
-                // latitude-asymmetric view (measured: a 24.5° span at sw 60/ne 85 already yields ne 90.15).
-                // MLNCoordinateBounds is an unvalidated C struct and MLNMapView does not catch, so the
-                // out-of-range value reaches mbgl::LatLng, throws std::domain_error, and terminates the app —
-                // reachable on the SHIPPED flat map by pinch-out → tab switch (the map is rebuilt and restores).
-                let r = cam.region
-                let sw = CLLocationCoordinate2D(
-                    latitude: Self.clampLat(r.center.latitude - r.span.latitudeDelta / 2),
-                    longitude: Self.clampLon(r.center.longitude - r.span.longitudeDelta / 2))
-                let ne = CLLocationCoordinate2D(
-                    latitude: Self.clampLat(r.center.latitude + r.span.latitudeDelta / 2),
-                    longitude: Self.clampLon(r.center.longitude + r.span.longitudeDelta / 2))
-                assert(sw.latitude <= ne.latitude, "restore: inverted latitude bounds")
-                assert(CLLocationCoordinate2DIsValid(sw) && CLLocationCoordinate2DIsValid(ne),
-                       "restore: invalid restored bounds")
-                map.setVisibleCoordinateBounds(MLNCoordinateBounds(sw: sw, ne: ne), animated: false)
+            // Center and zoom, never `setVisibleCoordinateBounds` (see `SavedMapCamera.Pose`). The pose is
+            // also range-checked there: an out-of-range coordinate makes mbgl::LatLng throw and ends the app.
+            if let cam = restoreCamera, SavedMapCamera.cameraIsFresh(savedAt: cam.savedAt, now: Date()),
+               let pose = cam.restorePose(viewSize: map.bounds.size) {
+                map.setCenter(pose.coordinate, zoomLevel: pose.zoom, animated: false)
                 didFrame = true; return
             }
-            if inRoute.count >= 2 {
-                let lats = inRoute.map(\.latitude), lons = inRoute.map(\.longitude)
-                guard let a = lats.min(), let b = lats.max(), let c = lons.min(), let d = lons.max() else { return }
-                map.setVisibleCoordinateBounds(MLNCoordinateBounds(sw: .init(latitude: a, longitude: c),
-                                                                   ne: .init(latitude: b, longitude: d)),
-                                               edgePadding: UIEdgeInsets(top: 80, left: 60, bottom: 80, right: 60),
-                                               animated: false, completionHandler: nil)
+            if let pose = SavedMapCamera.routePose(inRoute, viewSize: map.bounds.size, onGlobe: globeProjection) {
+                map.setCenter(pose.coordinate, zoomLevel: pose.zoom, animated: false)
                 didFrame = true; return
             }
             if let own = inOwnship {
@@ -654,7 +626,8 @@ struct MapLibreChartView: UIViewRepresentable {
             } else if let c = pendingRouteFirst {
                 m.setCenter(c, zoomLevel: 7.0, animated: false)
             } else {
-                m.setCenter(CLLocationCoordinate2D(latitude: 39, longitude: -96), zoomLevel: 3.2, animated: false)
+                let us = SavedMapCamera.launchPose
+                m.setCenter(us.coordinate, zoomLevel: us.zoom, animated: false)
             }
             m.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap(_:))))
             m.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:))))
@@ -878,6 +851,7 @@ struct MapLibreChartView: UIViewRepresentable {
             updateHolds(inHolds, on: mapView)
             updateTrack(trackCoords, on: mapView)
             updateRadar(inRadarTemplate, on: mapView)
+            updateWxTrend(inWxTrend, on: mapView)
             ensureVisiblePacks(mapView)
             refreshOverlays(mapView)
             frameIfNeeded(on: mapView)           // frame now if route/GPS/camera arrived before the style loaded
@@ -902,7 +876,16 @@ struct MapLibreChartView: UIViewRepresentable {
             regionDebounce?.cancel()
             let work = DispatchWorkItem { [weak self, weak mapView] in
                 guard let self, let mapView else { return }
-                self.onVisibleRegion?(Coordinator.visibleMapRect(mapView))  // host saves model.lastMapCamera (M7)
+                let c = mapView.centerCoordinate, zoom = mapView.zoomLevel
+                let lon = c.longitude.isFinite ? c.longitude.remainder(dividingBy: 360) : 0   // may be unwrapped
+                let center = CLLocationCoordinate2D(latitude: c.latitude, longitude: lon)
+                let rect = Coordinator.visibleMapRect(mapView)
+                // The pilot has moved off the launch view: that is the framing now. Without this, the save
+                // below would come back as a "restore" and could pull the map back mid-pan.
+                if !SavedMapCamera.isLaunchPose(.init(center: Coord(lat: c.latitude, lon: lon), zoom: zoom)) {
+                    self.didFrame = true
+                }
+                self.onVisibleRegion?(rect, SavedMapCamera(center: center, zoom: zoom, visible: rect, now: Date()))
                 self.ensureVisiblePacks(mapView)
                 self.refreshOverlays(mapView)
             }
@@ -978,7 +961,7 @@ struct MapLibreChartView: UIViewRepresentable {
         /// cache that restored our runtime layers (leaving dangling ids). "faa" is intentionally excluded — it
         /// lives in the base style JSON and is re-managed by ensureVisiblePacks. Bounded loops, >=2 asserts.
         private func clearManagedStyle(_ style: MLNStyle) {
-            let layers = ["plate-raster", "ownship-sym", "accuracy-fill", "accuracy-line", "traffic-sym",
+            let layers = ["plate-raster", "ownship-sym", "accuracy-fill", "accuracy-line", "traffic-sym", "wxtrend-sym",
                           "route-wpt-spd", "route-wpt-alt", "route-wpt-sym",
                           "hold-line", "route-line", "route-glide-gap-line", "track-line",
                           "wxradar-layer", "lz-glide-line", "lz-layer", "avoid-layer",
@@ -991,7 +974,7 @@ struct MapLibreChartView: UIViewRepresentable {
             for id in layers where style.layer(withIdentifier: id) != nil {          // bounded (rule 2)
                 if let l = style.layer(withIdentifier: id) { style.removeLayer(l) }
             }
-            let sources = ["plate", "ownship", "accuracy", "traffic", "route-wpt", "holds", "route",
+            let sources = ["plate", "ownship", "accuracy", "traffic", "wxtrend", "route-wpt", "holds", "route",
                            "route-glide-gap", "track",
                            "wxradar", "lz", "avoid", "lz-glide", "lz-energy", "tfr-labels", "tfr",
                            "storm-labels", "storm-arrow", "storm",
@@ -1179,13 +1162,18 @@ struct MapLibreChartView: UIViewRepresentable {
             layer.textOffset = NSExpression(forConstantValue: NSValue(cgVector: CGVector(dx: 0, dy: 1.1)))
             layer.textOptional = NSExpression(forConstantValue: true)
             layer.minimumZoomLevel = 4.5
-            style.addLayer(layer)
+            // Under traffic and ownship: a weather marker must never cover an airplane.
+            if let traffic = style.layer(withIdentifier: "traffic-sym") {
+                style.insertLayer(layer, below: traffic)
+            } else {
+                style.addLayer(layer)
+            }
         }
 
         /// Push the current set of deteriorating stations onto the map.
         private var appliedWxTrend: [WxTrendPin] = []
         func updateWxTrend(_ results: [WxTrendPin], on map: MLNMapView) {
-            guard let style = map.style else { return }
+            guard serverPort > 0, let style = map.style else { return }   // never into the bootstrap style
             guard results != appliedWxTrend || style.source(withIdentifier: "wxtrend") == nil else { return }
             appliedWxTrend = results
             setupWxTrendLayer(style)
@@ -2502,7 +2490,7 @@ struct MapLibreChartView: UIViewRepresentable {
         /// BELOW the vector overlays. The tile URL rolls over ~every 10 min → remove/re-add the source when the
         /// template changes (or is cleared). Signature-gated so an unchanged template is a no-op per tick.
         func updateRadar(_ template: String?, on map: MLNMapView) {
-            guard let style = map.style else { return }
+            guard serverPort > 0, let style = map.style else { return }   // never into the bootstrap style
             guard appliedRadarTemplate == nil || appliedRadarTemplate! != template else { return }  // unchanged
             appliedRadarTemplate = .some(template)
             if let l = style.layer(withIdentifier: "wxradar-layer") { style.removeLayer(l) }
@@ -2642,6 +2630,8 @@ struct MapLibreChartView: UIViewRepresentable {
 
         private var lastOwnship: CLLocationCoordinate2D?
         private var lastOwnCourse: Double?
+        /// The last usable course, held through a gap in it while the fix goes on. nil draws a dot.
+        private var heldOwnCourse: Double?
         private var lastOwnAccuracy: Double?
         private var lastOwnIntegrity: GPSIntegrityState = .unknown
         private var lastOwnSpeedKt: Double?
@@ -2677,13 +2667,14 @@ struct MapLibreChartView: UIViewRepresentable {
 
         /// A single static ownship marker (no pulsing showsUserLocation dot — we render our own). The SF
         /// "airplane" glyph draws nose-EAST, so rot = course - 90 to make the nose point along the heading.
+        /// With no course it holds the last one, or draws a dot: rot 0 would claim a 090 heading.
         func updateOwnship(_ coord: CLLocationCoordinate2D?, course: Double?,
                            accuracyM: Double? = nil, integrity: GPSIntegrityState = .unknown,
                            on map: MLNMapView) {
             lastOwnship = coord; lastOwnCourse = course
             lastOwnAccuracy = accuracyM; lastOwnIntegrity = integrity; lastOwnSpeedKt = inOwnSpeedKt
             guard let coord else {                                       // no fix → hide symbol AND ring
-                ownMotion.reset()
+                ownMotion.reset(); heldOwnCourse = nil
                 stopOwnshipDisplayLink()
                 lastDrawnOwnship = nil; lastDrawnCourse = nil
                 appliedOwnSig = "nil"
@@ -2697,6 +2688,7 @@ struct MapLibreChartView: UIViewRepresentable {
             // applied to the airplane too, so the symbol could only move in 12 m steps and could only
             // turn in 3° steps. The ring keeps its dead band below; the symbol is one point feature
             // and costs nothing, so it is free to move whenever it has moved.
+            if let course { heldOwnCourse = course }
             ownMotion.ingest(Coord(lat: coord.latitude, lon: coord.longitude),
                              trackDeg: course, speedKt: lastOwnSpeedKt, at: Date())
             startOwnshipDisplayLink()
@@ -2722,20 +2714,21 @@ struct MapLibreChartView: UIViewRepresentable {
             // idle case to zero work. The course is in the test too: a turn moves the symbol's glyph
             // without moving its position.
             let moved = lastDrawnOwnship.map { Geo.nmBetween($0, here) >= 0.00027 } ?? true   // ~0.5 m
-            let turned = lastDrawnCourse != lastOwnCourse
+            let turned = lastDrawnCourse != heldOwnCourse
             // The image is in the test as well: an integrity change, or a new shape from Settings,
             // must reach a parked airplane that is neither moving nor turning.
             let iconStyle = OwnshipIconStyle.current
-            let img = Self.ownshipImageName(lastOwnIntegrity, style: iconStyle)
+            let img = Self.ownshipImageName(lastOwnIntegrity, style: iconStyle, directional: heldOwnCourse != nil)
             guard moved || turned || img != lastDrawnOwnImg else { return }
             if img != lastDrawnOwnImg, let style = map.style, style.image(forName: img) == nil {
-                style.setImage(ChartMapView.Coordinator.ownPlane(for: lastOwnIntegrity, style: iconStyle),
+                style.setImage(ChartMapView.Coordinator.ownPlane(for: lastOwnIntegrity, style: iconStyle,
+                                                                 directional: heldOwnCourse != nil),
                                forName: img)
             }
-            lastDrawnOwnship = here; lastDrawnCourse = lastOwnCourse; lastDrawnOwnImg = img
+            lastDrawnOwnship = here; lastDrawnCourse = heldOwnCourse; lastDrawnOwnImg = img
             let f = MLNPointFeature()
             f.coordinate = CLLocationCoordinate2D(latitude: here.lat, longitude: here.lon)
-            f.attributes = ["rot": (lastOwnCourse.map { $0 - 90 } ?? 0),
+            f.attributes = ["rot": (heldOwnCourse.map { $0 - 90 } ?? 0),
                             "img": img]
             src.shape = f
         }
@@ -2775,11 +2768,13 @@ struct MapLibreChartView: UIViewRepresentable {
         private var lastBandSlideAt: Coord?
 
         /// Symbol name matching the images registered in `setupDynamicLayers`.
-        private static func ownshipImageName(_ state: GPSIntegrityState, style: OwnshipIconStyle) -> String {
+        private static func ownshipImageName(_ state: GPSIntegrityState, style: OwnshipIconStyle,
+                                             directional: Bool) -> String {
+            let shape = directional ? style.rawValue : "dot"
             switch state {
-            case .degraded:             return "own-ship-\(style.rawValue)-degraded"
-            case .unreliable, .suspect: return "own-ship-\(style.rawValue)-suspect"
-            case .unknown, .nominal:    return "own-ship-\(style.rawValue)"
+            case .degraded:             return "own-ship-\(shape)-degraded"
+            case .unreliable, .suspect: return "own-ship-\(shape)-suspect"
+            case .unknown, .nominal:    return "own-ship-\(shape)"
             }
         }
 
@@ -2997,7 +2992,7 @@ struct MapLibreChartView: UIViewRepresentable {
         /// hack (the layer covers the context labels via z-order, yet stays BELOW ownship/traffic).
         func updatePlate(_ s: PlateOverlayState?, on map: MLNMapView) {
             plateState = s
-            guard let style = map.style else { return }
+            guard serverPort > 0, let style = map.style else { return }   // never into the bootstrap style
             assert(Thread.isMainThread, "updatePlate off the main thread")
             guard let s else {
                 if let l = style.layer(withIdentifier: "plate-raster") { style.removeLayer(l) }
@@ -3025,7 +3020,8 @@ struct MapLibreChartView: UIViewRepresentable {
                 // Insert BELOW traffic/ownship so the 70%-opaque plate never washes out the ownship chevron
                 // (MK draws annotations above overlays; without this the port inverts that safety-critical order).
                 // Still above nav/airway/airspace labels (created earlier), so it covers the context labels.
-                if let above = style.layer(withIdentifier: "traffic-sym") {
+                // Below the weather markers too, which sit just under the traffic.
+                if let above = style.layer(withIdentifier: "wxtrend-sym") ?? style.layer(withIdentifier: "traffic-sym") {
                     style.insertLayer(layer, below: above)
                 } else {
                     style.addLayer(layer)
@@ -3284,10 +3280,13 @@ struct MapLibreChartScreen: View {
     @State private var probe: MapProbeResult?           // the tapped object(s) → object card sheet
 
     private var ownship: CLLocationCoordinate2D? {
-        let c = model.stratuxGPS?.coordinate ?? deviceCoord
+        let c = model.trustedStratuxOwnship ?? deviceCoord
         return c.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
     }
-    private var ownshipCourse: Double? { model.stratuxGPS?.coordinate == nil ? deviceCourse : nil }
+    private var ownshipCourse: Double? {
+        OwnshipMotion.symbolCourse(stratuxTrusted: model.stratuxOwnshipTrusted, stratux: model.freshStratuxGPS,
+                                   deviceCourse: deviceCourse)
+    }
 
     /// Only substitute the demo corridor when there's genuinely NO plan. A real filed plan wins even if it
     /// resolves to <2 legs — updateRoute then draws no line (count>=2 guard) rather than fabricating a
