@@ -28,12 +28,14 @@ enum ATCInstructionParser {
         guard tokens.count >= 2 else { return nil }
         assert(tokens.count <= ATCCommandParser.maxTokens, "tokenizer exceeded its cap")
         var scoped = tokens
+        var ownFrom = 0
         if let addressee {
             guard let (range, after) = ATCCommandParser.ownshipSegment(tokens, addressee: addressee) else { return nil }
+            ownFrom = after
             guard ATCCommandParser.efbClauseOpens(tokens, from: after) else { return nil }
             scoped = Array(tokens[range])
         }
-        guard !ATCCommandParser.containsRetraction(scoped) else { return nil }
+        guard !ATCCommandParser.retractedAfter(normalized, token: ownFrom) else { return nil }
         return parseNumeric(scoped, asr: asr, snap: snap)
     }
 

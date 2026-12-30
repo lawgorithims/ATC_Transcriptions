@@ -63,7 +63,7 @@ struct VectorProcedureChart: Equatable {
     /// share one arc implementation — a second one would drift.
     static func build(legs: [CIFPLeg], airport: String, procedureName: String, kind: String,
                       runwayThresholds: (from: Coord, to: Coord, designator: String)? = nil,
-                      arcInterior: (Coord, Coord, Coord) -> [Coord] = ProcedureRoute.arcPoints)
+                      arcInterior: (Coord, Coord, Coord, String) -> [Coord] = ProcedureRoute.arcPoints)
         -> VectorProcedureChart {
         var primitives: [Primitive] = []
         var track: [Coord] = []
@@ -104,7 +104,7 @@ struct VectorProcedureChart: Equatable {
             if leg.legType == "AF" || leg.legType == "RF", let from = track.last {
                 let centre = leg.legType == "RF" ? leg.arcCentre
                                                  : NavDatabase.resolve(leg.recommendedNavaid, near: c)
-                if let centre { track += arcInterior(from, c, centre) }
+                if let centre { track += arcInterior(from, c, centre, leg.turnDirection) }
             }
             track.append(c)
             extent.append(c)

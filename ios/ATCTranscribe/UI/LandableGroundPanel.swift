@@ -89,12 +89,18 @@ struct LandableGroundPanelView: View {
         guard let here = model.presentPosition else { return }
         let readout = GPSReadout.merge(stratux: model.freshStratuxGPS, device: model.deviceLocation.fix)
         guard let alt = readout.altitudeFtMSL, alt.isFinite else { return }
+        let groundFt = controller.energyFieldSnapshot != nil
+            ? TerrainElevation.shared.sampleElevationFt(at: c.centre) : nil
+        guard let groundFt else {
+            model.say("The ground elevation there is not known, so a glide cannot be planned.",
+                      icon: "mountain.2", tone: .warn)
+            return
+        }
         let wind = Self.descentWind(model.windAloft, at: here, altitudeFtMSL: alt)
         let others = candidates.filter { $0 != c }
         let plan = LZGlidePlanner.plan(
             from: here, altitudeFtMSL: alt,
-            groundElevationFt: controller.energyFieldSnapshot != nil
-                ? TerrainElevation.shared.sampleElevationFt(at: c.centre) : nil,
+            groundElevationFt: groundFt,
             candidate: c, alternatives: others,
             glideRatio: model.selectedAircraft?.glideRatio ?? NearestAirports.defaultGlideRatio,
             bestGlideKts: Double(model.selectedAircraft?.bestGlideKts ?? 65),

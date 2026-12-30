@@ -253,20 +253,26 @@ struct AccountAPI: Sendable {
 
         guard let http = response as? HTTPURLResponse else { throw AccountError.badResponse }
 
-        if http.statusCode == 401 { throw AccountError.unauthorized }
-
-        guard (200..<300).contains(http.statusCode) else {
-            // Show the server's own message rather than a status code — see `APIFailure`; these
-            // strings are written for the pilot.
-            let message = (try? Self.decoder.decode(APIFailure.self, from: data))?.error
-            throw AccountError.message(message ?? "Something went wrong (\(http.statusCode)).")
-        }
+        if let failure = Self.failure(status: http.statusCode, data: data, hadToken: token != nil) { throw failure }
 
         do {
             return try Self.decoder.decode(T.self, from: data)
         } catch {
             throw AccountError.badResponse
         }
+    }
+
+    /// What a response status means, or nil for success.
+    ///
+    /// Only a request that CARRIED a session can lose one. A 401 on sign-in is a wrong password, and
+    /// "you have been signed out" is the wrong thing to say about it.
+    static func failure(status: Int, data: Data, hadToken: Bool) -> AccountError? {
+        guard !(200..<300).contains(status) else { return nil }
+        if status == 401, hadToken { return .unauthorized }
+        // Show the server's own message rather than a status code — see `APIFailure`; these strings are
+        // written for the pilot.
+        let message = (try? decoder.decode(APIFailure.self, from: data))?.error
+        return .message(message ?? "Something went wrong (\(status)).")
     }
 
     /// `Date.toISOString()` on the server emits fractional seconds, which `.iso8601` does not parse.

@@ -16,23 +16,17 @@ import Foundation
 /// and offered no Activate button for any of its published approaches.
 enum AirportKey {
 
-    /// The US ICAO prefixes. NOT only K: Alaska is PA, Hawaii PH, Guam PG, Puerto Rico and the Virgin
-    /// Islands TJ/TI, plus the Pacific PM/PO/PW. Stripping only a leading K left PANC, PHNL, PGUM and
-    /// TJSJ resolving to nothing.
-    private static let icaoPrefixes = ["K", "PA", "PH", "PG", "PM", "PO", "PW", "TJ", "TI"]
-
     /// `(asGiven, alternate)` — the identifier as supplied, and the other form to try if it misses.
     /// The two are equal when there is no alternate, which is the caller's signal not to query twice.
     ///
-    /// Only a 4-character identifier is split, and only when at least two characters remain: "K0A9"
-    /// yields ("K0A9", "0A9"), while "BOS" and "ABCDE" yield themselves.
+    /// ⚠️ ONLY A K CODE IS "PREFIX + FAA CODE". Dropping a two-letter prefix turned PANC into "NC", and
+    /// the field is ANC: 309 of the 417 airports whose ICAO code does not start with K came out wrong,
+    /// so their alternate minimums read as "not listed". Those pairs are now read from the airport
+    /// table, in both directions, and a code the table does not know has no alternate.
     static func forms(_ ident: String) -> (asGiven: String, alternate: String) {
         let s = ident.trimmingCharacters(in: .whitespaces).uppercased()
-        guard s.count == 4 else { return (s, s) }
-        for p in icaoPrefixes where s.hasPrefix(p) && s.count - p.count >= 2 {
-            return (s, String(s.dropFirst(p.count)))
-        }
-        return (s, s)
+        if s.count == 4, s.hasPrefix("K") { return (s, String(s.dropFirst())) }
+        return (s, AirportData.pairedIdent(s) ?? s)
     }
 
     /// Run `lookup` on the identifier as given, and only if that finds nothing, on the alternate form.

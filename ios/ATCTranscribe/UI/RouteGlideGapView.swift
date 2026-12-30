@@ -9,7 +9,7 @@ struct RouteGlideGapView: View {
     @EnvironmentObject var model: AppModel
 
     private var p: Palette { model.palette }
-    private var tas: Double? { model.selectedAircraft?.cruiseKts.map(Double.init) }
+    private var tas: Double? { model.selectedAircraft?.usableCruiseKts }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -66,8 +66,7 @@ struct RouteGlideGapView: View {
     private func gapList(_ r: RouteGlideExposure.Result) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             ForEach(Array(r.gaps.sorted { $0.lengthNm > $1.lengthNm }.prefix(5).enumerated()), id: \.offset) { _, g in
-                Text("NM \(Int(g.fromNm.rounded()))–\(Int(g.toNm.rounded())) along the route · "
-                     + "\(Int(g.lengthNm.rounded())) NM\(tas.map { " · \(Int((g.lengthNm / $0 * 60).rounded())) min" } ?? "")")
+                Text(Self.gapRow(fromNm: g.fromNm, toNm: g.toNm, tas: tas))
                     .font(.system(.caption, design: .monospaced)).foregroundStyle(p.text)
             }
             Text(model.showRouteGlideGaps
@@ -77,6 +76,14 @@ struct RouteGlideGapView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 2)
         }
+    }
+
+    /// One gap: where it is, how long, and the minutes when there is a speed to work them out from.
+    static func gapRow(fromNm: Double, toNm: Double, tas: Double?) -> String {
+        let nm = toNm - fromNm
+        var s = "NM \(Int(fromNm.rounded()))–\(Int(toNm.rounded())) along the route · \(Int(nm.rounded())) NM"
+        if let tas, tas > 0 { s += " · \(Int((nm / tas * 60).rounded())) min" }
+        return s
     }
 
     static func percent(_ f: Double) -> String { "\(Int((f * 100).rounded()))%" }

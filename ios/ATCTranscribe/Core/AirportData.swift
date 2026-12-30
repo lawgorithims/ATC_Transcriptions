@@ -43,7 +43,25 @@ enum AirportData {
     static func reopenForTests() {
         if let h = dbHandle { sqlite3_close(h) }
         dbHandle = open()
+        identPairs = readIdentPairs()
     }
+
+    /// FAA code ↔ ICAO code for every airport whose ICAO code does not start with K, both ways. These
+    /// cannot be worked out from the letters (ANC is PANC, but BET is PABE), so they are read.
+    private static var identPairs: [String: String] = readIdentPairs()
+    private static func readIdentPairs() -> [String: String] {
+        let rows = query("SELECT ident, icao FROM airport WHERE icao<>'' AND icao NOT LIKE 'K%' AND ident<>icao") {
+            (faa: text($0, 0).uppercased(), icao: text($0, 1).uppercased())
+        }
+        var out: [String: String] = [:]
+        for r in rows where !r.faa.isEmpty { out[r.icao] = r.faa }         // bounded by `query`'s row cap
+        // A code that is already some field's ICAO code keeps that meaning.
+        for r in rows where !r.faa.isEmpty && out[r.faa] == nil { out[r.faa] = r.icao }
+        return out
+    }
+
+    /// The other identifier of an airport outside the K codes, or nil when the table has no such pair.
+    static func pairedIdent(_ ident: String) -> String? { identPairs[ident] }
 
     /// NASR keys airports by FAA identifier ("DFW"), not ICAO ("KDFW"). Look up both.
     ///
@@ -62,19 +80,14 @@ enum AirportData {
     /// `airport(_:)` always matched `icao` directly and so was never affected; the runway, runway-end
     /// and frequency queries keyed on `ident` alone and were. They now resolve through the airport table
     /// first, which is the only authority on the pairing.
-    private static let icaoPrefixes = ["K", "PA", "PH", "PG", "PM", "PO", "PW", "TJ", "TI"]
     private static func keys(_ ident: String) -> (String, String) {
         let s = ident.uppercased()
-        guard s.count == 4 else { return (s, s) }
-        for p in icaoPrefixes where s.hasPrefix(p) && s.count - p.count >= 2 {
-            return (s, String(s.dropFirst(p.count)))
-        }
-        return (s, s)
+        guard s.count == 4, s.hasPrefix("K") else { return (s, s) }
+        return (s, String(s.dropFirst()))
     }
 
     /// The FAA identifier the runway and frequency tables are keyed by, resolved through the airport
-    /// table's own `icao` column. Falls back to the prefix guess when the field is not in the table, so
-    /// a lookup is never worse than it was.
+    /// table's own `icao` column. Falls back to dropping a leading K when the field is not in the table.
     static func faaIdent(_ ident: String) -> (String, String) {
         let (a, b) = keys(ident)
         guard a != b || a.count == 4 else { return (a, b) }

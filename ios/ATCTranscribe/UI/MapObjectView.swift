@@ -104,8 +104,8 @@ struct MapObjectView: View {
         .fullScreenCover(item: $plate) { proc in
             PlateViewer(procedure: proc, airport: plateAirport, palette: model.palette, deviceLocation: model.deviceLocation,
                         minimaStore: model.minima,
-                        onSendToMap: { url in
-                            let shown = model.overlayPlate(proc, airport: plateAirport, pdf: url)
+                        onSendToMap: { chart, url in
+                            let shown = model.overlayPlate(chart, airport: plateAirport, pdf: url)
                             plate = nil              // the viewer covers the map and any message about it
                             if shown { onClose() }   // and the panel, so the map (with the plate) is visible
                         },
@@ -689,10 +689,9 @@ struct MapObjectView: View {
                 ForEach(m.entries) { entry in alternateMinimaRow(entry, in: m) }
                 if let all = m.footnotes[0], !all.isEmpty { alternateMinimaNote(all) }
             } else {
-                // Absent from the booklet IS the answer, and a favourable one — it must never read as
-                // a parse failure.
-                alternateMinimaNote("Not listed — standard alternate minimums apply: 600-2 with a "
-                                    + "precision approach, 800-2 without.")
+                // The FAA index names this booklet only for the fields it lists, so a field that was not
+                // found is one the app could not match. It is never "standard minimums apply".
+                alternateMinimaNote(AlternateMinimaStore.unmatchedNote, tint: model.palette.warn)
             }
         }
     }

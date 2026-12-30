@@ -60,25 +60,47 @@ struct PDFKitView: UIViewRepresentable {
     var showTraffic: Bool = false
 
     func makeCoordinator() -> State { State() }
-    final class State { var loadedURL: URL?; var signature = ""; var markers: [PDFAnnotation] = [] }
+    final class State: NSObject {
+        var loadedURL: URL?; var signature = ""; var markers: [PDFAnnotation] = []
+
+        func watchZoom(_ v: PDFView) {
+            NotificationCenter.default.addObserver(self, selector: #selector(scaleChanged(_:)),
+                                                   name: .PDFViewScaleChanged, object: v)
+        }
+
+        /// PDFKit stops at 5x while it fits the page itself. Once the pilot has zoomed, let it go to 8x.
+        @MainActor @objc private func scaleChanged(_ note: Notification) {
+            guard let v = note.object as? PDFView, !v.autoScales, v.maxScaleFactor < 8 else { return }
+            v.minScaleFactor = 0.2
+            v.maxScaleFactor = 8
+        }
+    }
 
     func makeUIView(context: Context) -> PDFView {
         let v = PDFView()
-        v.autoScales = true                       // fit-to-width, then free pinch-zoom
         v.displayMode = .singlePageContinuous
         v.displayDirection = .vertical
         v.backgroundColor = .black
-        v.minScaleFactor = 0.2
-        v.maxScaleFactor = 8
-        v.document = PDFDocument(url: url)
+        context.coordinator.watchZoom(v)
+        Self.show(PDFDocument(url: url), in: v)
         context.coordinator.loadedURL = url
         applyMarkers(v, context.coordinator)
         return v
     }
 
+    /// Put `document` on screen fitted to the view's width, free to pinch from there.
+    ///
+    /// No zoom limits here: setting either one turns `autoScales` off, and the plate then opened at a
+    /// fixed size. `autoScales` is set again for every document, because a pinch also turns it off and the
+    /// next chart would keep that scale.
+    static func show(_ document: PDFDocument?, in v: PDFView) {
+        v.document = document
+        v.autoScales = true
+    }
+
     func updateUIView(_ v: PDFView, context: Context) {
         if context.coordinator.loadedURL != url {
-            v.document = PDFDocument(url: url)
+            Self.show(PDFDocument(url: url), in: v)
             context.coordinator.loadedURL = url
             context.coordinator.signature = ""; context.coordinator.markers = []
         }
@@ -133,7 +155,9 @@ struct PlateViewer: View {
     /// Observed directly for the same reason: a change inside `AppModel.minima` does not redraw a view
     /// that only observes `AppModel`, so the Minima button would never appear once the parse finished.
     @ObservedObject var minimaStore: MinimaStore
-    var onSendToMap: ((URL) -> Void)? = nil
+    /// Given the chart ON SCREEN and its page. The chart is passed, not left to the caller: after a flip
+    /// it is no longer the one the viewer was opened with, and the placement on the map follows the chart.
+    var onSendToMap: ((AirportProcedure, URL) -> Void)? = nil
     var onClose: () -> Void
 
     @EnvironmentObject var model: AppModel
@@ -142,6 +166,7 @@ struct PlateViewer: View {
     @State private var loading = true
     @State private var showOverlay = true                  // show ownship/traffic by default on a georef'd plate
     @State private var showMinima = false
+    @State private var showCannotPlace = false
     /// The plate FLIPPED to, or nil while the injected one is showing. See `flipPartner`.
     @State private var flipped: AirportProcedure?
     /// ITEM 11, finally paying off: showing the VECTOR chart instead of the raster page.
@@ -170,6 +195,9 @@ struct PlateViewer: View {
     }
 
     private var georef: PlateGeorefEntry? { PlateGeoref.lookup(pdf: current.pdf) }
+
+    /// Charts drawn to scale, where a missing map position is worth explaining rather than hiding.
+    static func expectsMapPosition(_ p: AirportProcedure) -> Bool { p.code == "APD" || p.category == .approach }
 
     /// The vector chart for the plate on screen, when its geometry is coded.
     ///
@@ -383,15 +411,24 @@ struct PlateViewer: View {
                     ToolbarItem(placement: .primaryAction) { flipButton(partner) }
                 }
                 // Overlay-on-map is georef-only (the placement is not manually adjustable), so the
-                // action is hidden for schematic plates (SIDs/STARs/minimums) with no georeference.
+                // action is hidden for schematic plates (SIDs/STARs/minimums) with no georeference. An
+                // approach plate or airport diagram usually has one, so for those the button stays and says why.
                 // Airport diagrams reach this now that the table carries them — which is the whole
                 // point: the surface chart is the one a pilot reads while the aircraft is moving.
-                if let onSendToMap, let url, georef != nil {
+                if let onSendToMap, let url, georef != nil || Self.expectsMapPosition(current) {
                     ToolbarItem(placement: .primaryAction) {
-                        Button { onSendToMap(url) } label: { Label("Overlay on map", systemImage: "map") }
+                        Button {
+                            if georef != nil { onSendToMap(current, url) } else { showCannotPlace = true }
+                        } label: { Label("Overlay on map", systemImage: "map") }
+                            .tint(georef != nil ? palette.accent : palette.textDim)
                             .accessibilityIdentifier("plate-overlay-map")
                     }
                 }
+            }
+            .alert("Cannot overlay this chart", isPresented: $showCannotPlace) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("There is no map position for \(current.name), so it cannot be placed on the map.")
             }
         }
         .tint(palette.accent)

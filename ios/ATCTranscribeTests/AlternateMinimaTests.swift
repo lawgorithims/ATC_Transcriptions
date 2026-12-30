@@ -74,9 +74,8 @@ final class AlternateMinimaTests: XCTestCase {
         XCTAssertEqual(m.footnotes[3], "NA when local weather not available.")
     }
 
-    func testAnAirportNotListedMeansStandard() {
-        // Absence is an ANSWER here — the booklet prints only exceptions, so an unlisted field uses the
-        // standard 600-2 / 800-2. It must not read as a parse failure.
+    func testAnAirportNotListedIsNotFound() {
+        // Not found, and no more than that: what it means is `AlternateMinimaStore`'s to say.
         XCTAssertNil(AlternateMinimaParser.parse(text: lewText, ident: "BOS", publishedRunways: ["4L"]))
     }
 
