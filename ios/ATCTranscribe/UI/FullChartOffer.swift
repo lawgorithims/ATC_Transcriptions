@@ -33,8 +33,8 @@ struct FullChartOffer: Equatable {
         let layers = FlightPacker.layers.filter { $0.capability.map(can) ?? false }
         guard !layers.isEmpty, await library.warm(), library.serverHasCharts,
               !library.askedLayers.isSuperset(of: layers),
-              let all = library.coverage(layers: layers), !all.isComplete, library.spaceProblem(all.toGet) == nil else { return nil }
-        return FullChartOffer(layers: layers, packs: all.toGet.count, bytes: all.bytesToGet,
+              let all = library.coverage(layers: layers), !all.absent.isEmpty, library.spaceProblem(all.toGet) == nil else { return nil }
+        return FullChartOffer(layers: layers, packs: all.absent.count, bytes: all.absent.reduce(0) { $0 + $1.bytes },
                               needsWiFi: await library.connection() == .needsWiFi)
     }
 

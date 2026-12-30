@@ -90,6 +90,10 @@ struct FlightPackRows: View {
                     note("\(FlightPackNotice.count(c.older.count, "chart") ?? "") only from an older cycle: \(Self.names(c.older)). "
                          + "The map shows the old one, marked as old, until the new one is here.", "clock.arrow.circlepath")
                 }
+                if !c.corrected.isEmpty {
+                    note("Corrected chart available: \(Self.names(c.corrected)). The map shows the one you have until the new one is here.",
+                         "exclamationmark.arrow.circlepath")
+                }
                 if !c.missing.isEmpty { note("Missing: \(Self.names(c.missing)).", "map") }
             } else if s.notIncluded.count < FlightPacker.layers.count {
                 note("No FAA chart in your subscription covers this route.", "map")
