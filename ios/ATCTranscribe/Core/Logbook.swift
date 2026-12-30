@@ -151,7 +151,7 @@ enum StoredFile {
     /// False when the change did not reach the disk; the flight then stays in the list.
     @discardableResult
     func delete(_ id: UUID) -> Bool {
-        guard ready() else { return false }
+        guard ready() else { saveProblem = "Not deleted. The logbook could not be opened."; return false }
         let next = flights.filter { $0.id != id }
         guard write(next) else {
             saveProblem = "Not deleted. Storage may be full. Free some space and try again."
@@ -165,10 +165,12 @@ enum StoredFile {
     }
 
     /// Replace a flight (edited aircraft / notes), keeping newest-first order. When the write fails the
-    /// edit stays in memory, is written by the next save that works, and `saveProblem` says so.
+    /// edit stays in memory, is written by the next save that works, and `saveProblem` says so. While
+    /// `blocked` the edit is not taken in at all: `saveProblem` says so and the caller must keep it.
     @discardableResult
     func update(_ flight: LoggedFlight) -> Bool {
-        guard ready(), let i = flights.firstIndex(where: { $0.id == flight.id }) else { return false }
+        guard ready() else { saveProblem = "Not saved. The logbook could not be opened."; return false }
+        guard let i = flights.firstIndex(where: { $0.id == flight.id }) else { return false }
         flights[i] = flight
         flights.sort { $0.startedAt > $1.startedAt }
         ledger.touch(.flight, flight.id.uuidString)
@@ -215,8 +217,11 @@ enum StoredFile {
     /// flights the cloud holds, and then — because a flight absent from the store is "remote only" on
     /// the next pass — fetch and drop them again on every sync, forever. Two devices that each filled
     /// the cap with different flights can therefore exceed it once merged.
-    func applySynced(_ records: [SyncRecord]) {
-        guard ready() else { return }      // no clocks adopted either: these records were not taken in
+    /// False when the records are not on disk. Nothing is then changed in memory either, or the next pass
+    /// would find them already here and move the sync token past records this device never stored.
+    @discardableResult
+    func applySynced(_ records: [SyncRecord]) -> Bool {
+        guard ready() else { return false }      // no clocks adopted either: these records were not taken in
         // `uniquingKeysWith`, not `uniqueKeysWithValues`: the latter traps on a duplicate id, and this
         // dictionary is built from a decoded file. A corrupt flights.json must degrade, not crash.
         var byID = Dictionary(flights.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -232,18 +237,20 @@ enum StoredFile {
                 byID[uuid] = f
             }
         }
-        flights = byID.values.sorted { $0.startedAt > $1.startedAt }
+        let next = byID.values.sorted { $0.startedAt > $1.startedAt }
+        guard write(next) else { return false }
+        flights = next
         // Adopt the clocks the merge settled on, or the next pass reads these same records as
         // locally-newer and pushes them straight back up.
         ledger.adopt(records)
-        _ = writeEdits()                   // a failure is in `saveProblem`, and `retry` tries again
+        return true
     }
 
     /// How the coordinator talks to this store.
     var syncAdapter: SyncCoordinator.StoreAdapter {
         SyncCoordinator.StoreAdapter(kind: .flight,
                                      localRecords: { [weak self] in self?.syncRecords() ?? [] },
-                                     apply: { [weak self] in self?.applySynced($0) })
+                                     apply: { [weak self] in self?.applySynced($0) ?? false })
     }
 
     // MARK: persistence

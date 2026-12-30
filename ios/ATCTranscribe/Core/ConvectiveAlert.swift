@@ -92,6 +92,10 @@ struct ConvectiveCell: Identifiable, Equatable, Sendable {
     /// said before the radar source existed.
     var source: ConvectiveSource = .sigmet
 
+    /// An NWS Tornado Warning (`SevereWarningParser` gives them this prefix). It is never folded into
+    /// another product's cell, because the word "tornado" would be lost.
+    var isTornadoWarning: Bool { id.hasPrefix("TOR-") }
+
     /// Replaces the issue-time half of `dismissKey`, for a source whose cells have no issue time worth
     /// keying on. nil = key on the issue time, which is what every bulletin wants.
     ///
@@ -465,7 +469,13 @@ enum ConvectiveAlert {
         out.sort { a, b in
             if (a.kind == .penetration) != (b.kind == .penetration) { return a.kind == .penetration }
             if a.minutesAway != b.minutesAway { return a.minutesAway < b.minutesAway }
+            // A tornado warning inside a SIGMET is often reached at the same moment as the SIGMET.
+            if a.cell.isTornadoWarning != b.cell.isTornadoWarning { return a.cell.isTornadoWarning }
             return a.closestApproachNm < b.closestApproachNm
+        }
+        // The banner's cap must not be what hides a tornado warning, so the first one keeps a place.
+        if let i = out.firstIndex(where: { $0.cell.isTornadoWarning }), i >= maxThreats {
+            out.insert(out.remove(at: i), at: maxThreats - 1)
         }
         return Array(out.prefix(maxThreats))
     }
@@ -602,6 +612,15 @@ enum ConvectiveAlertText {
         }
     }
 
+    /// What follows the headline when it is not the only threat: " (+2 more)", naming a tornado warning
+    /// the headline itself does not.
+    static func moreText(_ threats: [ConvectiveThreat]) -> String {
+        guard threats.count > 1 else { return "" }
+        let tornado = threats.first?.cell.isTornadoWarning == false
+            && threats.contains { $0.cell.isTornadoWarning }
+        return " (+\(threats.count - 1) more\(tornado ? ", tornado warning" : ""))"
+    }
+
     /// Tops, motion and age — the three things that decide whether the headline deserves a turn.
     static func detail(_ t: ConvectiveThreat) -> String {
         assert(t.dataAgeMin >= 0, "age non-negative")
@@ -671,7 +690,8 @@ enum ConvectiveAlertText {
         case .cwa:
             return "Center Weather Advisory (AWC) · forecaster-issued · not an official briefing"
         case .warning:
-            return "NWS severe thunderstorm warning · tops not stated · not an official briefing"
+            return (cell.isTornadoWarning ? "NWS tornado warning" : "NWS severe thunderstorm warning")
+                + " · tops not stated · not an official briefing"
         case .radar:
             return cell.motionKt == nil
                 ? "Radar echo tops (MRMS) · no bulletin issued · movement unknown"

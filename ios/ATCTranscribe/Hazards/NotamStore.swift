@@ -140,6 +140,7 @@ final class NotamStore: ObservableObject {
         switch e {
         case .noCredential: return "No API key configured."
         case .unauthorized: return "The FAA rejected this API key."
+        case .noneReadable(let p): return "None of the FAA's \(p.rawCount) NOTAMs could be read."
         case .transport(let why): return why
         }
     }

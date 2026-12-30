@@ -7,6 +7,7 @@ struct GPSBottomBar: View {
     @EnvironmentObject var model: AppModel
     @State private var deviceFix: DeviceFix?
     @State private var showConstraint = false
+    @State private var notSaving = false
 
     var body: some View {
         let p = model.palette
@@ -29,7 +30,8 @@ struct GPSBottomBar: View {
             }
             Spacer(minLength: 0)
             if model.isRecording {
-                RecordingIndicator(startedAt: model.recordingStartedAt, palette: p).modifier(BoxCell(p: p))
+                RecordingIndicator(startedAt: model.recordingStartedAt, palette: p, notSaving: notSaving)
+                    .modifier(BoxCell(p: p))
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)   // ~25% taller than before (was vertical 6, no boxes)
@@ -38,6 +40,7 @@ struct GPSBottomBar: View {
         .overlay(alignment: .top) { Rectangle().fill(p.hairline).frame(height: DS.Stroke.hairline) }
         .accessibilityIdentifier("gps-bottom-bar")
         .onReceive(model.deviceLocation.$fix) { deviceFix = $0 }
+        .onReceive(model.flightRecorder.$persistFailed.removeDuplicates()) { notSaving = $0 }
     }
 
     /// Signal box: the 4-bar indicator + the quality WORD (No signal / Weak / Marginal / Good) + the source.
@@ -195,6 +198,8 @@ private struct BoxCell: ViewModifier {
 struct RecordingIndicator: View {
     let startedAt: Date?
     let palette: Palette
+    /// The trail is not reaching storage. Shown for as long as it lasts: the message about it fades.
+    var notSaving = false
 
     var body: some View {
         TimelineView(.periodic(from: startedAt ?? .now, by: 0.5)) { ctx in
@@ -205,6 +210,10 @@ struct RecordingIndicator: View {
                     .opacity(Int(elapsed / 0.5) % 2 == 0 ? 1 : 0.25)
                 Text(LoggedFlight.hms(elapsed)).font(.dsDataMono)
                     .foregroundStyle(palette.text)
+                if notSaving {
+                    Label("Not saving", systemImage: "exclamationmark.triangle.fill")
+                        .font(.dsLabelSBold).foregroundStyle(palette.warn).fixedSize()
+                }
             }
         }
     }
@@ -214,23 +223,28 @@ struct RecordingIndicator: View {
 /// indicator + elapsed timer while recording.
 struct RecordButton: View {
     @EnvironmentObject var model: AppModel
+    @State private var notSaving = false
     var body: some View {
         let p = model.palette
         let rec = model.isRecording
+        let held = !rec && model.heldFlight != nil     // REC then opens that flight instead of recording
         return Button {
             Haptics.impact(.medium); model.toggleFlightRecording()
         } label: {
             if rec {
-                RecordingIndicator(startedAt: model.recordingStartedAt, palette: p)
+                RecordingIndicator(startedAt: model.recordingStartedAt, palette: p, notSaving: notSaving)
                     .padding(.horizontal, 8).frame(height: 30)
                     .background(p.bad.opacity(0.16), in: Capsule())
             } else {
-                Image(systemName: "record.circle").font(.system(size: 19, weight: .semibold))
-                    .frame(width: 30, height: 30).foregroundStyle(p.bad)
+                Image(systemName: held ? "exclamationmark.circle.fill" : "record.circle")
+                    .font(.system(size: 19, weight: .semibold))
+                    .frame(width: 30, height: 30).foregroundStyle(held ? p.warn : p.bad)
             }
         }
         .buttonStyle(.plainHaptic)
         .accessibilityIdentifier("record-button")
-        .accessibilityLabel(rec ? "Recording. Finish flight" : "Record flight")
+        .accessibilityLabel(rec ? (notSaving ? "Recording, not saving. Finish flight" : "Recording. Finish flight")
+                                : (held ? "Flight not saved yet. Open it" : "Record flight"))
+        .onReceive(model.flightRecorder.$persistFailed.removeDuplicates()) { notSaving = $0 }
     }
 }

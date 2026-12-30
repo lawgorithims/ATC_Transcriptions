@@ -994,8 +994,8 @@ struct MapObjectView: View {
                     }
                     // Envelope across the NOTAM's areas; flagged when the per-area bands differ so the
                     // pilot knows to read the full NOTAM rather than trust one number for every ring.
-                    KV("Floor", Self.altText(t.floorFt) + (t.altitudesVaryByArea ? " · varies by area" : ""))
-                    KV("Ceiling", Self.altText(t.ceilingFt) + (t.altitudesVaryByArea ? " · varies by area" : ""))
+                    KV("Floor", Self.tfrLimit(t.floorFt, agl: t.floorAGL, varies: t.altitudesVaryByArea))
+                    KV("Ceiling", Self.tfrLimit(t.ceilingFt, agl: t.ceilingAGL, varies: t.altitudesVaryByArea))
                     if let eff = t.effective { KV("Effective", Self.tfrTime(eff, at: o.coord)) }
                     if let exp = t.expires { KV("Expires", Self.tfrTime(exp, at: o.coord)) }
                     let where_ = [t.facility, t.state].compactMap { $0 }.joined(separator: " · ")
@@ -1330,6 +1330,13 @@ struct MapObjectView: View {
         if agl { return "\(ft.formatted()) ft AGL" }
         if ft >= 18_000 { return "FL\(ft / 100)" }
         return "\(ft) ft"
+    }
+
+    /// One end of a TFR's altitudes: "400 ft AGL", "FL180 · varies by area", or "Varies by area" when the
+    /// areas mix AGL and MSL and so have no single limit.
+    static func tfrLimit(_ ft: Int?, agl: Bool?, varies: Bool) -> String {
+        guard varies else { return altText(ft, agl: agl == true) }
+        return ft == nil ? "Varies by area" : altText(ft, agl: agl == true) + " · varies by area"
     }
 
     /// Absolute TFR time in UTC ("Jul 17 2026, 04:39Z") — NOTAM windows are published in Zulu; the year is

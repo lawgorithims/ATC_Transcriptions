@@ -18,9 +18,9 @@ protocol. The app fetches packs with a plain anonymous `GET /resolve/main/<path>
 a Xet-backed file answers **403** and the layer silently has no data.
 
 This already happened once to the FAA chart packs and cost a full re-host of every pack
-(charts/rehost_classic_lfs.sh). Worse, it is not simply repairable by re-uploading: Xet dedups by
+(by a script since retired; charts/publish_packs.py now uploads as classic LFS). Worse, it is not simply repairable by re-uploading: Xet dedups by
 CONTENT HASH, so pushing identical bytes with Xet disabled just re-links the existing Xet object.
-The rehost script has to mutate every file with a junk metadata row first to break the hash.
+The rehost script had to mutate every file with a junk metadata row first to break the hash.
 
     => The ONLY cheap fix is to never create the Xet object in the first place.
     => HF_HUB_DISABLE_XET must be set BEFORE huggingface_hub is imported, because the library

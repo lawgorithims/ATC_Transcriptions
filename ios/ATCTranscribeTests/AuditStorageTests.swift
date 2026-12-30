@@ -156,6 +156,30 @@ import SQLite3
         XCTAssertLessThanOrEqual(oldest.breadcrumb.count, Logbook.thinnedTrail + 1)
     }
 
+    /// storage-5: one good row beside a bad one, in a folder that refuses the copy. The good row is listed.
+    func testAnEditToABlockedLogbookIsNotDroppedInSilence() throws {
+        var rows = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: JSONEncoder().encode([flight(0), flight(1)])) as? [[String: Any]])
+        rows[0]["maxSpeedKt"] = nil
+        try JSONSerialization.data(withJSONObject: rows).write(to: root.appendingPathComponent("flights.json"))
+        lock(root)
+        let lb = Logbook(directory: root)
+        XCTAssertTrue(lb.blocked)
+        var f = try XCTUnwrap(lb.flights.first)
+        f.notes = "icing at 9,000"
+
+        XCTAssertFalse(lb.update(f))
+        XCTAssertTrue(lb.saveProblem?.contains("Not saved") == true)
+        XCTAssertFalse(lb.delete(f.id))
+        XCTAssertTrue(lb.saveProblem?.contains("Not deleted") == true)
+        XCTAssertEqual(lb.flights.count, 1)
+
+        lock(root, false)
+        XCTAssertTrue(lb.update(f), "the same edit can be offered again")
+        XCTAssertNil(lb.saveProblem)
+        XCTAssertEqual(Logbook(directory: root).flights.first?.notes, "icing at 9,000")
+    }
+
     /// The shape build 120 reads: a plain array of flights.
     func testTheFileIsStillAPlainListOfFlights() throws {
         let lb = Logbook(directory: root)
@@ -280,6 +304,43 @@ import SQLite3
 
         s.discardUnlisted(id)
         XCTAssertTrue(NotesStore(directory: root).notes.isEmpty, "one the pilot threw away does not come back")
+    }
+
+    /// storage-2: the pilot is told to close the app and open it again, so the ink must be on disk by then.
+    func testInkWrittenWhileTheIndexWillNotOpenIsFoundAgain() throws {
+        XCTAssertTrue(save(NotesStore(directory: root), NotesStore.newID(), "old"))
+        let index = root.appendingPathComponent("index.json")
+        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: index.path)
+        let s = NotesStore(directory: root)
+        let id = NotesStore.newID()
+        XCTAssertFalse(save(s, id, "clearance"), "still not reported saved")
+        XCTAssertEqual(s.drawingData(id), Data("ink".utf8))
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: index.path)
+
+        let next = NotesStore(directory: root)
+        XCTAssertEqual(next.notes.count, 2)
+        XCTAssertTrue(next.notes.first { $0.id == id }?.title.hasPrefix("Recovered note") == true)
+        XCTAssertTrue(save(s, id, "clearance"), "or, with the app left open, saved under its own title")
+        XCTAssertEqual(Set(NotesStore(directory: root).notes.map(\.title)), ["old", "clearance"])
+    }
+
+    /// storage-2: a note thrown away while the index is blocked stays away, even once it was listed as recovered.
+    func testANoteThrownAwayWhileTheIndexIsBlockedDoesNotComeBack() throws {
+        let index = root.appendingPathComponent("index.json")
+        let damaged = Data("[{\"id\":".utf8)
+        try damaged.write(to: index)
+        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: index.path)
+        let s = NotesStore(directory: root)
+        let id = NotesStore.newID()
+        XCTAssertFalse(save(s, id, "scratch"))
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: index.path)
+        s.retry()
+        XCTAssertEqual(s.notes.map(\.id), [id], "setup: listed as recovered")
+
+        s.discardUnlisted(id)
+
+        XCTAssertTrue(s.notes.isEmpty)
+        XCTAssertTrue(NotesStore(directory: root).notes.isEmpty)
     }
 
     /// data-2 for notes

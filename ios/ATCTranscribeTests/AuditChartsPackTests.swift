@@ -13,14 +13,21 @@ final class AuditChartsPackTests: XCTestCase {
     /// Stands in for the chart server. Files are held back until `open`, or fail with `error`.
     private final class Host: @unchecked Sendable {
         private let lock = NSLock()
-        private var _asked: [String] = [], _open: Set<String> = [], _error: Error?
+        private var _asked: [String] = [], _open: Set<String> = [], _error: Error?, _list: Data?, _lists = 0
         let body: Data, dir: URL
         init(body: Data, dir: URL) { self.body = body; self.dir = dir }
         private func with<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
         var asked: [String] { with { _asked } }
         func open(_ ids: String...) { with { _open.formUnion(ids) } }
         func fail(_ e: Error?) { with { _error = e } }
+        /// The chart list, for a library that asks for it again. None until it is set.
+        func publish(_ list: Data) { with { _list = list } }
+        var lists: Int { with { _lists } }
         func get(_ url: URL) async throws -> (URL, URLResponse) {
+            if url == ChartCatalog.url {
+                guard let list = with({ _lists += 1; return _list }) else { throw URLError(.cannotConnectToHost) }
+                return try answer(url, list)
+            }
             let id = url.deletingPathExtension().lastPathComponent
             with { _asked.append(id) }
             for _ in 0..<500 {                                    // at most five seconds
@@ -28,8 +35,11 @@ final class AuditChartsPackTests: XCTestCase {
                 if with({ _open.contains(id) }) { break }
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
+            return try answer(url, body)
+        }
+        private func answer(_ url: URL, _ data: Data) throws -> (URL, URLResponse) {
             let tmp = dir.appendingPathComponent("\(UUID().uuidString).tmp")
-            try body.write(to: tmp)
+            try data.write(to: tmp)
             guard let r = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else { throw URLError(.unknown) }
             return (tmp, r)
         }
@@ -37,6 +47,8 @@ final class AuditChartsPackTests: XCTestCase {
 
     private var root: URL!, packs: URL!, incoming: URL!, body: Data!, host: Host!, library: ChartLibrary!
     private var suite = ""
+    /// Its own queue: the app the tests run in, and other tests, keep the shared one busy, and a prefetch waits for all of them.
+    private var net: NetworkActivity!
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("audit-\(UUID().uuidString)")
@@ -45,14 +57,14 @@ final class AuditChartsPackTests: XCTestCase {
         body = try Self.pack(at: root.appendingPathComponent("made.mbtiles"))
         let host = Host(body: body, dir: incoming); self.host = host
         suite = "audit-\(UUID().uuidString)"
-        library = ChartLibrary(folder: packs, defaults: try XCTUnwrap(UserDefaults(suiteName: suite)),
+        net = NetworkActivity()
+        library = ChartLibrary(folder: packs, defaults: try XCTUnwrap(UserDefaults(suiteName: suite)), network: net,
                                transport: { try await host.get($0) })
-        NetworkActivity.shared.setPaused(.charts, false)
     }
 
     override func tearDown() async throws {
         host.fail(URLError(.notConnectedToInternet))              // lets anything still waiting go
-        NetworkActivity.shared.setPaused(.charts, false)
+        net.setPaused(.charts, false)
         UserDefaults.standard.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: root)
     }
@@ -79,18 +91,24 @@ final class AuditChartsPackTests: XCTestCase {
     }
 
     /// A list of two sectionals: West around 40N 105W, East around 40N 99W, 200 miles apart.
-    private func list(_ cycle: String, next: (name: String, iso: String)? = nil, ids: [String] = ["West", "East"]) throws -> ChartCatalog {
+    private func list(_ cycle: String, next: (name: String, iso: String)? = nil, ids: [String] = ["West", "East"],
+                      bytes: Int? = nil) throws -> ChartCatalog {
+        try JSONDecoder().decode(ChartCatalog.self, from: listJSON(cycle, next: next, ids: ids, bytes: bytes))
+    }
+
+    private func listJSON(_ cycle: String, next: (name: String, iso: String)? = nil, ids: [String] = ["West", "East"],
+                          bytes: Int? = nil) -> Data {
         func entries(_ c: String) -> String {
             ids.enumerated().map { i, id in
                 let w = -106 + 6 * i
-                return #"{"id":"\#(id)_SEC","bounds":[\#(w),39,\#(w + 2),41],"bytes":\#(body.count),"path":"c/\#(c)/sectional/\#(id)_SEC.mbtiles"}"#
+                return #"{"id":"\#(id)_SEC","bounds":[\#(w),39,\#(w + 2),41],"bytes":\#(bytes ?? body.count),"path":"c/\#(c)/sectional/\#(id)_SEC.mbtiles"}"#
             }.joined(separator: ",")
         }
         var json = #"{"cycle":"\#(cycle)","sectional":[\#(entries(cycle))],"ifrLow":[],"ifrHigh":[]"#
         if let next {
             json += #","next":{"cycle":"\#(next.name)","effective":"\#(next.iso)","sectional":[\#(entries(next.name))],"ifrLow":[],"ifrHigh":[]}"#
         }
-        return try JSONDecoder().decode(ChartCatalog.self, from: Data((json + "}").utf8))
+        return Data((json + "}").utf8)
     }
 
     private func save(_ id: String, _ cycle: String) throws { try body.write(to: packs.appendingPathComponent("\(id)_SEC-\(cycle).mbtiles")) }
@@ -170,7 +188,7 @@ final class AuditChartsPackTests: XCTestCase {
         await store.ensureVisible(west, layer: .sectional)
         XCTAssertEqual(store.phase, .ready, "a pack that failed somewhere else says nothing about this chart")
 
-        NetworkActivity.shared.setPaused(.charts, true)
+        net.setPaused(.charts, true)
         await store.ensureVisible(east, layer: .sectional)
         XCTAssertEqual(store.phase, .paused, "switched off by the pilot is not a failure")
     }
@@ -179,7 +197,7 @@ final class AuditChartsPackTests: XCTestCase {
 
     func testAPauseIsNotRememberedAsAStop() async throws {
         library.adoptServer(try list(day(-10).name), live: true)
-        let e = try entry(0), cycle = library.cycle, net = NetworkActivity.shared
+        let e = try entry(0), cycle = library.cycle
         let prefetch = Task { await self.library.ensureOnDisk(e, cycle: cycle, expectStamp: nil, priority: .background) }
         await until("prefetching") { self.host.asked.count == 1 }
         net.setPaused(.charts, true)
@@ -195,6 +213,39 @@ final class AuditChartsPackTests: XCTestCase {
         let stopped = await asked.value
         XCTAssertNil(stopped)
         XCTAssertTrue(library.wasStopped(e.id), "a stop the pilot tapped still holds")
+    }
+
+    /// A busy app must not stop these tests: with their own queue, work on the shared one holds nothing here.
+    func testWorkOnTheSharedQueueDoesNotHoldThisLibrary() async throws {
+        let busy = Task { try? await NetworkActivity.shared.run("Someone else", category: .other) { try await Task.sleep(nanoseconds: 3_000_000_000) } }
+        await until("busy") { NetworkActivity.shared.jobs.contains { $0.label == "Someone else" && $0.state == .running } }
+        defer { NetworkActivity.shared.jobs.filter { $0.label == "Someone else" }.forEach { NetworkActivity.shared.cancel($0.id) } }
+        library.adoptServer(try list(day(-10).name), live: true)
+        host.open("West_SEC")
+        let got = await library.ensureOnDisk(try entry(0), cycle: library.cycle, expectStamp: nil, priority: .background)
+        XCTAssertNotNil(got)
+        XCTAssertTrue(NetworkActivity.shared.jobs.contains { $0.label == "Someone else" && $0.state == .running }, "it was still busy")
+        _ = busy
+    }
+
+    /// The pilot joined a prefetch, switched chart packs off, then stopped the row: that is a stop, not the pause.
+    func testStoppingAJoinedPrefetchDuringAPauseHolds() async throws {
+        library.adoptServer(try list(day(-10).name), live: true)
+        let e = try entry(0), cycle = library.cycle
+        let prefetch = Task { await self.library.ensureOnDisk(e, cycle: cycle, expectStamp: nil, priority: .background) }
+        await until("prefetching") { self.host.asked.count == 1 }
+        // What a tap on Download asks for, without its Wi-Fi check.
+        let tap = Task { await self.library.ensureOnDisk(e, cycle: cycle, expectStamp: nil, whenPaused: .wait, askedFor: true) }
+        await until("joined") { self.net.jobs.first?.priority == .normal }
+        net.setPaused(.charts, true)
+        let row = try XCTUnwrap(net.jobs.first)
+        XCTAssertEqual(row.state, .running, "the pilot wants it, so the pause spares it")
+        net.cancel(row.id)
+        await until("settled") { self.library.wasStopped(e.id) || self.net.jobs.count > 1 }
+        XCTAssertTrue(library.wasStopped(e.id))
+        XCTAssertEqual(net.jobs.map(\.state), [.cancelled], "and it is not asked for again")
+        net.activeJobs.forEach { net.cancel($0.id) }
+        _ = await (prefetch.value, tap.value)
     }
 
     // MARK: map-5: the pre-loaded cycle takes over
@@ -223,6 +274,29 @@ final class AuditChartsPackTests: XCTestCase {
                                       transport: { _ in throw URLError(.notConnectedToInternet) })
         relaunched.adoptServer(remembered, live: false)            // the remembered list still names the old cycle
         XCTAssertEqual(relaunched.cycle, new.name)
+    }
+
+    /// Packs that only panning brought in are kept at the change too, so the button that counts them must fetch them.
+    func testRedownloadCoversPacksThePilotNeverChose() async throws {
+        let old = day(-60), new = day(-2)
+        try save("West", old.name); try save("East", old.name)
+        UserDefaults(suiteName: suite)?.set(["East_SEC"], forKey: "atc.pinnedCharts")
+        library.adoptServer(try list(old.name, next: new), live: true, now: Date().addingTimeInterval(-4 * 86_400))
+        library.rollIfInForce()
+        XCTAssertEqual(library.stalePackCount, 2)
+        XCTAssertEqual(library.updatablePackIDs(), ["West_SEC", "East_SEC"], "the button promises both")
+
+        let policy = DownloadPolicy.shared, wifi = policy.wifiOnly
+        policy.wifiOnly = false
+        defer { policy.wifiOnly = wifi }
+        let allowed = await policy.verdict(.userInitiated).isAllowed
+        try XCTSkipUnless(allowed, "this machine is offline")
+        host.open("West_SEC", "East_SEC")
+        let went = await library.updateInstalledPacks(library.updatablePackIDs())
+        XCTAssertTrue(went)
+        await until("both replaced") { self.library.stalePackCount == 0 }
+        XCTAssertFalse(library.servedProvenance.currency().isExpired)
+        XCTAssertEqual(library.installedPackIDs(), ["East_SEC"], "a refreshed pack is not turned into one the pilot chose")
     }
 
     func testAStagedCycleIsNotUsedEarlyOrWhenItWouldLoseALayer() throws {
@@ -284,6 +358,39 @@ final class AuditChartsPackTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: incoming.path), [], "and its file is gone")
     }
 
+    /// The pack was published again this cycle, after this iPad got its list.
+    func testARepublishedPackIsTakenOnceTheListAgrees() async throws {
+        let now = day(-10).name
+        library.adoptServer(try list(now, bytes: 99), live: true)
+        host.publish(listJSON(now))
+        host.open("West_SEC")
+        let got = await library.ensureOnDisk(try entry(0))
+        XCTAssertNotNil(got, "the server's list has this file's size")
+        XCTAssertEqual(host.asked, ["West_SEC"], "one download, not two")
+        XCTAssertEqual(host.lists, 1)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: incoming.path), [])
+    }
+
+    /// While the new packs are still going up, the server's own list is behind too.
+    func testAPackTheListDoesNotMatchIsNotDownloadedOnEveryPan() async throws {
+        let now = day(-10).name
+        library.adoptServer(try list(now, bytes: 99), live: true)
+        host.publish(listJSON(now, bytes: 99))
+        host.open("West_SEC")
+        let store = ChartStore(library: library)
+        for _ in 0..<4 { await store.ensureVisible(west, layer: .sectional) }
+        XCTAssertEqual(host.asked, ["West_SEC"], "a whole pack thrown away on every pan")
+        XCTAssertEqual(host.lists, 1)
+        guard case .failed = store.phase else { return XCTFail("the chart is missing, but the map says \(store.phase)") }
+
+        let mine = await library.ensureOnDisk(try entry(0), cycle: now, expectStamp: nil, askedFor: true)
+        XCTAssertNil(mine)
+        XCTAssertEqual(host.asked.count, 2, "the pilot's own request still tries")
+        library.adoptServer(try list(now), live: true)             // the list catches up
+        await store.ensureVisible(west, layer: .sectional)
+        XCTAssertEqual(store.phase, .ready)
+    }
+
     // MARK: map-2: the overview chart
 
     func testTheOverviewChartSaysHowOldItIs() throws {
@@ -305,6 +412,20 @@ final class AuditChartsPackTests: XCTestCase {
         XCTAssertTrue(OverviewChart.covered(here, tileZoom: 9, packs: [(west, 5)]))
         XCTAssertFalse(OverviewChart.covered(here, tileZoom: 9, packs: [(east, 5)]))
         XCTAssertFalse(OverviewChart.covered(here, tileZoom: 4, packs: [(west, 5)]), "zoomed out past the pack's first level")
+    }
+
+    func testTheOverviewIsNamedOnlyWhereItDraws() throws {
+        func at(_ lat: Double, _ lon: Double) -> CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: lat, longitude: lon) }
+        for name in ["vfr_base", "ifrlow_base", "ifrhigh_base"] {
+            let url = try XCTUnwrap(Bundle.main.url(forResource: name, withExtension: "mbtiles", subdirectory: "basemap"), name)
+            let r = try XCTUnwrap(MBTilesReader(path: url.path))
+            for (place, c) in [("Denver", at(39.7, -105)), ("Denver, once around", at(39.7, 255)), ("Anchorage", at(61.2, -150))] {
+                XCTAssertTrue(OverviewChart.draws(r, at: c), "\(name) \(place)")
+            }
+            for (place, c) in [("Paris", at(48.9, 2.4)), ("mid-Atlantic", at(40, -40)), ("the pole", at(90, 0)), ("nowhere", at(.nan, 0))] {
+                XCTAssertFalse(OverviewChart.draws(r, at: c), "\(name) \(place)")
+            }
+        }
     }
 
     func testEveryBundledOverviewChartCanBeDated() throws {
@@ -330,6 +451,16 @@ final class AuditChartsPackTests: XCTestCase {
         XCTAssertNotEqual(was, sig([tfr(Coord(lat: 41, lon: -103.5))]), "a far corner moved")
         XCTAssertNotEqual(was, sig([tfr(Coord(lat: 41, lon: -104), top: 8000)]))
         XCTAssertNotEqual(was, sig([]))
+        // The same 400 ft from the ground instead of from sea level is a different limit.
+        func agl(_ on: Bool) -> TFR {
+            let ring = [Coord(lat: 40, lon: -105), Coord(lat: 41, lon: -104), Coord(lat: 41, lon: -105)]
+            return TFR(id: "6/1", type: .hazards, title: "T",
+                       areas: [TFRArea(ring: ring, floorFt: 0, ceilingFt: 400, floorAGL: nil, ceilingAGL: on)],
+                       floorFt: 0, ceilingFt: 400, ceilingAGL: on)
+        }
+        XCTAssertNotEqual(sig([agl(true)]), sig([agl(false)]))
+        let label = MapLibreChartView.Coordinator.tfrFeatures([agl(true)]).labels.first
+        XCTAssertEqual(label?.attributes["alt"] as? String, "4 AGL\nSFC")
     }
     #endif
 }

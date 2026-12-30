@@ -2248,6 +2248,7 @@ struct MapLibreChartView: UIViewRepresentable {
                                   // pixel-identical output, paid on all three always-loaded bases.
                                   .maximumZoomLevel: NSNumber(value: reader.maxZoom)]
                     // Without this the globe asks every base for tiles over the whole visible hemisphere.
+                    // A `west` below -180 is a box across the 180th meridian, which MapLibre understands.
                     if let e = reader.tileExtent() {
                         options[.coordinateBounds] = NSValue(mlnCoordinateBounds: MLNCoordinateBounds(
                             sw: CLLocationCoordinate2D(latitude: e.south, longitude: e.west),
@@ -2452,7 +2453,7 @@ struct MapLibreChartView: UIViewRepresentable {
             guard c.latitude.isFinite, c.longitude.isFinite else { return }
             let at = MKMapPoint(CLLocationCoordinate2D(latitude: c.latitude,
                                                        longitude: c.longitude.remainder(dividingBy: 360)))
-            guard base.bounds.contains(at) else { ChartLibrary.shared.noteOverview(nil); return }
+            guard OverviewChart.draws(base, at: c) else { ChartLibrary.shared.noteOverview(nil); return }
             let z = Self.rasterTileZ(mapZoom: map.zoomLevel, tileSize: Self.rasterTileSize, maxZoom: 24)
             let covered = OverviewChart.covered(at, tileZoom: z, packs: store.readers.map { ($0.bounds, $0.minZoom) })
             ChartLibrary.shared.noteOverview(OverviewChart.notice(metadata: base.metadata, covered: covered))
@@ -3049,6 +3050,7 @@ struct MapLibreChartView: UIViewRepresentable {
                 h.combine(t.id); h.combine(t.areas.count)
                 for a in t.areas {
                     h.combine(a.ceilingFt); h.combine(a.floorFt); h.combine(a.ring.count)
+                    h.combine(a.ceilingAGL == true); h.combine(a.floorAGL == true)
                     for c in a.ring { h.combine(c.lat); h.combine(c.lon) }
                 }
             }
@@ -3066,7 +3068,8 @@ struct MapLibreChartView: UIViewRepresentable {
                     polys.append(f)
                     if let top = area.labelCoord {                       // per-area band on its own north edge
                         let p = MLNPointFeature(); p.coordinate = CLLocationCoordinate2D(latitude: top.lat, longitude: top.lon)
-                        p.attributes = ["alt": "\(AirspaceLabelAnnotation.altText(area.ceilingFt))\n\(AirspaceLabelAnnotation.altText(area.floorFt))"]
+                        p.attributes = ["alt": AirspaceLabelAnnotation.altText(area.ceilingFt, agl: area.ceilingAGL == true)
+                            + "\n" + AirspaceLabelAnnotation.altText(area.floorFt, agl: area.floorAGL == true)]
                         lbls.append(p)
                     }
                 }

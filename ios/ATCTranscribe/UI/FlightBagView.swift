@@ -18,7 +18,7 @@ struct FlightBagView: View {
         NavigationStack {
             List {
                 cycleSection
-                if bag.isRunning { progressSection }
+                if bag.isRunning { progressSection } else if bag.job.failed > 0 { failedSection }
                 routeSection
                 if let apt = currentAirport, !Procedures.forAirport(apt).isEmpty { airportSection(apt) }
                 regionSection
@@ -89,6 +89,21 @@ struct FlightBagView: View {
                         .foregroundStyle(model.palette.textDim)
                 }
                 Button("Cancel", role: .destructive) { bag.cancel() }.font(.dsLabel)
+            }
+        }
+    }
+
+    /// The bar counts plates tried, so a run where every one failed still looked complete.
+    private var failedSection: some View {
+        let p = model.palette
+        return Section {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("\(bag.job.failed) of \(bag.job.total) plates did not download",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.dsLabelBold).foregroundStyle(p.bad)
+                Text(bag.job.label).font(.dsLabelS).foregroundStyle(p.textDim).lineLimit(1)
+                Button("Try again") { Haptics.impact(.light); bag.retry() }.font(.dsLabel)
+                    .accessibilityIdentifier("flightbag-plates-retry")
             }
         }
     }

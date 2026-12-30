@@ -36,11 +36,10 @@ enum NotamParser {
         for case let record as [String: Any] in records.prefix(maxRecords) {   // bounded (rule 2)
             if let n = notam(from: record, fallbackICAO: icao) { out.append(n) }
         }
-        guard records.isEmpty || !out.isEmpty else {
-            throw NotamFetchError.transport("None of the FAA's \(records.count) NOTAMs could be read.")
-        }
-        return Page(notams: out, rawCount: records.count,
-                    totalPages: count(root["totalPages"]), totalCount: count(root["totalCount"]))
+        let page = Page(notams: out, rawCount: records.count,
+                        totalPages: count(root["totalPages"]), totalCount: count(root["totalCount"]))
+        guard records.isEmpty || !out.isEmpty else { throw NotamFetchError.noneReadable(page) }
+        return page
     }
 
     private static func count(_ any: Any?) -> Int? {

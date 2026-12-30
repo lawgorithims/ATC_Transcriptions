@@ -177,7 +177,7 @@ Then enable **LZ risk (dev)** in the map layers panel (7-tap the version row in 
 diagnostics).
 
 Packs are published to Hugging Face as **classic Git-LFS** — anonymous Xet-backed resolves 403 for
-the app (see `charts/rehost_classic_lfs.sh`). The dataset is
+the app (see "THE XET TRAP" in `lz/publish.py`). The dataset is
 [`SingularityUS/commsight-lz`](https://huggingface.co/datasets/SingularityUS/commsight-lz);
 `lz/publish.py` is the uploader and `out/.published.json` the machine-local checkpoint.
 

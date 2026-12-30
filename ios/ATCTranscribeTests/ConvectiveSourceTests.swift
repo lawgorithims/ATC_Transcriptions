@@ -357,6 +357,83 @@ final class ConvectiveCellMergeTests: XCTestCase {
 
     private let noon = Date(timeIntervalSince1970: 1_793_753_700)
 
+    // MARK: a tornado warning keeps its name
+
+    func testATornadoWarningInsideASigmetStaysItsOwnCell() throws {
+        let sigmet = cell("WST-1C", .sigmet, lat: 35, lon: -97, size: 3, tops: 45_000)
+        let tornado = cell("TOR-1", .warning, lat: 35, lon: -97)
+        let severe = cell("SVR-1", .warning, lat: 35.05, lon: -97)
+        let merged = ConvectiveCellMerge.merge([sigmet, severe, tornado])
+        XCTAssertEqual(Set(merged.map(\.id)), ["WST-1C", "TOR-1"], "the SVR still folds in, the tornado does not")
+        let t = try XCTUnwrap(merged.first { $0.id == "TOR-1" })
+        XCTAssertEqual(t.polygon, tornado.polygon, "and it keeps its own outline")
+        XCTAssertTrue(ConvectiveAlertText.sourceLine(t).hasPrefix("NWS tornado warning"))
+        XCTAssertTrue(ConvectiveAlertText.sourceLine(severe).hasPrefix("NWS severe thunderstorm warning"))
+    }
+
+    func testASevereWarningDoesNotTakeTheNameOfATornadoWarning() {
+        let severe = cell("SVR-1", .warning, lat: 35, lon: -97, severity: 3, from: 240, kt: 30)
+        let tornado = cell("TOR-1", .warning, lat: 35, lon: -97)
+        let merged = ConvectiveCellMerge.merge([severe, tornado])
+        XCTAssertEqual(Set(merged.map(\.id)), ["SVR-1", "TOR-1"], "neither takes the other's name or outline")
+    }
+
+    func testTwoTornadoWarningsSideBySideAreBothKept() throws {
+        let small = cell("TOR-b", .warning, lat: 35, lon: -97)
+        let large = cell("TOR-a", .warning, lat: 35, lon: -96.55, size: 0.4)
+        let here = ConvectiveOwnship(position: Coord(lat: 35, lon: -97), altitudeFtMSL: 3_000,
+                                     trackDeg: nil, groundSpeedKt: nil)
+        let merged = ConvectiveCellMerge.merge([small, large])
+        XCTAssertEqual(merged.first { $0.id == "TOR-b" }?.polygon, small.polygon)
+        XCTAssertEqual(merged.first { $0.id == "TOR-a" }?.polygon, large.polygon)
+        let worst = try XCTUnwrap(ConvectiveAlert.threats(cells: merged, ownship: here, now: noon).first)
+        XCTAssertEqual(worst.cell.id, "TOR-b")
+        XCTAssertEqual(ConvectiveAlertText.headline(worst), "In TOR-b")
+        // Dismissing the neighbor does not silence the one overhead.
+        let left = merged.filter { $0.dismissKey != large.dismissKey }
+        XCTAssertEqual(ConvectiveAlert.threats(cells: left, ownship: here, now: noon).first?.cell.id, "TOR-b")
+    }
+
+    func testATornadoWarningKeepsItsOutlineBesideALargerStorm() {
+        let tornado = cell("TOR-1", .warning, lat: 35, lon: -97)
+        for other in [cell("SVR-1", .warning, lat: 35, lon: -96.55, size: 0.4),
+                      cell("RDR-x", .radar, lat: 35, lon: -96.55, size: 0.4, tops: 50_000)] {
+            let merged = ConvectiveCellMerge.merge([other, tornado])
+            XCTAssertEqual(merged.count, 2, other.id)
+            XCTAssertEqual(merged.first { $0.id == "TOR-1" }?.polygon, tornado.polygon, other.id)
+        }
+    }
+
+    // MARK: neighbors
+
+    func testReportsSideBySideKeepTheirOwnOutlines() {
+        let small = cell("SVR-1", .warning, lat: 35, lon: -97)
+        for other in [cell("SVR-2", .warning, lat: 35, lon: -96.55, size: 0.4),
+                      cell("WST-7C", .sigmet, lat: 35, lon: -96.0, size: 1.5),
+                      cell("RDR-x", .radar, lat: 35, lon: -96.55, size: 0.4, tops: 50_000)] {
+            let merged = ConvectiveCellMerge.merge([small, other])
+            XCTAssertEqual(merged.first { $0.id == "SVR-1" }?.polygon, small.polygon, other.id)
+            XCTAssertEqual(merged.first { $0.id == other.id }?.polygon, other.polygon, other.id)
+        }
+        // A small echo a few miles off a report is still that report's storm.
+        let echo = cell("RDR-y", .radar, lat: 35, lon: -96.85, size: 0.05, tops: 40_000)
+        XCTAssertEqual(ConvectiveCellMerge.merge([small, echo]).map(\.id), ["SVR-1"])
+    }
+
+    func testTheBannerNamesATornadoWarningThatDoesNotLead() {
+        // Parked inside five SIGMETs, with a tornado warning a few miles away: all penetrations sort first.
+        let here = ConvectiveOwnship(position: Coord(lat: 35, lon: -97), altitudeFtMSL: 5_000,
+                                     trackDeg: nil, groundSpeedKt: nil)
+        var cells = (1...5).map { cell("WST-\($0)C", .sigmet, lat: 35, lon: -97, size: 2) }
+        cells.append(cell("TOR-1", .warning, lat: 35.25, lon: -97))
+        let t = ConvectiveAlert.threats(cells: cells, ownship: here, now: noon)
+        XCTAssertEqual(t.count, ConvectiveAlert.maxThreats)
+        XCTAssertTrue(t.contains { $0.cell.id == "TOR-1" }, "the cap must not hide it")
+        XCTAssertEqual(ConvectiveAlertText.moreText(t), " (+3 more, tornado warning)")
+        XCTAssertEqual(ConvectiveAlertText.moreText(Array(t.prefix(2))), " (+1 more)")
+        XCTAssertEqual(ConvectiveAlertText.moreText(Array(t.prefix(1))), "")
+    }
+
     private func cell(_ id: String, _ source: ConvectiveSource,
                       lat: Double, lon: Double, size: Double = 0.2,
                       tops: Double? = nil, base: Double? = nil,

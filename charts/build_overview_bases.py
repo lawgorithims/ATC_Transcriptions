@@ -7,7 +7,8 @@ cycle. Run this every cycle, after build_all_packs.sh.
     build_overview_bases.py --cycle 12-24-2026 --packs DIR --clips DIR --work DIR --out DIR
 
 --packs holds this cycle's lower-48 packs (each must carry the same faa_cycle stamp). Alaska,
-Hawaii, the Caribbean and the Pacific have no packs: they are downloaded from the FAA into --work.
+Hawaii, the Caribbean and the Pacific have no packs: they are downloaded from the FAA into --work,
+in a folder of their own for each cycle.
 """
 import argparse
 import concurrent.futures
@@ -197,6 +198,9 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"\d\d-\d\d-\d{4}", args.cycle):
         sys.exit("--cycle must look like 12-24-2026")
+    # The FAA's file names carry no cycle: in one shared folder last cycle's charts would be used again and
+    # stamped as this cycle's.
+    args.work = os.path.join(args.work, args.cycle)
     for folder in ("src", "warp"):
         os.makedirs(os.path.join(args.work, folder), exist_ok=True)
     os.makedirs(args.out, exist_ok=True)

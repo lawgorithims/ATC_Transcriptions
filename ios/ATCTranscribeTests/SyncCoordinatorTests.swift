@@ -17,6 +17,8 @@ final class SyncCoordinatorTests: XCTestCase {
     private final class FakeStore {
         var held: [String: SyncRecord] = [:]
         var applyCalls = 0
+        /// False stands for a full disk: the store is asked and cannot write.
+        var canStore = true
 
         func adapter(_ kind: SyncRecord.Kind) -> SyncCoordinator.StoreAdapter {
             SyncCoordinator.StoreAdapter(
@@ -24,9 +26,11 @@ final class SyncCoordinatorTests: XCTestCase {
                 localRecords: { [unowned self] in held.values.filter { !$0.deleted } },
                 apply: { [unowned self] records in
                     applyCalls += 1
+                    guard canStore else { return false }
                     for r in records {
                         if r.deleted { held[r.id] = nil } else { held[r.id] = r }
                     }
+                    return true
                 })
         }
     }
@@ -136,6 +140,26 @@ final class SyncCoordinatorTests: XCTestCase {
                            "the record the cloud knew about stays applied — the failure was the upload")
             XCTAssertNotNil(store.held["mine"], "and nothing local was lost")
         }
+    }
+
+    /// The token says "everything up to here is on this device". Moving it past a record the store could not
+    /// write would mean the cloud never sends that record again.
+    func testAStoreThatCannotWriteKeepsTheOldToken() async throws {
+        let store = FakeStore()
+        store.canStore = false
+        let cloud = InMemoryCloudTransport(seed: [rec("theirs", at: 60, "adopted")])
+        let coord = coordinator(cloud, [store.adapter(.flight)])
+        let token = dir.appendingPathComponent("token.bin")
+
+        try await coord.sync()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: token.path))
+        XCTAssertNotNil(coord.lastError)
+
+        store.canStore = true
+        try await coord.sync()
+        XCTAssertNotNil(store.held["theirs"], "sent again, and taken in this time")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: token.path))
+        XCTAssertNil(coord.lastError)
     }
 
     /// No iCloud account, no signal, iCloud Drive off: all ordinary, none of it an app error.

@@ -150,9 +150,9 @@ struct ConsoleView: View {
         // ⚠️ NOT SWIPE-DISMISSIBLE. A swipe clears `pendingLoggedFlight` without calling either
         // `save()` or `discard()`, so the flight stays in the pending slot on disk and silently
         // reappears at the NEXT launch — which reads, to the pilot who just flew it, exactly like the
-        // logbook having dropped their flight. Save and Discard are the only two outcomes, and both
-        // are one tap away — plus, over a LIVE recording, the X that closes it and keeps recording
-        // (nothing pending is left behind then: the recorder has not stopped).
+        // logbook having dropped their flight. Save and Discard are one tap away — plus a way back to
+        // the map: over a LIVE recording the X keeps recording (nothing pending is left behind then),
+        // and over a stopped one "Close and keep for later" holds the flight and says REC opens it again.
         .sheet(item: $model.pendingLoggedFlight) { flight in   // recording stopped → save-to-logbook prompt
             SaveFlightSheet(flight: flight, live: model.flightRecorder.isRecording).environmentObject(model)
                 .interactiveDismissDisabled()
@@ -761,10 +761,9 @@ struct ConsoleView: View {
                                                 runway: model.activeApproach?.runway ?? "")
             return profile.position(of: c, altitudeFtMSL: alt, threshold: rwy?.coord)
         }
-        // ITEM 32: the NOT-AUTHORISED annotation, placed at the station it applies to. Stated only when
-        // the temperature is KNOWN to be below the published limit — an unknown temperature yields
-        // nothing rather than a warning "in case" (see ApproachProfile.naAnnotations).
-        let annotations = profile.naAnnotations(temperatureC: metars.metar(profile.airport)?.tempC,
+        // ITEM 32: the NOT-AUTHORISED annotation, placed at the station it applies to. A missing or
+        // old temperature keeps the mark and says so (see ApproachProfile.naAnnotations).
+        let annotations = profile.naAnnotations(temperatureC: metars.metar(profile.airport)?.currentTempC(),
                                                 baroVNAVLimitC: model.activeBaroVNAVLimitC())
         VStack(spacing: 0) {
             ApproachProfileView(profile: profile, position: pos, terrain: model.approachProfileTerrain,
@@ -1697,8 +1696,11 @@ struct FlightPlanBar: View {
             .accessibilityIdentifier("plan-import-fpl").accessibilityLabel("Import .fpl plan")
             .fileImporter(isPresented: $showFPLImporter,
                           allowedContentTypes: [.xml, .data]) { result in
-                if case .success(let url) = result, !model.importFPL(url) {
-                    model.detail = "Couldn’t read a route from \(url.lastPathComponent)."
+                switch result {
+                case .success(let url): ATCTranscribeApp.openPlan(url, in: model)   // says how it went
+                case .failure(let e):
+                    model.say("Couldn’t open the file. \(e.localizedDescription)",
+                              icon: "exclamationmark.triangle", tone: .warn)
                 }
             }
             if let fplURL {

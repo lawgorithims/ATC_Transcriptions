@@ -126,7 +126,7 @@ struct AirportsTabView: View {
                             Haptics.impact(.light)
                             // Resolve against the FULL nav database (AirportCoordinates only carries ~78
                             // major fields, so it left the button dead for almost every airport — H4).
-                            let near = model.stratuxGPS?.coordinate ?? model.deviceLocation.coord
+                            let near = model.presentPosition
                             if let c = NavDatabase.resolve(ident, near: near) {
                                 model.noteAirportViewed(ident)
                                 infoProbe = MapProbeResult(id: ident,
@@ -183,7 +183,7 @@ struct AirportsTabView: View {
     /// Recompute the cached nearby list — gated on ~0.5 NM of movement and run OFF the main actor (the
     /// NavDatabase scan walks the full ~90k-ident table, so it must never run per SwiftUI render or GPS tick).
     private func refreshNearby() {
-        guard let c = model.stratuxGPS?.coordinate ?? model.deviceLocation.coord else { return }
+        guard let c = model.presentPosition else { return }
         if let last = lastNearbyCoord, PlatesTabView.distanceNM(last, c) < 0.5 { return }   // movement gate
         lastNearbyCoord = c
         Task { @MainActor in

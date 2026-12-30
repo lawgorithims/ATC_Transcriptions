@@ -56,6 +56,8 @@ struct NotamFetch: Sendable, Equatable {
 enum NotamFetchError: Error, Equatable {
     case noCredential
     case unauthorized
+    /// A page of NOTAMs came and none of them could be read.
+    case noneReadable(NotamParser.Page)
     case transport(String)
 }
 
@@ -94,7 +96,7 @@ struct LiveNotamFetcher: NotamFetching {
         var out = NotamFetch()
         var raw = 0, more = false
         for pageNum in 1...maxPages {                                // bounded (rule 2)
-            let p = try await page(pageNum)
+            let p = try await Self.counted { try await page(pageNum) }
             out.notams.append(contentsOf: p.notams)
             out.unreadable += p.unreadable
             raw += p.rawCount
@@ -106,9 +108,18 @@ struct LiveNotamFetcher: NotamFetching {
             if !more { break }
         }
         // Nothing read although the FAA says there are some: a failure, never "none".
+        if out.unreadable > 0, out.notams.isEmpty {
+            throw NotamFetchError.noneReadable(.init(notams: [], rawCount: raw, totalPages: nil, totalCount: nil))
+        }
         if more, out.notams.isEmpty { throw NotamFetchError.transport("The FAA's NOTAM list came back empty.") }
         out.truncated = more
         return out
+    }
+
+    /// A page with nothing readable counts as unreadable records. It must not discard the pages that were read:
+    /// the same bad record is there on every retry. A failed request still throws, so an older list is kept.
+    private static func counted(_ page: () async throws -> NotamParser.Page) async throws -> NotamParser.Page {
+        do { return try await page() } catch NotamFetchError.noneReadable(let p) { return p }
     }
 
     private func fetchPage(icao: String, cred: NotamCredential.Pair,

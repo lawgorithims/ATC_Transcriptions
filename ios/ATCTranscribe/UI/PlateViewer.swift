@@ -406,7 +406,7 @@ struct PlateViewer: View {
             if let parsed = minimaStore.result(for: current), let m = parsed.minima {
                 NavigationStack {
                     MinimaPanel(minima: m, refusals: parsed.refusals,
-                                temperatureC: metars.metar(airport)?.tempC, palette: palette)
+                                temperatureC: metars.metar(airport)?.currentTempC(), palette: palette)
                         .navigationTitle("Minima")
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {

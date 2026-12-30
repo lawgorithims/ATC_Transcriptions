@@ -247,7 +247,7 @@ final class NetworkActivity: ObservableObject {
         // honour task cancellation, so cancelling this is what actually ends the transfer.
         let task = Task { try await work() }
         stoppers[id] = { task.cancel() }
-        defer { stoppers[id] = nil }
+        defer { stoppers[id] = nil; endedByPause.remove(id) }
         do {
             // The transfer outlives a cancelled caller unless the caller asked otherwise.
             let out = endsWithCaller
@@ -261,6 +261,8 @@ final class NetworkActivity: ObservableObject {
             if let i = index(id), jobs[i].state != .cancelled {
                 update(id) { $0.state = .failed(Self.plainError(error)) }
             }
+            // Ended by the category switch, not by a tap on this row: the caller has to be able to tell.
+            if endedByPause.contains(id) { throw Paused(category: category) }
             throw error
         }
     }
@@ -314,6 +316,8 @@ final class NetworkActivity: ObservableObject {
     /// Stop handles for jobs that are RUNNING, so `cancel` can end the transfer and not merely
     /// recolour the row. Keyed by job id and torn down by `run`'s `defer`.
     private var stoppers: [UUID: () -> Void] = [:]
+    /// Running rows that a pause ended. Emptied by `run`, like `stoppers`.
+    private var endedByPause: Set<UUID> = []
 
     /// Mark a job cancelled from outside the actor and wake it, so `waitForTurn` re-evaluates,
     /// sees `.cancelled` and lets `run` throw. Safe if the job already finished or was resumed.
@@ -349,7 +353,7 @@ final class NetworkActivity: ObservableObject {
                 // Work the PILOT asked for keeps going and is theirs to stop on its own row. A pause
                 // is triage — "not right now, I need the radar" — not a reason to discard the
                 // download they are actually waiting on.
-                if paused, jobs[i].priority == .background { cancel(jobs[i].id) }
+                if paused, jobs[i].priority == .background { endedByPause.insert(jobs[i].id); cancel(jobs[i].id) }
             } else if !jobs[i].overridesPause {
                 jobs[i].state = paused ? .paused : .queued
             }

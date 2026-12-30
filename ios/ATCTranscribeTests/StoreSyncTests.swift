@@ -257,4 +257,59 @@ final class StoreSyncTests: XCTestCase {
         XCTAssertEqual(b.logbook.flights.count, 1)
         XCTAssertEqual(b.notes.notes.count, 1)
     }
+
+    // MARK: A device that cannot write
+
+    /// storage-6: a second pass must not take records for stored because the first one put them in memory. The
+    /// token would move past them and the cloud would never send them again.
+    func testRecordsThatDidNotReachTheDiskAreFetchedAgain() async throws {
+        let a = device(), b = device()
+        let cloud = InMemoryCloudTransport()
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let gone = NotesStore.newID(), id = NotesStore.newID()
+        a.logbook.add(flight(start: now))
+        XCTAssertTrue(a.notes.save(id: gone, title: "gone", drawing: Data("old".utf8), thumbnail: nil,
+                                   createdAt: now, now: now))
+        try await coordinator(cloud, [a.logbook.syncAdapter, a.notes.syncAdapter], a.logbook.ledger).sync()
+        try await coordinator(cloud, [b.logbook.syncAdapter, b.notes.syncAdapter], b.logbook.ledger).sync()
+        a.logbook.add(flight(start: now.addingTimeInterval(86_400)))
+        XCTAssertTrue(a.notes.delete(a.notes.notes[0]))
+        XCTAssertTrue(a.notes.save(id: id, title: "n", drawing: Data("ink".utf8), thumbnail: nil,
+                                   createdAt: now, now: now))
+        try await coordinator(cloud, [a.logbook.syncAdapter, a.notes.syncAdapter], a.logbook.ledger).sync()
+
+        let root = try XCTUnwrap(roots.dropFirst().first)
+        let index = root.appendingPathComponent("Notes/index.json")
+        let good = try Data(contentsOf: index)
+        try blockWrites(root, index)
+        let coord = coordinator(cloud, [b.logbook.syncAdapter, b.notes.syncAdapter], b.logbook.ledger)
+        for _ in 0..<2 {
+            try await coord.sync()
+            XCTAssertNotNil(coord.lastError)
+            XCTAssertEqual(b.logbook.flights.count, 1, "not listed as if it were kept")
+            XCTAssertEqual(b.notes.notes.map(\.title), ["gone"])
+            XCTAssertNotNil(b.notes.drawingData(gone), "a deletion that was not written removes no ink")
+            XCTAssertNil(b.notes.drawingData(id), "no ink is left to be listed as a recovered note")
+        }
+        try allowWrites(root, index, good)
+        try await coord.sync()
+        XCTAssertNil(coord.lastError)
+        XCTAssertEqual(Logbook(directory: root.appendingPathComponent("Logbook"), ledger: b.logbook.ledger).flights.count, 2)
+        XCTAssertEqual(NotesStore(directory: root.appendingPathComponent("Notes"), ledger: b.notes.ledger).notes.map(\.title), ["n"])
+        XCTAssertNil(b.notes.drawingData(gone))
+    }
+
+    /// The logbook folder refuses writes, and a folder in place of the notes index refuses only that file.
+    private func blockWrites(_ root: URL, _ index: URL) throws {
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.appendingPathComponent("Logbook").path)
+        try fm.removeItem(at: index)
+        try fm.createDirectory(at: index, withIntermediateDirectories: true)
+    }
+    private func allowWrites(_ root: URL, _ index: URL, _ good: Data) throws {
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appendingPathComponent("Logbook").path)
+        try fm.removeItem(at: index)
+        try good.write(to: index)
+    }
 }

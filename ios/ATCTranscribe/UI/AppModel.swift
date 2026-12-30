@@ -1423,6 +1423,8 @@ final class AppModel: ObservableObject {
     /// The instant `convectiveDrawCells` was computed — the fixed time their rings are advanced to.
     /// See the warning on `ConvectiveCellDraw` for why the map must not advance them to `Date()`.
     @Published private(set) var convectiveDrawAt: Date = .distantPast
+    /// Bulletins left out of the last pass because there were more than the alert can hold.
+    @Published private(set) var convectiveCut = 0
 
     /// ⚠️ THE ONE LAYER IN THIS APP THAT DEFAULTS **ON**.
     ///
@@ -3055,7 +3057,8 @@ final class AppModel: ObservableObject {
         let holds = ApproachHolds.resolve(legs: legs, missedSeqs: missedSeqs,
                                           arrivingFrom: presentPosition,
                                           variation: MagneticVariation.at,
-                                          field: AirportCoordinates.coordinate(icao: airport))
+                                          field: AirportCoordinates.coordinate(icao: airport),
+                                          runways: CIFP.runways(airport: airport))
         return (legs, missedSeqs, ApproachActivation.missedSequence(missedRaw), holds)
     }
 
@@ -3740,6 +3743,20 @@ final class AppModel: ObservableObject {
         return gpsIntegrity.isPositionProbablyReal ? deviceLocation.coord : nil
     }
 
+    /// `presentPosition` is where the aircraft was when its GPS stopped, not where it is.
+    var presentPositionIsOld: Bool { !stratuxOwnshipTrusted && gpsIntegrity.isFixStale }
+
+    /// `presentPosition`, or nil once it is old. For answers that are wrong if measured from behind us.
+    var livePosition: Coord? { presentPositionIsOld ? nil : presentPosition }
+
+    /// Is the aircraft moving, as far as anyone knows? With no live speed the last one stands: GPS that
+    /// dropped out, or that has not answered since the app came back, is not a landing.
+    var isAircraftMoving: Bool {
+        if flightRecorder.isRecording { return true }
+        let gps = GPSReadout.merge(stratux: freshStratuxGPS, device: deviceLocation.fix)
+        return (gps.groundSpeedKt ?? deviceLocation.lastKnownSpeedKt ?? 0) >= 5
+    }
+
     // MARK: flight recording (REC control + GPS bar read these; the map bridges flightRecorder.$trail)
 
     var isRecording: Bool { flightRecorder.isRecording }
@@ -3906,6 +3923,8 @@ final class AppModel: ObservableObject {
                 icon: "clock.arrow.circlepath", tone: .warn)
             return
         }
+        // A flight closed for later comes first: a new recording would take its place on disk.
+        if let held = heldFlight { pendingLoggedFlight = held; return }
         if flightRecorder.isRecording {
             // A finger bouncing on REC in turbulence lands before the first GPS sample. It used to end
             // the flight and blame GPS. Answer it, but do not act on it.
@@ -3946,9 +3965,32 @@ final class AppModel: ObservableObject {
     /// The save sheet's X: close it and carry on recording, as if REC had never been tapped. Only
     /// offered over a live recording; a recovered or already-stopped flight has nothing to return to.
     func keepRecording() {
-        // A save that failed has stopped the recorder. Closing then would hide the only way to the flight.
+        // A save that failed has stopped the recorder: that flight is closed with `keepFlightForLater`.
         guard flightRecorder.isRecording else { return }
         pendingLoggedFlight = nil
+    }
+
+    /// A finished flight that is neither logged nor discarded. REC opens it again.
+    var heldFlight: LoggedFlight? { flightRecorder.recoveredPendingSave }
+
+    /// Close the save sheet over a stopped flight and keep the flight, with the pilot's edits. Without this
+    /// a save that cannot work (no space, a logbook that will not open) held the map behind the sheet.
+    func keepFlightForLater(_ reviewed: LoggedFlight, callsign: String, type: String, notes: String) {
+        guard !flightRecorder.isRecording else { keepRecording(); return }
+        let kept = flightRecorder.keepForRetry(Self.edited(reviewed, callsign: callsign, type: type, notes: notes))
+        pendingLoggedFlight = nil
+        say(kept ? "Flight kept, but not in the logbook yet. Tap REC to save it."
+                 : "Flight not saved on this device. Keep the app open, and tap REC to try again.",
+            icon: "exclamationmark.triangle", tone: .warn)
+        assert(heldFlight != nil, "keepFlightForLater: the flight must still be held")
+    }
+
+    private static func edited(_ flight: LoggedFlight, callsign: String, type: String, notes: String) -> LoggedFlight {
+        var f = flight
+        f.aircraftCallsign = callsign.isEmpty ? nil : callsign
+        f.aircraftType = type.isEmpty ? nil : type
+        f.notes = notes
+        return f
     }
 
     /// Log the flight the pilot REVIEWED, with their edits. A live recording keeps running under the
@@ -3959,13 +4001,9 @@ final class AppModel: ObservableObject {
     /// recorder's copies are kept until a save has worked.
     @discardableResult
     func saveFlight(_ reviewed: LoggedFlight, callsign: String, type: String, notes: String) -> String? {
-        if flightRecorder.isRecording { _ = flightRecorder.stopRecording() }
-        var f = reviewed
-        f.aircraftCallsign = callsign.isEmpty ? nil : callsign
-        f.aircraftType = type.isEmpty ? nil : type
-        f.notes = notes
+        let f = Self.edited(reviewed, callsign: callsign, type: type, notes: notes)
+        let kept = flightRecorder.keepForRetry(f)         // stops the recorder; the copy has this flight's id
         guard logbook.add(f) else {
-            let kept = flightRecorder.keepForRetry(f)     // with the pilot's edits, for the next launch
             pendingLoggedFlight = f
             let why = logbook.blocked ? "The logbook could not be opened."
                                       : "Storage may be full. Free some space, then tap Save flight again."
@@ -5074,8 +5112,8 @@ final class AppModel: ObservableObject {
         refreshConvectiveAlert()
     }
 
-    /// A new radar frame: mirror it and re-run the projection.
-    private func applyRadarCells(_ cells: [ConvectiveCell], frameAt: Date) {
+    /// A new radar frame: mirror it and re-run the projection. Internal so a test can hand it one.
+    func applyRadarCells(_ cells: [ConvectiveCell], frameAt: Date) {
         radarCells = cells
         radarCellsUpdatedAt = frameAt == .distantPast ? nil : frameAt
         pruneConvectiveDismissals()
@@ -5118,7 +5156,7 @@ final class AppModel: ObservableObject {
         let own = convectiveOwnship()
         lastConvectiveCenter = own?.position       // nil too, so the warning comes back with the position
         guard !bulletins.isEmpty || !radar.isEmpty else {
-            convectiveThreats = []; convectiveDrawCells = []; return
+            convectiveThreats = []; convectiveDrawCells = []; convectiveCut = 0; return
         }
         let dismissed = convectiveDismissedKeys
         let now = Date()
@@ -5131,7 +5169,9 @@ final class AppModel: ObservableObject {
             // this whole path and has no business on the main actor. Dismissals are applied after the
             // merge, because a merged cell's key is the surviving identity's — a pilot who dismissed
             // "Convective SIGMET 7C" should not have it reappear because a radar cell joined it.
-            let merged = ConvectiveCellMerge.merge(bulletins + radar)
+            // Reports and radar compete for the same places by distance, so a radar storm overhead is kept.
+            let picked = ConvectiveFeed.nearest(bulletins + radar, to: own?.position)
+            let merged = ConvectiveCellMerge.merge(picked.kept)
             let live = merged.filter { !dismissed.contains($0.dismissKey) }
             // No position means nothing to warn against. The storms are still there, so they stay drawn.
             let threats = own.map { o in
@@ -5140,7 +5180,7 @@ final class AppModel: ObservableObject {
             // `merged`, not `live`: the map keeps drawing a dismissed cell. See `convectiveDrawCells`.
             let drawn = Self.heldAfterExpiry(merged, now: now)
             Task { @MainActor in
-                self?.applyConvectiveThreats(threats, cells: drawn, at: now, epoch: epoch)
+                self?.applyConvectiveThreats(threats, cells: drawn, cut: picked.cut, at: now, epoch: epoch)
             }
         }
     }
@@ -5188,17 +5228,31 @@ final class AppModel: ObservableObject {
 
     /// The notes for every hazard layer that is on, for the map's status pill.
     func hazardFeedNotes(now: Date = Date()) -> [String] {
+        [tfrFeedNote(now: now)].compactMap { $0 } + stormFeedNotes(now: now)
+    }
+
+    /// The TFR half of `hazardFeedNotes`, for the line under the TFR switch.
+    func tfrFeedNote(now: Date = Date()) -> String? {
+        guard showTFRs else { return nil }
+        return Self.hazardFeedNote("TFRs", state: tfrStatus.state, updatedAt: tfrsUpdatedAt,
+                                   refresh: 30 * 60, now: now)
+    }
+
+    /// The storm half of `hazardFeedNotes`, for the lines under the storm switches.
+    func stormFeedNotes(now: Date = Date()) -> [String] {
         var out: [String?] = []
-        if showTFRs {
-            out.append(Self.hazardFeedNote("TFRs", state: tfrStatus.state, updatedAt: tfrsUpdatedAt,
-                                           refresh: 30 * 60, now: now))
-        }
         if convectiveAlertsEnabled {
             out.append(Self.hazardFeedNote("Storm reports", state: convectiveStatus,
                                            updatedAt: convectiveUpdatedAt, refresh: 5 * 60, now: now))
+            out.append(Self.stormCutNote(convectiveCut))
         }
         if radarStormCellsEnabled { out.append(radarCellNote(now: now)) }
         return out.compactMap { $0 }
+    }
+
+    /// "12 more storm reports not shown", or nil when every report was used.
+    nonisolated static func stormCutNote(_ cut: Int) -> String? {
+        cut > 0 ? "\(cut) more storm report\(cut == 1 ? "" : "s") not shown" : nil
     }
 
     private func radarCellNote(now: Date) -> String? {
@@ -5215,11 +5269,12 @@ final class AppModel: ObservableObject {
     /// are advanced to come out of a single pass and land together, so no render can catch the map
     /// emphasising one storm while the banner names another.
     private func applyConvectiveThreats(_ threats: [ConvectiveThreat], cells: [ConvectiveCell],
-                                        at: Date, epoch: Int) {
+                                        cut: Int, at: Date, epoch: Int) {
         guard convectiveEpoch == epoch else { return }   // a newer recompute/clear won
         convectiveThreats = threats
         convectiveDrawCells = cells
         convectiveDrawAt = at
+        if convectiveCut != cut { convectiveCut = cut }
     }
 
     /// The projection is a function of time as well as position, so it rides the ownship movement edge

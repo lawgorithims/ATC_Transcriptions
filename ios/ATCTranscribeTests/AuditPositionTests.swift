@@ -34,6 +34,14 @@ final class AuditPositionTests: XCTestCase {
                    course: 90, speed: speed, timestamp: at)
     }
 
+    /// A model whose live feeds stay paused, as they are on a hot iPad. Switching a hazard layer on otherwise
+    /// starts its service, and the saved or live snapshot replaces the one the test handed over.
+    private func pausedModel() -> AppModel {
+        let m = AppModel()
+        m.thermalSerious = true
+        return m
+    }
+
     private func deliver(_ l: CLLocation, to d: DeviceLocation) {
         d.locationManager(CLLocationManager(), didUpdateLocations: [l])
     }
@@ -133,6 +141,75 @@ final class AuditPositionTests: XCTestCase {
         XCTAssertTrue(DeviceLocation.isWorthPublishing(b, after: nil))
     }
 
+    // MARK: position-1 — still flying after a trip to the home screen
+
+    func testAnAircraftInFlightIsStillMovingWhenTheAppComesBack() {
+        let m = AppModel()
+        XCTAssertFalse(m.isAircraftMoving, "nothing has ever said so")
+        deliver(location(speed: 60, at: Date().addingTimeInterval(-1)), to: m.deviceLocation)
+        m.deviceLocation.stop()
+        XCTAssertNil(m.deviceLocation.fix)
+        XCTAssertTrue(m.isAircraftMoving, "or a held sign-out goes through in the air")
+        deliver(location(speed: 0), to: m.deviceLocation)
+        XCTAssertFalse(m.isAircraftMoving, "the first stopped fix is a landing")
+    }
+
+    func testLosingGPSInCruiseIsNotALanding() {
+        let m = AppModel()
+        deliver(location(speed: 60), to: m.deviceLocation)
+        m.deviceLocation.checkStaleness(now: Date().addingTimeInterval(12))
+        XCTAssertNil(m.deviceLocation.fix)
+        XCTAssertTrue(m.isAircraftMoving)
+    }
+
+    // MARK: position-2 — accuracy on the ramp
+
+    func testAParkedIPadFollowsItsAccuracy() {
+        var old = DeviceFix(coord: Coord(lat: 42, lon: -71), altitudeMSLm: 50, groundSpeedMps: 0,
+                            courseDeg: nil, horizontalAccuracyM: 29)
+        old.verticalAccuracyM = 46
+        func publishes(h: Double = 29, v: Double? = 46) -> Bool {
+            var new = old
+            new.horizontalAccuracyM = h
+            new.verticalAccuracyM = v
+            return DeviceLocation.isWorthPublishing(new, after: old)
+        }
+        XCTAssertTrue(publishes(h: 5), "the signal got better")
+        XCTAssertTrue(publishes(h: 50), "the signal got worse")
+        XCTAssertTrue(publishes(v: 30))
+        XCTAssertTrue(publishes(v: 51), "past the limit where AGL goes blank")
+        XCTAssertTrue(publishes(v: nil))
+        XCTAssertFalse(publishes(h: 27, v: 44), "a steady receiver stays quiet")
+    }
+
+    // MARK: position-3, position-4 — an old position is named as one
+
+    func testTheAssistantIsToldThePositionIsOld() throws {
+        let m = AppModel()
+        deliver(location(), to: m.deviceLocation)
+        XCTAssertTrue(CockpitContext.snapshot(model: m).facts.contains { $0.label == "Position" })
+        m.deviceLocation.checkStaleness(now: Date().addingTimeInterval(12))
+        let facts = CockpitContext.snapshot(model: m, now: Date().addingTimeInterval(600)).facts
+        XCTAssertFalse(facts.contains { $0.label == "Position" })
+        let old = try XCTUnwrap(facts.first { $0.label == "Last GPS position (GPS lost, not current)" })
+        XCTAssertTrue(old.value.hasSuffix("10 min old"), old.value)
+        let near = try XCTUnwrap(facts.first { $0.label.hasPrefix("Nearest airports") })
+        XCTAssertTrue(near.label.contains("measured from the last GPS position"), near.label)
+    }
+
+    func testALostSignalIsNotBlamedOnTheAltitude() {
+        let m = AppModel()
+        deliver(location(), to: m.deviceLocation)
+        XCTAssertNotNil(m.livePosition)
+        m.deviceLocation.checkStaleness(now: Date().addingTimeInterval(12))
+        XCTAssertNotNil(m.presentPosition, "the map keeps drawing the airplane")
+        XCTAssertNil(m.livePosition, "the glide bands and the ground list have nowhere to start")
+        let lost = LandableGroundPanelView.missingFixNotice(hasPosition: true, isOld: m.presentPositionIsOld)
+        XCTAssertTrue(lost.hasPrefix("GPS signal lost"), lost)
+        XCTAssertTrue(LandableGroundPanelView.missingFixNotice(hasPosition: true, isOld: false).contains("no altitude"))
+        XCTAssertTrue(LandableGroundPanelView.missingFixNotice(hasPosition: false, isOld: false).hasPrefix("No trusted"))
+    }
+
     func testTheModelStopsReportingAndRecordingAStaleFix() {
         let m = AppModel()
         deliver(location(), to: m.deviceLocation)
@@ -209,7 +286,7 @@ final class AuditPositionTests: XCTestCase {
     // MARK: state-9 — hazards follow the iPad's own GPS
 
     func testAHazardIsFoundWhenTheIPadsOwnGPSReachesIt() async {
-        let m = AppModel()
+        let m = pausedModel()
         m.showHazards = true
         let fire = EONETEvent(id: "audit-fire", title: "Fire", category: .wildfires, updatedAt: Date(),
                               point: Coord(lat: bostonLat, lon: bostonLon), polygon: [], track: [])
@@ -261,7 +338,7 @@ final class AuditPositionTests: XCTestCase {
     }
 
     func testStormsStayDrawnWithoutAPosition() async {
-        let m = AppModel()
+        let m = pausedModel()
         m.convectiveAlertsEnabled = true
         XCTAssertNil(m.presentPosition)
         let now = Date()
@@ -269,6 +346,32 @@ final class AuditPositionTests: XCTestCase {
         let drawn = await eventually { m.convectiveDrawCells.contains { $0.id == "audit-1" } }
         XCTAssertTrue(drawn, "losing GPS does not clear the sky")
         XCTAssertTrue(m.convectiveThreats.isEmpty)
+    }
+
+    /// hazards-2: more reports than the alert can hold, all far away, and a storm overhead only radar found.
+    func testARadarStormOverheadIsNotCutForReportsFarAway() async {
+        let m = pausedModel()
+        m.convectiveAlertsEnabled = true
+        m.radarStormCellsEnabled = true
+        deliver(location(), to: m.deviceLocation)
+        let now = Date()
+        func box(_ id: String, _ lat: Double, _ lon: Double) -> ConvectiveCell {
+            ConvectiveCell(id: id, label: id,
+                           polygon: [Coord(lat: lat - 0.05, lon: lon - 0.05), Coord(lat: lat - 0.05, lon: lon + 0.05),
+                                     Coord(lat: lat + 0.05, lon: lon + 0.05), Coord(lat: lat + 0.05, lon: lon - 0.05)],
+                           topsFtMSL: nil, baseFtMSL: nil, observedAt: now, validUntil: now.addingTimeInterval(1800),
+                           severity: nil, movingFromDeg: nil, motionKt: nil)
+        }
+        m.applyConvective((0..<ConvectiveAlert.maxCells).map {
+            box("far-\($0)", 28 + Double($0 % 8), -110 + Double($0 / 8) * 2)
+        }, snapshotAt: now)
+        var overhead = box("RADAR-1", bostonLat, bostonLon)
+        overhead.source = .radar
+        m.applyRadarCells([overhead], frameAt: now)
+        let warned = await eventually { m.convectiveThreats.contains { $0.cell.id == "RADAR-1" } }
+        XCTAssertTrue(warned)
+        XCTAssertTrue(m.convectiveDrawCells.contains { $0.id == "RADAR-1" })
+        XCTAssertEqual(m.convectiveCut, 1, "and the one left out is counted")
     }
 
     func testAnExpiredStormStaysWhereItWasLastKnown() throws {
@@ -302,7 +405,7 @@ final class AuditPositionTests: XCTestCase {
     }
 
     func testTheMapNamesOnlyTheHazardLayersThatAreOn() {
-        let m = AppModel()
+        let m = pausedModel()
         m.showTFRs = false
         m.convectiveAlertsEnabled = true
         m.radarStormCellsEnabled = false
@@ -311,11 +414,28 @@ final class AuditPositionTests: XCTestCase {
         XCTAssertTrue(notes.first?.hasPrefix("Storm reports") == true)
     }
 
+    func testTheHazardLinesAreInPlainWords() {
+        XCTAssertNil(AppModel.stormCutNote(0))
+        XCTAssertEqual(AppModel.stormCutNote(1), "1 more storm report not shown")
+        XCTAssertEqual(AppModel.stormCutNote(12), "12 more storm reports not shown")
+        XCTAssertNil(TFRUnmapped.summary(0))
+        XCTAssertEqual(TFRUnmapped.summary(1), "1 TFR has no boundary and is not drawn")
+        XCTAssertEqual(TFRUnmapped.summary(2), "2 TFRs have no boundary and are not drawn")
+        XCTAssertEqual(MapObjectView.tfrLimit(400, agl: true, varies: false), "400 ft AGL")
+        XCTAssertEqual(MapObjectView.tfrLimit(18_000, agl: false, varies: true), "FL180 · varies by area")
+        XCTAssertEqual(MapObjectView.tfrLimit(nil, agl: nil, varies: true), "Varies by area")
+    }
+
     // MARK: state-12 — minimums from a plate that arrives late
 
     func testAPlateThatLandsAfterActivationIsRead() async throws {
         let m = AppModel()
-        let proc = try XCTUnwrap(CIFP.procedures(airport: "KBED").first { $0.kind == "IAP" && $0.ident == "R23" })
+        // Made from the plate list, not read from the procedure database: this is about the plate arriving.
+        let plate = try XCTUnwrap(Procedures.forAirport("KBED").first {
+            $0.category == .approach && $0.name.hasPrefix("RNAV (GPS) RWY") })
+        let runway = try XCTUnwrap(ApproachActivation.plateRunway(plate.name))
+        let proc = CIFPProcedure(id: 0, airport: "KBED", kind: "IAP", ident: "R\(runway)", name: plate.name,
+                                 runway: runway, transition: "")
         m.plateBag.clearCache()
         m.activateApproach(proc, entry: .vectors)
         let appr = try XCTUnwrap(m.activeApproach)

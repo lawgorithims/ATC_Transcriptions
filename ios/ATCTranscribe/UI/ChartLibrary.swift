@@ -40,10 +40,15 @@ final class ChartLibrary: ObservableObject {
     private let transport: Transport
     private let folder: URL?
     private let defaults: UserDefaults
+    /// The queue packs wait in: the app's own, except in tests.
+    let network: NetworkActivity
 
-    init(folder: URL? = nil, defaults: UserDefaults = .standard,
-         transport: @escaping Transport = { try await URLSession.shared.download(from: $0) }) {
-        self.folder = folder; self.defaults = defaults; self.transport = transport
+    /// Never from the local cache: a pack is saved here anyway, and a list asked for again must be the server's.
+    init(folder: URL? = nil, defaults: UserDefaults = .standard, network: NetworkActivity? = nil,
+         transport: @escaping Transport = {
+             try await URLSession.shared.download(for: URLRequest(url: $0, cachePolicy: .reloadIgnoringLocalCacheData))
+         }) {
+        self.folder = folder; self.defaults = defaults; self.network = network ?? .shared; self.transport = transport
     }
 
     private(set) var catalog: ChartCatalog?
@@ -107,6 +112,11 @@ final class ChartLibrary: ObservableObject {
     /// statement about right now and not a standing preference; tapping Download on the Downloads
     /// page clears it, because that is the pilot asking again in so many words.
     private var stoppedPacks: Set<String> = []
+    /// Packs the server sent at another size than its list says, by file name, with that size. Nothing but the
+    /// pilot's own request downloads one again until the list gives a different size: each try is a whole pack.
+    private var refused: [String: Int] = [:]
+    private var lastRelist = Date.distantPast
+    private static let relistSeconds = 60.0
     private var warming: Task<Bool, Never>?
     private var bulkTask: Task<Void, Never>?
     private var precacheTask: Task<Void, Never>?
@@ -215,8 +225,8 @@ final class ChartLibrary: ObservableObject {
         // id — and an update interrupted after 3 of 40 packs left the app believing the pilot had ever
         // wanted 3. pruneOldCycleFiles then deleted the other 37 old-cycle files, which were the only
         // copies they still had. Their coverage must survive a cancelled or crashed update.
-        // Building from the FAA also covers packs that only panning brought in. Those are rebuilt, not promoted.
-        let keep = usingFAA ? ids.intersection(installedPackIDs()) : ids
+        // An update also covers packs that only panning brought in. Those are refreshed, not promoted.
+        let keep = ids.intersection(installedPackIDs())
         addIntent(keep)                    // intent first; `pinned` follows each pack that lands
         bulkTask?.cancel()
         bulkGeneration &+= 1
@@ -675,11 +685,11 @@ final class ChartLibrary: ObservableObject {
         return await updateInstalledPacks(ids) ? .building(todo.count) : .declined("Waiting for Wi-Fi.")
     }
 
-    /// What an update should cover. While building our own charts that includes packs the map is drawing from an
-    /// older cycle, since nothing else will ever refresh them.
+    /// What an update should cover: the pilot's own packs, and every pack the map is drawing from an older cycle.
+    /// Those are counted on the button, and nothing else refreshes one that is already on the map.
     func updatablePackIDs() -> Set<String> {
-        let stale = (catalog?.entries ?? []).filter { isServedStale($0) || (canOfferFAABuild && isCached($0)) }
-        return installedPackIDs().union(usingFAA || canOfferFAABuild ? stale.map(\.id) : [])
+        let rebuilt = canOfferFAABuild ? (catalog?.entries ?? []).filter { isCached($0) }.map(\.id) : []
+        return installedPackIDs().union(servedStaleCycles().keys).union(rebuilt)
     }
 
     private static let buildDir = FileManager.default.temporaryDirectory.appendingPathComponent("chart-build", isDirectory: true)
@@ -774,21 +784,26 @@ final class ChartLibrary: ObservableObject {
                                                                allowMetered: allowMetered) : nil }
         // Resolved again by id: a long run holds entries from the list it started with, and if a new cycle has been
         // adopted since, their old paths would be saved under the new cycle's name.
-        let e = expectStamp == nil ? (catalog?.entries.first { $0.id == e.id } ?? e) : e
+        var e = expectStamp == nil ? (catalog?.entries.first { $0.id == e.id } ?? e) : e
+        let key = dst.lastPathComponent
+        if refused[key] == e.bytes, !askedFor {
+            guard let now = await relisted(e, cycle: cycle), now.bytes != e.bytes else { return nil }
+            e = now
+        }
         guard let remote = e.remote else { return nil }   // malformed path (L13) → pack simply unavailable
-        let label = "Chart pack: \(e.id.replacingOccurrences(of: "_", with: " "))", key = dst.lastPathComponent
+        let label = "Chart pack: \(e.id.replacingOccurrences(of: "_", with: " "))"
         for _ in 0..<3 {                                                   // bounded (rule 2)
             guard let going = transfers[key] else {
-                let t = Transfer(Task { [self] in
+                let t = Transfer(Task { [self, e] in
                     defer { transfers[key] = nil }
-                    return await fetch(e, from: remote, to: dst, label: label, expectStamp: expectStamp,
+                    return await fetch(e, cycle: cycle, from: remote, to: dst, label: label, expectStamp: expectStamp,
                                        priority: priority, whenPaused: whenPaused)
                 })
                 transfers[key] = t
                 return await wait(for: t)
             }
             // Already on its way for somebody else: share it, as wanted as the most eager of us wants it.
-            NetworkActivity.shared.raise(label: label, to: priority)
+            network.raise(label: label, to: priority)
             if let url = await wait(for: going) { return url }
             // It ended without the file. Only a request that waits out a pause (the pilot's own tap) asks again for
             // itself, and not for a pack the pilot has just stopped.
@@ -815,13 +830,51 @@ final class ChartLibrary: ObservableObject {
         }
     }
 
-    /// The transfer itself. Nothing is kept unless it checks out as a whole pack (`isWhole`).
-    private func fetch(_ e: ChartCatalog.Entry, from remote: URL, to dst: URL, label: String, expectStamp: String?,
+    /// The server's list, asked for again because a pack did not match it: what it says about that pack now. A pack
+    /// can be published again within a cycle, and its new file is up before the list is. At most once a minute.
+    private func relisted(_ e: ChartCatalog.Entry, cycle: String) async -> ChartCatalog.Entry? {
+        if Date().timeIntervalSince(lastRelist) >= Self.relistSeconds {
+            lastRelist = Date()
+            if let (fresh, data) = await fetchList(), let now = catalog, !usingFAA, fresh.cycle == now.cycle {
+                catalog = fresh                                  // the same cycle: no file on disk changes meaning
+                writeCachedCatalog(data)
+            }
+        }
+        guard let c = catalog else { return nil }
+        let list = c.cycle == cycle ? c.entries : (c.next?.cycle == cycle ? c.next?.entries ?? [] : [])
+        return list.first { $0.id == e.id }
+    }
+
+    private func fetchList() async -> (ChartCatalog, Data)? {
+        let transport = self.transport
+        guard let (tmp, resp) = try? await network.run("Chart index", category: .charts, whenPaused: .giveUp, {
+            try await transport(ChartCatalog.url)
+        }) else { return nil }
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        guard (resp as? HTTPURLResponse)?.statusCode == 200, let data = try? Data(contentsOf: tmp),
+              let list = try? JSONDecoder().decode(ChartCatalog.self, from: data) else { return nil }
+        return (list.rolled(), data)
+    }
+
+    /// Whether to keep a downloaded file. One that is a sound pack of the wrong size is checked against the list as
+    /// it stands now; if that does not explain it, the pack is remembered so that panning does not fetch it again.
+    private func accepts(_ tmp: URL, _ e: ChartCatalog.Entry, cycle: String, key: String, stamp: String?) async -> Bool {
+        if Self.isWhole(tmp, bytes: e.bytes, stamp: stamp) { refused[key] = nil; return true }
+        guard Self.isWhole(tmp, bytes: 0, stamp: stamp) else { return false }     // damaged, or a sign-in page
+        let now = await relisted(e, cycle: cycle) ?? e
+        guard now.path == e.path else { return false }                            // hosted elsewhere now: ask there next
+        if Self.isWhole(tmp, bytes: now.bytes, stamp: stamp) { refused[key] = nil; return true }
+        refused[key] = now.bytes
+        return false
+    }
+
+    /// The transfer itself. Nothing is kept unless it checks out as a whole pack (`accepts`).
+    private func fetch(_ e: ChartCatalog.Entry, cycle: String, from remote: URL, to dst: URL, label: String, expectStamp: String?,
                        priority: NetworkActivity.Priority, whenPaused: NetworkActivity.PausePolicy) async -> URL? {
         let transport = self.transport
         do {
-            let (tmp, resp) = try await NetworkActivity.shared.run(label, category: .charts, priority: priority,
-                                                                   whenPaused: whenPaused) { try await transport(remote) }
+            let (tmp, resp) = try await network.run(label, category: .charts, priority: priority,
+                                                    whenPaused: whenPaused) { try await transport(remote) }
             // The caller owns the file `download(from:)` wrote even on a non-200. Returning without
             // removing it leaks a full-size temp per failed attempt, and the retry paths above will
             // hammer the same URL — on a captive-portal Wi-Fi that is an error page per pack, per
@@ -829,26 +882,25 @@ final class ChartLibrary: ObservableObject {
             // NavDataLibrary.run.)
             defer { try? FileManager.default.removeItem(at: tmp) }
             guard (resp as? HTTPURLResponse)?.statusCode == 200,
-                  Self.isWhole(tmp, bytes: e.bytes, stamp: expectStamp) else { return nil }
+                  await accepts(tmp, e, cycle: cycle, key: dst.lastPathComponent, stamp: expectStamp) else { return nil }
             try? FileManager.default.removeItem(at: dst)
             try FileManager.default.moveItem(at: tmp, to: dst)
             landed(e.id)
             return dst
         } catch is NetworkActivity.Paused {
-            // The pilot has chart packs switched off. Not a failure and not remembered: when they
-            // switch it back on the callers ask again by themselves, which is all they ever do.
+            // The pilot has chart packs switched off, before or during this transfer. Not a failure and not
+            // remembered: when they switch it back on the callers ask again by themselves.
             return nil
         } catch {
             // A STOP IS REMEMBERED; a network failure is not. Both land here, and treating them
             // alike either forgets the pilot's decision (re-queued on the next pan) or gives up on a
             // pack because a tunnel dropped the link once.
             //
-            // And only the pilot's own stop of THIS row counts. A pause ends background rows with the same error,
-            // and so does a caller that gave up; remembering those kept the pack off the map until relaunch. Nor
-            // does stopping the next cycle's copy say anything about today's.
+            // And only the pilot's own stop of THIS row counts. A caller that gave up ends it with the same error;
+            // remembering that kept the pack off the map until relaunch. (A pause is caught above.) Nor does
+            // stopping the next cycle's copy say anything about today's.
             let stopped = error is CancellationError || (error as? URLError)?.code == .cancelled
-            let byPause = priority == .background && NetworkActivity.shared.isPaused(.charts)
-            if stopped, !byPause, !Task.isCancelled, expectStamp == nil { stoppedPacks.insert(e.id) }
+            if stopped, !Task.isCancelled, expectStamp == nil { stoppedPacks.insert(e.id) }
             return nil
         }
     }
@@ -891,7 +943,7 @@ final class ChartLibrary: ObservableObject {
         guard await DownloadPolicy.shared.verdict(.background).isAllowed else { return }
         // The pilot's own switch, checked before any row is created. `ensureOnDisk` refuses too, but
         // doing it here as well keeps a paused category from even walking the catalog.
-        guard !NetworkActivity.shared.isPaused(.charts) else { return }
+        guard !network.isPaused(.charts) else { return }
         for layer in layers where layer.isRaster {
             var todo = packsCovering(rects, layer: layer)
                 .filter { !isCached($0) && !inFlight.contains($0.id) && !stoppedPacks.contains($0.id) }

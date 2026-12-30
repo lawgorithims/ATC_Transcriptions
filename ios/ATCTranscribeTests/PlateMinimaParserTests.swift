@@ -43,6 +43,31 @@ final class PlateMinimaParserTests: XCTestCase {
     }
 
     /// Two cells split the table: A/B take the first, C/D the second.
+    /// 05599IL26R, cycle 2613: the 8 of 886 is set a shade apart, and the line used to read DA 86.
+    func testALeadingDigitSetApartGoesBackToItsAltitude() {
+        let head = PlateMinimaParser.findHeader([
+            word("CATEGORY", 136, 165, 100), word("A", 196.5, 200.5, 100), word("B", 247, 251, 100),
+            word("C", 295.5, 299.5, 100), word("D", 345, 349, 100)])!
+        let row = [word("S-ILS26R", 137, 162.5, 110), word("8", 243, 246.5, 110),
+                   word("86-34", 248.5, 266, 110), word("250(300-34)", 271, 308, 110)]
+        var refusals: [String] = []
+        let r = PlateMinimaParser.parseRow(row, header: head, prose: "", refusals: &refusals)
+        XCTAssertEqual(r?.values[.a]?.altitudeFtMSL, 886)
+        XCTAssertEqual(r?.values[.d]?.heightAboveFt, 250)
+        XCTAssertEqual(r?.label.contains("26R 8"), false, "the digit leaves the label")
+    }
+
+    func testARunwayNumberIsNeverTakenForPartOfAnAltitude() {
+        let head = PlateMinimaParser.findHeader([
+            word("CATEGORY", 25.5, 56, 100), word("A", 84.5, 88.5, 100), word("B", 135, 139, 100),
+            word("C", 183.5, 187.5, 100), word("D", 232.5, 236.5, 100)])!
+        // The runway sits right beside the altitude, but nothing separates it from the label.
+        let near = [word("S-LOC", 26.5, 45.5, 110), word("12", 47.5, 54.5, 110), word("380-34", 56, 77, 110)]
+        XCTAssertEqual(PlateMinimaParser.joinSplitAltitude(near, header: head), near)
+        let normal = [word("S-LOC", 26.5, 45.5, 110), word("12", 47.5, 54.5, 110), word("380-34", 128, 149, 110)]
+        XCTAssertEqual(PlateMinimaParser.joinSplitAltitude(normal, header: head), normal)
+    }
+
     func testTwoCellsSplitTheCategories() {
         let r = parse([[word("S-LOC", 26.5, 45.0, 518), word("4R", 47.0, 54.0, 518),
                         word("440/24", 76.0, 102.0, 518), word("422(500-12)", 110.0, 147.5, 518),
@@ -105,8 +130,95 @@ final class PlateMinimaParserTests: XCTestCase {
     /// A single V cannot spell VNAV, so an ordinary LNAV line is not swept up by the subsequence rule.
     func testPlainLNAVIsNotMistakenForBaroVNAVBySubsequence() {
         XCTAssertEqual(PlateMinimaParser.classify("LNAV MDA"), .lnav)
-        XCTAssertEqual(PlateMinimaParser.classify("LNAV/ MDA"), .lnav)
+        XCTAssertNil(PlateMinimaParser.classify("LNAV/ MDA"), "half a label is withheld, not guessed")
         XCTAssertFalse(PlateMinimaParser.containsSubsequence("LNAVMDA", "VNAV"))
+    }
+
+    /// 05426R30 (KOWA RNAV 30), cycle 2613. `LNAV/` sits above the numbers and `VNAV` below them. The lower half
+    /// used to be lost, and the 1567 DA was shown as an LNAV MDA. The LNAV MDA is 1580.
+    func testBothHalvesOfAStackedLabelReachTheirNumbers() {
+        let r = parse([[word("LPV", 24.0, 34.5, 507.32), word("DA", 50.0, 58.5, 507.32),
+                        word("1345-12", 125.5, 153.5, 507.32), word("200(200-12)", 160.5, 200.0, 507.32)],
+                       [word("LNAV/", 24.5, 47.0, 517.07)],
+                       [word("DA", 50.0, 58.5, 520.57), word("1567-1", 127.0, 152.5, 520.57),
+                        word("422(500-1)", 162.0, 198.0, 520.57)],
+                       [word("VNAV", 24.5, 43.0, 524.57)],
+                       [word("LNAV", 24.0, 41.0, 534.32), word("MDA", 45.0, 58.5, 534.32),
+                        word("1580-12", 76.5, 103.5, 534.32), word("435(500-12)", 110.5, 150.0, 534.32),
+                        word("1580-34", 175.5, 203.0, 534.32), word("435(500-34)", 209.5, 249.0, 534.32)]],
+                      prose: "LPV DA LNAV/ DA VNAV LNAV MDA")
+        XCTAssertEqual(r.minima?.rows.map(\.kind), [.lpv, .baroVNAV, .lnav])
+        XCTAssertEqual(r.minima?.rows.map(\.label), ["LPV DA", "LNAV/VNAV DA", "LNAV MDA"])
+        XCTAssertEqual(r.minima?.rows.map { $0.values[.a]?.altitudeFtMSL }, [1_345, 1_567, 1_580])
+    }
+
+    /// 00078RY36 (KCLT RNAV Y 36): `LNAV/` is nearer the LPV line above it than its own line below. It took the
+    /// LPV line's name, and LNAV/VNAV was read as 927 instead of 1229.
+    func testTheUpperHalfOfALabelNeverJoinsTheLineAbove() {
+        let r = parse([[word("LPV", 24.0, 37.0, 508.5), word("DA", 48.0, 57.0, 508.5),
+                        word("927/18", 125.0, 153.0, 508.5), word("200(200-12)", 159.0, 197.0, 508.5)],
+                       [word("LNAV/", 24.0, 47.0, 515.3)],
+                       [word("VNAV", 24.0, 43.0, 522.5), word("DA", 48.0, 57.0, 522.5),
+                        word("1229/55", 124.0, 155.0, 522.5), word("502(500-1)", 162.0, 199.0, 522.5)]])
+        XCTAssertEqual(r.minima?.rows.map(\.kind), [.lpv, .baroVNAV])
+        XCTAssertEqual(r.minima?.rows.map { $0.values[.a]?.altitudeFtMSL }, [927, 1_229])
+    }
+
+    /// A lost half, or two names on one line, is withheld.
+    func testALabelThatContradictsItselfIsWithheld() {
+        for label in ["LNAV/ VNAV MDA", "LNAV DA", "LPV MDA", "LPV DA LNAV/", "VNAV DA", "S-ILS 9 S-LOC 9", "DA"] {
+            XCTAssertNil(PlateMinimaParser.classify(label), label)
+        }
+        XCTAssertEqual(PlateMinimaParser.classify("LNAV/ DA"), .baroVNAV)
+        XCTAssertEqual(PlateMinimaParser.classify("LP MDA"), .lp)
+        XCTAssertEqual(PlateMinimaParser.classify("S-ILS 6 SA CAT II RA"), .ils)
+        XCTAssertEqual(PlateMinimaParser.classify("S-LDA/GS 34"), .localizer)
+        XCTAssertEqual(PlateMinimaParser.classify("RNP 0.30 DA"), .rnpAR)
+    }
+
+    /// 00582IL16L (KSEA): Cat A's cell came back garbled and went to the label. The line was then shown as
+    /// `S-ILS 73` with the other cell's figure for every category.
+    func testACellLeftInTheLabelWithholdsTheLine() {
+        let r = parse([[word("LPV DA", 22.5, 53.0, 507),
+                        word("318/45", 121.0, 147.5, 507), word("304(300-78)", 157.5, 195.5, 507)],
+                       [word("S-ILS16L", 24.0, 51.0, 520), word("26659(73/020-102)", 68.0, 105.0, 520),
+                        word("632/18", 153.0, 179.0, 520), word("200(200-12)", 182.0, 219.0, 520)]])
+        XCTAssertEqual(r.minima?.rows.map(\.kind), [.lpv])
+        XCTAssertTrue(r.refusals.contains { $0.contains("could not be identified") }, "got \(r.refusals)")
+    }
+
+    /// 00071I3: neither the label nor the numbers of the S-LOC line can be read. The pilot is still told.
+    func testALineLostWholeIsStillReported() {
+        let header = PlateMinimaParser.findHeader(headerRow)!
+        var refusals: [String] = []
+        XCTAssertNil(PlateMinimaParser.parseRow([word("S-LOC3", 24.0, 48.0, 520), word("394(", 68.0, 82.0, 520),
+                                                 word("01-2", 126.0, 140.0, 520), word("645(700-12)", 159.5, 196.5, 520)],
+                                                header: header, prose: "", refusals: &refusals))
+        XCTAssertEqual(refusals.count, 1)
+    }
+
+    /// 00110IL7L (KDAB): Cat A circling is 540, Cat C is 680 and Cat D is 700, set on another line. Every
+    /// category used to be shown 540.
+    func testOneCategorysCellIsNotGivenToTheOthers() {
+        let r = parse([[word("S-LOC07L", 27.0, 59.5, 534.5), word("380/40", 126.0, 152.5, 534.5),
+                        word("350(400-34)", 165.0, 197.5, 534.5)],
+                       [word("680-134", 172.5, 199.0, 544.0), word("700-2", 225.0, 245.5, 544.0)],
+                       [word("CIRCLING", 27.0, 53.0, 548.3), word("540-1", 81.5, 101.5, 548.3),
+                        word("506(600-1)", 107.5, 143.0, 548.3)]])
+        XCTAssertEqual(r.minima?.rows.map(\.kind), [.localizer])
+        XCTAssertTrue(r.refusals.contains { $0.contains("only one category") }, "got \(r.refusals)")
+    }
+
+    /// A course printed beside the table is not part of the label, and must not cost the pilot the line.
+    func testTextLeftOfTheTableIsNotPartOfTheLabel() {
+        let header = PlateMinimaParser.findHeader(headerRow)!
+        var refusals: [String] = []
+        let r = PlateMinimaParser.parseRow([word("285°", 4.0, 18.0, 507), word("LPV", 24.0, 34.0, 507),
+                                            word("DA", 48.0, 57.0, 507), word("343/24", 126.0, 152.0, 507),
+                                            word("200(200-12)", 159.5, 196.5, 507)],
+                                           header: header, prose: "", refusals: &refusals)
+        XCTAssertEqual(r?.kind, .lpv)
+        XCTAssertEqual(r?.label, "LPV DA")
     }
 
     /// A row with readable minima but an unreadable label must SAY so. Silently dropping it leaves the

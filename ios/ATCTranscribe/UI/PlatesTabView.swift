@@ -192,7 +192,7 @@ struct PlatesTabView: View {
     /// aircraft's GPS jitter must not churn the list) AND run OFF the main actor — `NavDatabase.nearby`
     /// walks the full ~90k-ident table, so it must never run on the main thread per GPS tick.
     private func refreshNearby() {
-        guard let c = model.stratuxGPS?.coordinate ?? model.deviceLocation.coord else { return }
+        guard let c = model.presentPosition else { return }
         if let last = lastNearbyCoord, PlatesTabView.distanceNM(last, c) < 0.5 { return }   // movement gate
         lastNearbyCoord = c
         Task { @MainActor in

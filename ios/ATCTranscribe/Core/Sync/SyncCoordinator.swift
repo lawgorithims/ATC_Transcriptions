@@ -24,7 +24,9 @@ import Combine
         /// of what a given store has deleted, so the store is the only thing that can answer.
         let localRecords: @MainActor () -> [SyncRecord]
         /// Write winners in. Tombstones in this list are deletions; everything else is an upsert.
-        let apply: @MainActor ([SyncRecord]) -> Void
+        /// False when any of them did not reach storage: the pass then keeps its old token, so the
+        /// cloud sends the same records again.
+        let apply: @MainActor ([SyncRecord]) -> Bool
     }
 
     /// Held only for `prune()` — tombstone retention is pass-level housekeeping, not a per-store
@@ -62,9 +64,10 @@ import Combine
 
         // Apply first (see the note above), one adapter at a time so a record of one kind can never be
         // handed to the store that owns the other.
+        var stored = true
         for a in adapters {
             let mine = outcome.toApply.filter { $0.kind == a.kind }
-            if !mine.isEmpty { a.apply(mine) }
+            if !mine.isEmpty, !a.apply(mine) { stored = false }
         }
         // Adopting the applied clocks is the STORE's job, inside its own `applySynced` — it is the only
         // thing that knows which ledger it writes to. Doing it again from here would write to whichever
@@ -74,9 +77,10 @@ import Combine
         if !outcome.toPush.isEmpty {
             try await transport.push(outcome.toPush)
         }
-        save(token: changes.token)
+        // The token says "everything up to here is on this device", so it moves only when that is true.
+        if stored { save(token: changes.token) }
         ledger.prune()
-        lastError = nil
+        lastError = stored ? nil : "Some records could not be saved on this device."
     }
 
     /// `sync()` with the error swallowed into `lastError`, for call sites that fire and forget — a

@@ -1289,10 +1289,9 @@ by `ChartLibrary`.
   triggering a full re-download.
 - `tileserver.py` — a zero-dependency read-only XYZ server over the MBTiles (for local
   serving/testing); `bootstrap.sh` stands the whole thing up on a fresh box.
-- `rehost_classic_lfs.sh` — **a load-bearing workaround.** Hugging Face migrated the dataset
-  to Xet storage, whose chunk protocol the app can't speak (anonymous `GET /resolve/main/…`
-  → 403). This script (with `HF_HUB_DISABLE_XET=1`) perturbs each MBTiles' content hash,
-  deletes the Xet copy, and re-uploads it as **classic Git-LFS** so the app's plain GET works.
+- `rehost_classic_lfs.sh` — **retired; it does nothing.** Hugging Face's Xet storage answers the
+  app's anonymous `GET /resolve/main/…` with 403, and this script used to re-upload every pack to
+  undo that. `publish_packs.py` now uploads as **classic Git-LFS** and verifies the result.
 
 ---
 

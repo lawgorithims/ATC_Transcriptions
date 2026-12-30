@@ -71,6 +71,34 @@ final class AuditHazardsNotamTests: XCTestCase {
         do { _ = try await LiveNotamFetcher.collect { _ in p }; XCTFail("must not read as none") } catch {}
     }
 
+    func testAnUnreadablePageKeepsThePagesThatWereRead() async throws {
+        let good = body((0..<20).map { record($0) }, extra: #""totalPages":3,"#)
+        let bad = body([#"{"x":1}"#], extra: #""totalPages":3,"#)
+        let out = try await LiveNotamFetcher.collect { try NotamParser.parse($0 == 2 ? bad : good, icao: "KBOS") }
+        XCTAssertEqual(out.notams.count, 40, "the page after it is read too")
+        XCTAssertEqual(out.unreadable, 1)
+        XCTAssertEqual(NotamStore.gapText(out), "1 NOTAM could not be read and is not shown.")
+    }
+
+    func testNothingReadableOnAnyPageIsStillAFailure() async {
+        let bad = body([#"{"x":1}"#], extra: #""totalPages":2,"#)
+        do {
+            _ = try await LiveNotamFetcher.collect { _ in try NotamParser.parse(bad, icao: "KBOS") }
+            XCTFail("must not read as none")
+        } catch {}
+    }
+
+    func testALaterPageThatDoesNotArriveFailsTheFetch() async throws {
+        let first = try page(1_000, raw: 1_000)
+        do {
+            _ = try await LiveNotamFetcher.collect {
+                if $0 == 2 { throw NotamFetchError.transport("timed out") }
+                return first
+            }
+            XCTFail("half a list must not replace an older whole one")
+        } catch {}
+    }
+
     // MARK: the store
 
     private final class Fake: NotamFetching, @unchecked Sendable {

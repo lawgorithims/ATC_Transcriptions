@@ -11,6 +11,11 @@ struct TFRUnmapped: Identifiable, Sendable, Equatable, Codable {
     init(_ s: TFRParser.Stub) {
         id = s.id; type = TFRType(raw: s.type); title = s.title; facility = s.facility; state = s.state
     }
+
+    /// The line under the TFR switch, or nil when every listed TFR is drawn.
+    static func summary(_ n: Int) -> String? {
+        n < 1 ? nil : n == 1 ? "1 TFR has no boundary and is not drawn" : "\(n) TFRs have no boundary and are not drawn"
+    }
 }
 
 /// TFR feed status surfaced to the UI: how good the set is, plus the listed TFRs that have no boundary.

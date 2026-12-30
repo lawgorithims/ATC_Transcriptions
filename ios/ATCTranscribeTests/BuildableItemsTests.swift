@@ -87,10 +87,16 @@ final class BuildableItemsTests: XCTestCase {
         XCTAssertGreaterThan(a.first?.atNm ?? 0, 0, "the annotation must sit at a real distance")
     }
 
-    func testNothingIsAnnotatedWhenTheTemperatureIsUnknown() {
-        // An unknown temperature must not produce a warning "in case" — that is a claim the data does
-        // not support, and the pilot cannot tell it apart from a real one.
-        XCTAssertTrue(profile(fafNm: 5).naAnnotations(temperatureC: nil, baroVNAVLimitC: -15).isEmpty)
+    func testAnUnknownTemperatureKeepsTheLimitAndSaysItIsNotChecked() {
+        // Dropping the mark when the weather report got old read as "warm enough". It must also not
+        // look like a confirmed NOT AUTHORIZED, which the data does not support.
+        let a = profile(fafNm: 5).naAnnotations(temperatureC: nil, baroVNAVLimitC: -15)
+        XCTAssertEqual(a.count, 1)
+        XCTAssertEqual(a.first?.isConfirmed, false)
+        XCTAssertTrue(a.first?.text.contains("Temperature not current") ?? false)
+        XCTAssertTrue(a.first?.text.contains("-15") ?? false)
+        XCTAssertEqual(profile(fafNm: 5).naAnnotations(temperatureC: -20, baroVNAVLimitC: -15).first?.isConfirmed, true)
+        XCTAssertTrue(profile(fafNm: 5).naAnnotations(temperatureC: nil, baroVNAVLimitC: nil).isEmpty)
     }
 
     func testNothingIsAnnotatedAboveTheLimit() {

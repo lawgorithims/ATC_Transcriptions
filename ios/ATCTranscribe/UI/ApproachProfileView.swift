@@ -19,8 +19,8 @@ struct ApproachProfileView: View {
     /// Terrain under the final segment, sampled outermost → threshold, for the shaded ground.
     let terrain: [ApproachTerrainSample]
     /// ITEM 32: "not authorised" annotations, each at the station where the limitation begins. Empty is
-    /// the normal case — see `ApproachProfile.naAnnotations`, which states one only when the condition
-    /// is KNOWN to apply.
+    /// the normal case — see `ApproachProfile.naAnnotations`, which marks one it could not
+    /// check as not confirmed.
     var annotations: [ApproachProfile.NAAnnotation] = []
 
     private var p: Palette { model.palette }
@@ -145,16 +145,20 @@ struct ApproachProfileView: View {
     @ViewBuilder private func naMarks(_ size: CGSize) -> some View {
         ForEach(Array(annotations.enumerated()), id: \.offset) { _, a in
             let px = x(a.atNm, size)
+            let tint = a.isConfirmed ? self.p.bad : self.p.warn
             Path { p in p.move(to: CGPoint(x: px, y: 0)); p.addLine(to: CGPoint(x: px, y: size.height)) }
-                .stroke(self.p.bad.opacity(0.9), style: StrokeStyle(lineWidth: 1.4, dash: [3, 2]))
+                .stroke(tint.opacity(0.9), style: StrokeStyle(lineWidth: 1.4, dash: [3, 2]))
             // Inward of the fix is the part that is unavailable, so the shading runs to the threshold.
-            Rectangle()
-                .fill(self.p.bad.opacity(0.10))
-                .frame(width: max(0, size.width - px), height: size.height)
-                .offset(x: px)
+            // Not when the limit could not be checked: then nothing is known to be unavailable.
+            if a.isConfirmed {
+                Rectangle()
+                    .fill(self.p.bad.opacity(0.10))
+                    .frame(width: max(0, size.width - px), height: size.height)
+                    .offset(x: px)
+            }
             Text(a.text)
                 .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(self.p.bad)
+                .foregroundStyle(tint)
                 .padding(.horizontal, 3)
                 .background(self.p.surface.opacity(0.85), in: RoundedRectangle(cornerRadius: 2))
                 .offset(x: min(px + 3, size.width - 96), y: 3)

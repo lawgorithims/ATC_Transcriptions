@@ -181,9 +181,11 @@ enum TFRParser {
         return stubs.isEmpty && !arr.isEmpty ? nil : stubs
     }
 
-    /// Is this a TFR record at all, as opposed to an error page served with status 200?
+    /// Is this a whole TFR record, as opposed to an error page served with status 200 or a file cut short?
+    /// The end tag matters: a cut file reads as a TFR with fewer areas, or with none.
     static func isDetail(_ xml: String) -> Bool {
-        xml.contains("<TfrNot>") || xml.contains("<TFRAreaGroup>") || xml.contains("<txtDescrTraditional>")
+        xml.contains("</TfrNot>")
+            && (xml.contains("<TfrNot>") || xml.contains("<TFRAreaGroup>") || xml.contains("<txtDescrTraditional>"))
     }
 
     /// Shared UTC parser for the AIXM `yyyy-MM-dd'T'HH:mm:ss` timestamps — configured once, read-only.

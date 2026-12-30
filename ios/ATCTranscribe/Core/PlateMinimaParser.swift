@@ -14,6 +14,13 @@ enum PlateMinimaParser {
     static let rowTolerance = 3.0
     /// A wrapped label (`LNAV/` over `VNAV`) sits within this many points of its value row.
     static let labelWrapWindow = 7.0
+    /// How far off the middle of the table, in columns, a value for every category may sit. A value for all but
+    /// one of the categories sits half a column off.
+    static let centredFraction = 0.35
+    /// Row labels start under the word CATEGORY, or at most this far to its left.
+    static let labelInset = 10.0
+    /// `LNAV/` over a row that holds both `VNAV` and the numbers stands a whole label line above it.
+    static let upperHalfWindow = 9.0
     /// A new value group starts on a gap wider than this fraction of the COLUMN pitch.
     ///
     /// The unit has to be the column spacing, not the character advance: what separates two printed
@@ -196,11 +203,41 @@ enum PlateMinimaParser {
         return t.range(of: #"^\d{2,5}\s*[/-]"#, options: .regularExpression) != nil
     }
 
+    /// Put back a leading digit that the sweep set apart from its own altitude.
+    ///
+    /// On some plates the first digits of an altitude are spaced a shade wider than the sweep's word break, so
+    /// `886-¾` arrives as `8` and `86-¾`. The `8` then went to the row LABEL and the line read as 86. A run is
+    /// joined only when it is nothing but digits, the altitude starts within a character of it, and a gap as
+    /// wide as the one between cells keeps it clear of the label. So the runway number of `S-LOC 12` can never
+    /// be taken for part of an altitude.
+    static func joinSplitAltitude(_ row: [PlateWord], header: Header) -> [PlateWord] {
+        guard row.count >= 3 else { return row }
+        let cellBreak = max(header.pitch * cellGapFraction, medianPitch(row) * cellGapAdvanceFactor)
+        for i in 1..<(row.count - 1) {                            // bounded by the row (rule 2)
+            if isValueStart(row[i].text) { break }                // the label side only
+            let digits = row[i], rest = row[i + 1]
+            guard digits.text.count <= 4, digits.text.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  rest.x0 - digits.x1 <= digits.pitch * 0.8,
+                  digits.x0 - row[i - 1].x1 > cellBreak,
+                  rest.text.range(of: #"^\d{1,4}\s*[/-]"#, options: .regularExpression) != nil,
+                  isValueStart(digits.text + rest.text) else { continue }
+            var out = row
+            out[i] = PlateWord(text: digits.text + rest.text, x0: digits.x0, x1: rest.x1,
+                               yTop: rest.yTop, yBottom: rest.yBottom, pitch: rest.pitch)
+            out.remove(at: i + 1)
+            return out
+        }
+        return row
+    }
+
     /// Parse one physical row into a minima row, or nil when it is not one.
-    static func parseRow(_ row: [PlateWord], header: Header, prose: String,
+    static func parseRow(_ swept: [PlateWord], header: Header, prose: String,
                          refusals: inout [String]) -> PlateMinima.Row? {
+        let row = joinSplitAltitude(swept, header: header)
         guard let split = row.firstIndex(where: { isValueStart($0.text) }) else { return nil }
-        let labelWords = Array(row[..<split])
+        // A course or a lighting note printed just left of the table can reach into the band. It is no part of
+        // the label. A label that starts out there with it is lost too, and the line is then withheld.
+        let labelWords = row[..<split].filter { $0.x0 >= header.categoryWord.x0 - labelInset }
         let valueWords = Array(row[split...])
         guard !labelWords.isEmpty, !valueWords.isEmpty else { return nil }
 
@@ -216,6 +253,8 @@ enum PlateMinimaParser {
             if groups.contains(where: { MinimaValueParser.parse($0.text) != nil }) {
                 let printed = groups.compactMap { MinimaValueParser.parse($0.text)?.printedForm }
                 refusals.append("A line reading “\(printed.joined(separator: "  |  "))” could not be identified — read it on the chart.")
+            } else if !namedLines(squash(cleaned).uppercased()).isEmpty {
+                refusals.append("A line of minima could not be read — read it on the chart.")
             }
             return nil
         }
@@ -229,6 +268,14 @@ enum PlateMinimaParser {
             parsedGroups.append((g.range, v))
         }
 
+        // One value stands for every category only when it is printed across the middle of the table. Cat A's cell
+        // left alone, because the others were set on another line, would give Cat D an altitude too low for it.
+        // CAT II and III lines (`RA`) are set to one side and never differ by category.
+        if parsedGroups.count == 1, !squash(cleaned).uppercased().hasSuffix("RA"),
+           !isCentred(parsedGroups[0].range, in: header) {
+            refusals.append("“\(cleaned)”: only one category could be read.")
+            return nil
+        }
         guard let values = assign(groups: parsedGroups, to: header) else {
             refusals.append("“\(cleaned)”: value columns did not line up with the category header.")
             return nil
@@ -257,12 +304,25 @@ enum PlateMinimaParser {
             return row.allSatisfy { $0.x1 <= labelRight }
         }
         func hasValues(_ row: [PlateWord]) -> Bool { row.contains { isValueStart($0.text) } }
-        func yMid(_ row: [PlateWord]) -> Double { row.isEmpty ? 0 : row[0].yMid }
+        // Measured from the numbers. A row that has already taken in `LNAV/` starts with that word, which sits
+        // above the numbers, and measuring from it put `VNAV` out of reach.
+        func yMid(_ row: [PlateWord]) -> Double { (row.first { isValueStart($0.text) } ?? row.first)?.yMid ?? 0 }
+        func gap(_ a: [PlateWord], _ b: [PlateWord]) -> Double { abs(yMid(a) - yMid(b)) }
+        // `LNAV/` can only be the upper half of the line BELOW it, however near the line above is.
+        func isUpperHalf(_ row: [PlateWord]) -> Bool {
+            let u = squash(row.map(\.text).joined()).uppercased()
+            return u.hasPrefix("LNAV/") && !u.contains("VNAV")
+        }
+        func window(_ row: [PlateWord]) -> Double { isUpperHalf(row) ? upperHalfWindow : labelWrapWindow }
 
-        for row in rows.prefix(maxRows) {                         // bounded (rule 2)
+        let bounded = Array(rows.prefix(maxRows))
+        for (i, row) in bounded.enumerated() {                    // bounded (rule 2)
             if isWrap(row) {
-                // Attach backwards if the previous row is a value row within the wrap window.
-                if let last = out.last, hasValues(last), abs(yMid(row) - yMid(last)) <= labelWrapWindow {
+                // Attach backwards if the previous row is a value row within the wrap window, unless the next
+                // value row is nearer.
+                let next = bounded.dropFirst(i + 1).first(where: hasValues).map { gap(row, $0) }
+                if let last = out.last, !isUpperHalf(row), hasValues(last), gap(row, last) <= labelWrapWindow,
+                   gap(row, last) <= next ?? .greatestFiniteMagnitude {
                     out[out.count - 1] = (last + row).sorted { $0.x0 < $1.x0 }
                 } else {
                     pending.append(row)
@@ -271,7 +331,7 @@ enum PlateMinimaParser {
             }
             var merged = row
             if hasValues(row) {
-                for p in pending.prefix(4) where abs(yMid(p) - yMid(row)) <= labelWrapWindow {
+                for p in pending.prefix(4) where gap(p, row) <= window(p) {
                     merged += p                                   // forward wrap: label line above its values
                 }
                 merged.sort { $0.x0 < $1.x0 }
@@ -292,12 +352,13 @@ enum PlateMinimaParser {
     /// because `LNAV/DAVNAV` beside a decision altitude invites the pilot to distrust a figure that is
     /// in fact correct, and distrust of the right number is its own hazard.
     static func displayLabel(_ swept: String, kind: PlateMinima.Kind, prose: String) -> String {
+        // Always whole: the plate's own text has it in halves, and `LNAV/ DA` reads as an LNAV line.
+        if kind == .baroVNAV { return swept.contains("#") ? "LNAV/VNAV DA #" : "LNAV/VNAV DA" }
         if respaced(swept, in: prose) != nil, !swept.isEmpty { return respaced(swept, in: prose) ?? swept }
-        let runway = swept.range(of: #"\b\d{1,2}[LRC]?\b"#, options: .regularExpression).map { String(swept[$0]) }
+        let runway = swept.range(of: #"(?<!\d)\d{1,2}[LRC]?(?!\d)"#, options: .regularExpression).map { String(swept[$0]) }
         switch kind {
-        case .baroVNAV: return "LNAV/VNAV DA"
         case .lpv:      return "LPV DA"
-        case .lp:       return "LP DA"
+        case .lp:       return "LP MDA"
         case .lnav:     return "LNAV MDA"
         case .circling: return "CIRCLING"
         case .ils:      return runway.map { "S-ILS \($0)" } ?? "S-ILS"
@@ -423,6 +484,11 @@ enum PlateMinimaParser {
         PlateText.median(words.map(\.pitch), fallback: 3.5)
     }
 
+    static func isCentred(_ range: ClosedRange<Double>, in header: Header) -> Bool {
+        guard let first = header.centers.first?.1, let last = header.centers.last?.1 else { return false }
+        return abs((range.lowerBound + range.upperBound) / 2 - (first + last) / 2) <= header.pitch * centredFraction
+    }
+
     /// Map value groups onto category columns.
     ///
     /// A single group is centred across the whole table and applies to EVERY category — this is the
@@ -458,34 +524,69 @@ enum PlateMinimaParser {
 
     // MARK: classification
 
-    /// Which kind of minimum a printed row label denotes. nil for a line that is not a minima row at all.
+    /// Which kind of minimum a printed row label denotes. nil for a line that is not a minima row at all, and
+    /// nil when the label names two lines or contradicts itself: the caller then sends the pilot to the plate.
     static func classify(_ label: String) -> PlateMinima.Kind? {
         let u = squash(label).uppercased()
         guard u.rangeOfCharacter(from: .letters) != nil else { return nil }
-        if u.contains("CIRCLING") { return .circling }
+        guard isWholeLabel(u) else { return nil }
         if u.contains("SIDESTEP") { return .sidestep }
-        if u.hasPrefix("RNP") { return .rnpAR }
-        // `LNAV/VNAV DA` is typeset as `LNAV/` over `VNAV` with `DA` beside the first line, and the sweep
-        // can return it as `LNAV/DA` + `VNAV` — so the two halves are looked for INDEPENDENTLY of order.
-        // Reading that row as a plain LNAV line would present a Baro-VNAV decision altitude, which the
-        // aircraft descends through on a computed path, as a minimum descent altitude it must level at.
-        if u.contains("LNAV/") && u.contains("VNAV") { return .baroVNAV }
-        // …and when the two stacked lines sit close enough to share one swept band, their characters come
-        // back INTERLEAVED: `LNAV/` over `VNAV` reads as `LVNNAAVV/`. Both words are still present in
-        // order, just not contiguously, so they are looked for as subsequences. Requiring BOTH — and the
-        // solidus that only the first carries — keeps this from matching an ordinary `LNAV MDA`, which
-        // has a single V and cannot spell VNAV.
-        if u.contains("/"), containsSubsequence(u, "LNAV"), containsSubsequence(u, "VNAV") { return .baroVNAV }
-        if u.contains("LPV") { return .lpv }
-        if u.hasPrefix("LPDA") || u.hasPrefix("LPMDA") || u == "LP" { return .lp }
-        if u.contains("LNAV") { return .lnav }
-        if u.contains("GLS") { return .gls }
-        if u.contains("ILS") { return .ils }
-        if u.contains("LOC") || u.contains("LDA") || u.contains("SDF") { return .localizer }
-        if u.contains("VOR") { return .vor }
-        if u.contains("NDB") { return .ndb }
-        if u.contains("GPS") { return .gps }
-        return nil
+        let named = namedLines(u)
+        guard named.count == 1, let kind = named.first else { return nil }
+        // Only these print a DA, and only these an MDA. `LNAV/ MDA` or `LNAV DA` lost half of its label, and
+        // which half cannot be known.
+        let descent = u.contains("MDA")
+        let decision = u.replacingOccurrences(of: "MDA", with: "").contains("DA")
+        switch kind {
+        case .baroVNAV, .lpv: return descent ? nil : kind
+        case .lnav, .lp:      return decision ? nil : kind
+        default:              return kind
+        }
+    }
+
+    /// Is this nothing but a printed label? A cell the sweep garbled does not look like a number, so it is left
+    /// on the label side, and the next category's number would then be shown for every category.
+    static func isWholeLabel(_ u: String) -> Bool {
+        let mark = #"[*#@†‡∆+^$]+"#, runway = #"-?\d{1,2}[LRC]?(?:/\d{0,2}[LRC])*"#
+        let bare = u.replacingOccurrences(of: mark, with: "", options: .regularExpression)
+        let stacked = #"(?:LNAV/|VNAV|DA|[LVNA]{8}/?|/)+"#
+        let forms = [#"CIRCLING"#, "SIDESTEP(?:RWY)?" + runway, #"(?:LPV|GLS)(?:DA)?"#, #"(?:LP|LNAV)(?:MDA)?"#, stacked,
+                     #"RNP0?\.\d{1,2}(?:DA)?"#,
+                     #"S-(?:ILS|LOC|LDA|SDF)(?:/(?:DME|GS))?(?:"# + runway + #")?(?:(?:SA)?CATI{1,3}[ABC]?)?(?:RA)?"#,
+                     #"(?:S-)?(?:VOR|NDB|GPS|TACAN|/|OR|DME)+(?:"# + runway + #")?(?:MDA)?"#]
+        return bare.range(of: "^(?:" + forms.joined(separator: "|") + ")$", options: .regularExpression) != nil
+    }
+
+    /// Every line of minima a squashed, upper-case label names.
+    static func namedLines(_ u: String) -> [PlateMinima.Kind] {
+        var out: [PlateMinima.Kind] = []
+        var rest = u
+        if u.contains("CIRCLING") { out.append(.circling) }
+        if u.contains("RNP") { out.append(.rnpAR) }
+        // `LNAV/VNAV DA` is typeset as `LNAV/` over `VNAV` with `DA` beside them. The slash alone settles it:
+        // no other line prints one after LNAV, so a lost `VNAV` can never turn this DA into an LNAV MDA.
+        if u.contains("LNAV/") {
+            out.append(.baroVNAV)
+            rest = rest.replacingOccurrences(of: "LNAV/", with: "").replacingOccurrences(of: "VNAV", with: "")
+        } else if u.contains("/"), containsSubsequence(u, "LNAV"), containsSubsequence(u, "VNAV") {
+            // When the two stacked lines share one swept band their characters come back INTERLEAVED:
+            // `LVNNAAVV/`. An ordinary `LNAV MDA` has a single V and cannot spell VNAV.
+            out.append(.baroVNAV)
+            rest = rest.replacingOccurrences(of: "LNAV", with: "")
+        }
+        if rest.contains("LNAV") { out.append(.lnav) }
+        if rest.contains("LPV") { out.append(.lpv) }
+        if rest.hasPrefix("LPDA") || rest.hasPrefix("LPMDA") || rest == "LP" { out.append(.lp) }
+        if rest.contains("GLS") { out.append(.gls) }
+        if rest.contains("ILS") { out.append(.ils) }
+        if rest.contains("LOC") || rest.contains("LDA") || rest.contains("SDF") { out.append(.localizer) }
+        // The old non-precision lines share one row on overlay plates (`S-VOR/GPS 18`). All are MDAs.
+        if out.isEmpty {
+            if rest.contains("VOR") { return [.vor] }
+            if rest.contains("NDB") { return [.ndb] }
+            if rest.contains("GPS") { return [.gps] }
+        }
+        return out
     }
 
     /// Are `needle`'s characters present in `haystack`, in order but not necessarily together?

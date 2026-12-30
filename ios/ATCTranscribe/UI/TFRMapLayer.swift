@@ -30,8 +30,8 @@ extension ChartMapView.Coordinator {
                 if let top = area.labelCoord {                 // altitude block on the area's northernmost vertex
                     let label = AirspaceLabelAnnotation(
                         coord: CLLocationCoordinate2D(latitude: top.lat, longitude: top.lon),
-                        ceiling: AirspaceLabelAnnotation.altText(area.ceilingFt),
-                        floor: AirspaceLabelAnnotation.altText(area.floorFt),
+                        ceiling: AirspaceLabelAnnotation.altText(area.ceilingFt, agl: area.ceilingAGL == true),
+                        floor: AirspaceLabelAnnotation.altText(area.floorFt, agl: area.floorAGL == true),
                         color: Self.airspaceColor("TFR"))
                     labels.append(label)
                     addedLabels.append(label)

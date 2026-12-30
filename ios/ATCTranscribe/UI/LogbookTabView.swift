@@ -103,6 +103,7 @@ struct LoggedFlightDetailView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var flight: LoggedFlight
     @State private var notes: String
+    @State private var unsavedEdit = false          // the logbook did not take the last edit; offer it again
     @State private var replayIdx: Double = 0        // current breadcrumb index for the replay scrubber
     @State private var playing = false
     private let ticker = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
@@ -241,10 +242,10 @@ struct LoggedFlightDetailView: View {
 
     private func setAircraft(callsign: String?, type: String?) {
         flight.aircraftCallsign = callsign; flight.aircraftType = type
-        logbook.update(flight)
+        unsavedEdit = !logbook.update(flight)
     }
     private func commitNotes() {
-        guard notes != flight.notes else { return }
-        flight.notes = notes; logbook.update(flight)
+        guard notes != flight.notes || unsavedEdit else { return }
+        flight.notes = notes; unsavedEdit = !logbook.update(flight)
     }
 }

@@ -74,11 +74,16 @@ enum PlateNoteParser {
 
     /// Could this inoperative note concern `kind`? Only a sentence that names other lines, and not this one,
     /// says no. A sentence that names none is taken to mean every line.
+    ///
+    /// The excerpt runs on into the notes that follow, so the inoperative sentence is judged on its own first.
+    /// `For inop ALS, increase Cat C visibility to 2 SM. Circling NA south of Rwy 6.` is about every line.
     static func inoperativeNote(_ text: String, mayConcern kind: PlateMinima.Kind) -> Bool {
         let parts = MinimaNoteText.split(text, on: #"(?i)\binop"#)
         for part in parts.dropFirst().prefix(12) {                // bounded (rule 2)
+            let sentence = MinimaNoteText.split(part, on: #"\.\s|;"#).first ?? part
+            if MinimaNoteText.lines(in: sentence).isEmpty { return true }
             let named = MinimaNoteText.lines(in: part)
-            if named.isEmpty || named.contains(where: { $0.covers(kind) }) { return true }
+            if named.contains(where: { $0.covers(kind) }) { return true }
         }
         return parts.count < 2
     }

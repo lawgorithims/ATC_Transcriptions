@@ -23,7 +23,9 @@ final class MapTileServingTests: XCTestCase {
                 func lat(_ y: Int) -> Double { atan(sinh(.pi * (1 - 2 * Double(y) / n))) * 180 / .pi }
                 for x in 0..<(1 << z) { for y in 0..<(1 << z) where r.tileData(z: z, x: x, y: y) != nil {
                     seen += 1
-                    let w = Double(x) / n * 360 - 180, east = Double(x + 1) / n * 360 - 180
+                    let left = Double(x) / n * 360 - 180, right = Double(x + 1) / n * 360 - 180
+                    // A box across the 180th meridian starts below -180: a tile past its start is met once around.
+                    let turn = right > e.west + 360 + 1e-6 ? 360.0 : 0, w = left - turn, east = right - turn
                     // Below the level the box is measured at, a tile must meet it; above, it must be inside it.
                     XCTAssertTrue(w < e.east && east > e.west && lat(y + 1) < e.north && lat(y) > e.south, "\(name) \(z)/\(x)/\(y)")
                     guard z >= MBTilesReader.extentZoom else { continue }
@@ -35,9 +37,27 @@ final class MapTileServingTests: XCTestCase {
         }
     }
 
+    /// Every tile in the box that the file lacks is a request the map makes, and waits for, with the country in view.
+    /// The charts reach from Guam to the Caribbean, so the box has to cross the 180th meridian to stay small.
     func testTheBoxIsMuchSmallerThanTheDeclaredWorld() throws {
-        let e = try XCTUnwrap(try base("vfr_base").0.tileExtent())
-        XCTAssertLessThan(e.east, -50); XCTAssertGreaterThan(e.south, 5); XCTAssertLessThan(e.north, 80)
+        for name in ["vfr_base", "ifrlow_base", "ifrhigh_base"] {
+            let r = try base(name).0, z = MBTilesReader.extentZoom, n = Double(1 << z)
+            let e = try XCTUnwrap(r.tileExtent(), name)
+            XCTAssertLessThan(e.east, -50, name); XCTAssertLessThan(e.east - e.west, 200, name)
+            XCTAssertGreaterThan(e.south, -30, name); XCTAssertLessThan(e.north, 80, name)
+            func row(_ lat: Double) -> Double { (1 - asinh(tan(lat * .pi / 180)) / .pi) / 2 * n }
+            let cells = (e.east - e.west) / 360 * n * (row(e.south) - row(e.north))
+            XCTAssertLessThan(cells - Double(r.tileCount(z: z)), 600, "\(name) asks for too many tiles it does not have")
+        }
+    }
+
+    func testTheShortestSpanMayCrossThe180thMeridian() {
+        func span(_ c: [Int]) -> [Int]? { MBTilesReader.columnSpan(c, of: 64).map { [$0.first, $0.last] } }
+        XCTAssertEqual(span([1, 5, 21]), [1, 21])
+        XCTAssertEqual(span([0, 1, 21, 57, 63]), [-7, 21])
+        XCTAssertEqual(span([9]), [9, 9])
+        XCTAssertEqual(span([0, 32]), [0, 32], "no shorter way around: stay plain")
+        XCTAssertNil(span([]))
     }
 
     func testAHeadIsCompleteOnlyAtItsBlankLine() {

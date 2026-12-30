@@ -25,6 +25,9 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
     @Published private(set) var fix: DeviceFix?
     /// The last snapshot received, live or not. Only for uses that say so or that fail safe on an old value.
     private(set) var lastFix: DeviceFix?
+    /// The last ground speed the receiver gave. Kept through `stop()`, unlike the position: an airplane
+    /// that was flying when the app left the screen is still flying when it comes back.
+    private(set) var lastKnownSpeedKt: Double?
     /// Current integrity verdict — drives the accuracy ring, the ownship colour, the threat banner.
     @Published private(set) var integrity = GPSIntegrityAssessment()
 
@@ -189,10 +192,25 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
         guard let old else { return true }
         if Geo.nmBetween(old.coord, new.coord) * 1852 >= 15 { return true }
         if abs((new.groundSpeedMps ?? 0) - (old.groundSpeedMps ?? 0)) >= 1 { return true }
+        if accuracyReadsDifferently(new, old) { return true }
         guard let a = old.altitudeMSLm, let b = new.altitudeMSLm else {
             return (old.altitudeMSLm == nil) != (new.altitudeMSLm == nil)
         }
         return abs(b - a) >= 15
+    }
+
+    /// The signal bars and AGL are drawn from the accuracy, so a parked iPad must follow it as well.
+    private static func accuracyReadsDifferently(_ new: DeviceFix, _ old: DeviceFix) -> Bool {
+        // Under a meter is noise: a receiver hovering at the edge of a bar would redraw every second.
+        if abs(new.horizontalAccuracyM - old.horizontalAccuracyM) >= 1,
+           FixQuality(horizontalAccuracyM: new.horizontalAccuracyM)
+            != FixQuality(horizontalAccuracyM: old.horizontalAccuracyM) { return true }
+        guard let a = old.verticalAccuracyM, let b = new.verticalAccuracyM else {
+            return (old.verticalAccuracyM == nil) != (new.verticalAccuracyM == nil)
+        }
+        // AGL dims past the first limit and goes blank past the second.
+        let limits = [TerrainElevation.coarseVerticalAccuracyM, TerrainElevation.maxVerticalAccuracyM]
+        return abs(b - a) >= 10 || limits.contains { (a > $0) != (b > $0) }
     }
 
     func locationManager(_ m: CLLocationManager, didUpdateLocations locs: [CLLocation]) {
@@ -204,6 +222,7 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
         // A replay of the fix that went quiet is not GPS coming back.
         if integrity.isFixStale, let last = monitor.lastFix, f.timestamp <= last.timestamp { return }
         let verdict = monitor.ingest(f)
+        if let kt = f.groundSpeedKt { lastKnownSpeedKt = kt }
         assert(f.horizontalAccuracyM >= 0, "a widened fix must carry a valid accuracy")
         let verdictChanged = verdict.state != integrity.state || verdict.reasons != integrity.reasons
         guard verdictChanged || Self.isWorthPublishing(f, after: fix) else { return }

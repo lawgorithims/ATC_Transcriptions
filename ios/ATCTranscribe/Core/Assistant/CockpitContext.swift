@@ -48,6 +48,9 @@ struct CockpitInputs: Sendable {
 
     var aircraft: Aircraft?
     var position: Coord?
+    /// GPS was lost: `position` is where the aircraft was, taken at `positionAt` when that is known.
+    var positionIsOld = false
+    var positionAt: Date?
     var altitudeFtMSL: Double?
     var groundSpeedKt: Double?
     var trackDeg: Double?
@@ -101,7 +104,9 @@ extension CockpitContext {
             if let g = i.groundSpeedKt { bits.append("groundspeed \(Int(g.rounded())) kt") }
             if let t = i.trackDeg { bits.append("track \(String(format: "%03d", Int(t.rounded()) % 360))° true") }
             if let s = i.gpsSource { bits.append("from \(s)") }
-            f.append(CockpitFact(label: "Position", value: bits.joined(separator: ", ")))
+            if i.positionIsOld, let at = i.positionAt { bits.append(ageText(i.now.timeIntervalSince(at))) }
+            f.append(CockpitFact(label: i.positionIsOld ? "Last GPS position (GPS lost, not current)" : "Position",
+                                 value: bits.joined(separator: ", ")))
         } else {
             f.append(CockpitFact(label: "Position", value: "unavailable (no trusted GPS fix)"))
         }
@@ -119,7 +124,8 @@ extension CockpitContext {
                 return s
             }
             let source = i.nearestFromGlideModel ? "ranked by the app's glide assessment" : "by distance; glide reach not computed"
-            f.append(CockpitFact(label: "Nearest airports (\(source))", value: lines.joined(separator: "; ")))
+            let from = i.positionIsOld ? "measured from the last GPS position, not from where the aircraft is now; " : ""
+            f.append(CockpitFact(label: "Nearest airports (\(from)\(source))", value: lines.joined(separator: "; ")))
         }
 
         // Weather, each with its age.
@@ -139,6 +145,12 @@ extension CockpitContext {
 
     static func fmt(_ d: Double) -> String {
         d.rounded() == d || d >= 20 ? String(Int(d.rounded())) : String(format: "%.1f", d)
+    }
+
+    /// "40 s old", "12 min old".
+    static func ageText(_ seconds: TimeInterval) -> String {
+        let s = seconds.isFinite ? min(max(seconds, 0), 86_400) : 86_400
+        return s < 90 ? "\(Int(s)) s old" : "\(Int(s / 60)) min old"
     }
 
     static func grouped(_ d: Double) -> String {
@@ -172,6 +184,8 @@ extension CockpitContext {
                                isRotorcraft: a.isRotorcraft ?? false)
         }
         i.position = model.presentPosition
+        i.positionIsOld = model.presentPositionIsOld
+        i.positionAt = i.positionIsOld ? model.deviceLocation.lastFix?.timestamp : nil
         if i.position != nil {
             let r = GPSReadout.merge(stratux: model.freshStratuxGPS, device: model.deviceLocation.fix)
             i.altitudeFtMSL = r.altitudeFtMSL

@@ -200,6 +200,21 @@ final class AuditMinimaTableTests: XCTestCase {
         XCTAssertNil(solve(m, .lpv, inop: [.approachLights])?.visibility)
     }
 
+    /// 02146RY6R (Guam): the sentence names no line, and the one after it names Circling. The plate's own
+    /// figures were passed over for the FAA table's.
+    func testTheNextSentenceDoesNotNarrowTheInoperativeNote() {
+        let m = plate([(.lnav, 980, .sm(0, 3, 4))],
+                      notes: "For inop ALS, increase Cat A and B visibility to 1 SM, and Cat C and D to 2 SM. "
+                           + "Circling NA southeast of Rwy 6R-24L.")
+        XCTAssertNil(solve(m, .lnav, inop: [.approachLights])?.visibility)
+        XCTAssertEqual(solve(m, .lnav)?.visibility, .sm(0, 3, 4))
+        let table = "Inop table does not apply. LNAV/VNAV NA below -15°C."
+        XCTAssertTrue(PlateNoteParser.inoperativeNote(table, mayConcern: .lpv))
+        let named = "For inop ALS, increase LNAV Cat C visibility to 2 SM. Circling NA at night."
+        XCTAssertFalse(PlateNoteParser.inoperativeNote(named, mayConcern: .lpv))
+        XCTAssertTrue(PlateNoteParser.inoperativeNote(named, mayConcern: .lnav))
+    }
+
     /// An inoperative VGSI is about night circling, not about landing visibility.
     func testVGSINoteIsNotAnInoperativeLightsNote() {
         let m = plate([(.lpv, 900, .sm(0, 1, 2))], notes: "When VGSI inop, Circling Rwy 18 NA at night.")

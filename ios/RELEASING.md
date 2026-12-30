@@ -140,7 +140,8 @@ again after each App Store release.
 
 ## 5. Cycle rolls are NOT app releases
 
-Charts and nav data roll on their own clocks and do not need a build. On or after the effective date:
+Charts and nav data roll on their own clocks and do not need a build. From 09:01Z on the effective
+date (`publish_packs.py` refuses earlier):
 
 ```bash
 CYCLE=<MM-DD-YYYY> OUT=<packs dir> python3 charts/publish_packs.py --promote        # no re-upload

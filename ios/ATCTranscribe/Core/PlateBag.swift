@@ -156,7 +156,7 @@ final class PlateBag: ObservableObject {
         }
         for leg in plan.route.prefix(64) {
             let t = leg.trimmingCharacters(in: .whitespaces).uppercased()
-            if t.count >= 3, t.count <= 4, t.allSatisfy({ $0.isLetter }), !Procedures.forAirport(t).isEmpty {
+            if t.count >= 3, t.count <= 4, t.allSatisfy({ $0.isLetter || $0.isNumber }), !Procedures.forAirport(t).isEmpty {
                 out.append(t)
             }
         }

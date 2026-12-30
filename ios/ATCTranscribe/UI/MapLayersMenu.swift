@@ -40,6 +40,8 @@ struct MapLayersPanel: View {
     @AppStorage("atc.map.zoomControls") private var showZoomControls = true
     /// The thunderstorm alert's explanation, shown only when the pilot taps its ⓘ (see `infoButton`).
     @State private var showConvectiveInfo = false
+    /// The TFRs that cannot be drawn, listed only when the pilot opens them.
+    @State private var showUnmappedTFRs = false
     /// Observed so the "Clear rulers" row appears and counts correctly without reopening the menu.
     @ObservedObject private var rulerStore = MapRulerStore.shared
 
@@ -147,6 +149,41 @@ struct MapLayersPanel: View {
         }
     }
 
+    /// Under the TFR switch: how current the feed is, and the active TFRs the FAA lists with no boundary.
+    /// Those appear nowhere on the map, so a pilot who taps nothing would never learn of them.
+    @ViewBuilder private func tfrNotes(_ p: Palette) -> some View {
+        feedNotes(id: "layers-tfr-status", p) { [model.tfrFeedNote()].compactMap { $0 } }
+        if let line = TFRUnmapped.summary(model.tfrStatus.unmapped.count) {
+            Button { showUnmappedTFRs.toggle() } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(line).multilineTextAlignment(.leading)
+                    Image(systemName: showUnmappedTFRs ? "chevron.up" : "chevron.down")
+                }
+                .font(.dsLabelS).foregroundStyle(p.warn)
+                .frame(minHeight: 28).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .padding(.leading, 30)
+            .accessibilityIdentifier("layers-tfr-unmapped")
+            if showUnmappedTFRs {
+                TFRUnmappedRows(items: model.tfrStatus.unmapped, palette: p).padding(.leading, 30)
+            }
+        }
+    }
+
+    /// A feed's warnings, one line each. On a clock, because a feed that has stopped publishes nothing.
+    private func feedNotes(id: String, _ p: Palette, _ notes: @escaping () -> [String]) -> some View {
+        TimelineView(.periodic(from: .now, by: 30)) { _ in
+            let lines = notes()
+            if !lines.isEmpty {
+                Text(lines.joined(separator: "\n"))
+                    .font(.dsLabelS).foregroundStyle(p.warn)
+                    .padding(.leading, 30)
+                    .accessibilityIdentifier(id)
+            }
+        }
+    }
+
     /// Overlays + map controls — the long half, which scrolls at every width.
     private func overlaySection(_ p: Palette) -> some View {
         VStack(alignment: .leading, spacing: 11) {
@@ -165,6 +202,7 @@ struct MapLayersPanel: View {
             layerToggle($model.showNearby, "Nearby navaids & airports", "mappin.and.ellipse", p, id: "layer-nearby")
             layerToggle($model.showAirways, "Airways (V / J routes)", "point.topleft.down.to.point.bottomright.curvepath", p, id: "layer-airways")
             layerToggle($model.showTFRs, "TFRs (FAA, live)", "exclamationmark.octagon", p, id: "layer-tfrs")
+            if model.showTFRs { tfrNotes(p) }
             layerToggle($model.adsbStreamingEnabled, "Traffic (online ADS-B)", "airplane.circle", p, id: "layer-adsb")
             layerToggle($model.showHazards, "Natural hazards (NASA)", "flame", p, id: "layer-hazards")
             layerToggle($model.showSmoke, "Smoke & satellite (NASA)", "smoke", p, id: "layer-smoke")
@@ -207,6 +245,7 @@ struct MapLayersPanel: View {
                     .padding(.leading, 30)
                     .accessibilityIdentifier("layers-radarcells-note")
             }
+            feedNotes(id: "layers-storm-status", p) { model.stormFeedNotes() }
             layerToggle($model.rainNowcastEnabled, "Rain in the next hour", "cloud.drizzle", p,
                         id: "layer-rainnowcast")
             if model.rainNowcastEnabled {
@@ -483,6 +522,28 @@ struct MapLayersPanel: View {
         case .ifrHigh:   return "arrow.up.right.circle"
         case .satellite: return "globe.americas.fill"
         case .smartDark: return "moon.stars.fill"
+        }
+    }
+}
+
+/// Active TFRs with no boundary in the FAA feed: number, state and title. Shared by the layers panel and
+/// the route map.
+struct TFRUnmappedRows: View {
+    let items: [TFRUnmapped]
+    let palette: Palette
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: 6) {
+            ForEach(items) { t in                    // bounded by the service's cap
+                VStack(alignment: .leading, spacing: 1) {
+                    Text([t.id, t.state].compactMap { $0 }.joined(separator: " · "))
+                        .font(.dsLabelSBold).foregroundStyle(palette.text)
+                    Text(t.title.isEmpty ? t.type.label : t.title)
+                        .font(.dsLabelS).foregroundStyle(palette.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
         }
     }
 }

@@ -269,18 +269,27 @@ extension ApproachProfile {
         let text: String
         /// Distance from the threshold, NM. The annotation is drawn at this station and nowhere else.
         let atNm: Double
+        /// False when there is no current temperature to compare with the limit. The mark then states the
+        /// limit and that it could not be checked; it does not say the line is unavailable.
+        var isConfirmed = true
     }
 
     /// The annotations this profile can honestly place. Empty is the normal answer.
     ///
     /// The Baro-VNAV limit is the one that positions: an LNAV/VNAV line is unusable below its published
     /// temperature, the limitation begins at the final approach fix, and the FAF has a distance. It is
-    /// stated only when the temperature is KNOWN to be below the limit — an unknown temperature yields
-    /// nothing, never a warning "in case".
+    /// drawn as unavailable only when the temperature is KNOWN to be below the limit. With no current
+    /// temperature the limit is still named, marked as not checked: a mark that vanished when the weather
+    /// report got old would read as "warm enough".
     func naAnnotations(temperatureC: Double?, baroVNAVLimitC: Double?) -> [NAAnnotation] {
-        guard let faf, let t = temperatureC, let limit = baroVNAVLimitC, t < limit else { return [] }
+        guard let faf, let limit = baroVNAVLimitC else { return [] }
         assert(faf.distanceToThresholdNm >= 0, "naAnnotations: negative FAF distance")
-        return [NAAnnotation(text: "LNAV/VNAV NA below \(Int(limit))°C", atNm: faf.distanceToThresholdNm)]
+        let text = "LNAV/VNAV NA below \(Int(limit))°C"
+        guard let t = temperatureC else {
+            return [NAAnnotation(text: text + "\nTemperature not current", atNm: faf.distanceToThresholdNm,
+                                 isConfirmed: false)]
+        }
+        return t < limit ? [NAAnnotation(text: text, atNm: faf.distanceToThresholdNm)] : []
     }
 
     /// Coordinate of the outermost station, captured at build time so the terrain walk has a direction

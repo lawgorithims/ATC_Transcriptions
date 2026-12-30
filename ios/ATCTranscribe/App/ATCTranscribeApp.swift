@@ -82,16 +82,9 @@ struct ATCTranscribeApp: App {
                     // Tag each battery sample with what the app is doing (transcription/map/GPS/Stratux).
                     battery.snapshotProvider = { [weak model] in model?.batterySnapshot ?? .placeholder }
                     // So an involuntary sign-out can wait for the wheels to stop — see
-                    // AccountStore.discardCredentialWhenStopped(). Same 5-knot bar and the same two
-                    // signals `AppModel.simulatorRefusal()` uses to refuse a fake position to a
-                    // moving aircraft; a recording flight counts as moving even between fixes.
-                    account.isMovingProvider = { [weak model] in
-                        guard let model else { return false }
-                        if model.flightRecorder.isRecording { return true }
-                        let gps = GPSReadout.merge(stratux: model.freshStratuxGPS,
-                                                   device: model.deviceLocation.fix)
-                        return (gps.groundSpeedKt ?? 0) >= 5
-                    }
+                    // AccountStore.discardCredentialWhenStopped(). A recording flight counts as moving,
+                    // and so does one whose GPS has not answered yet since the app came back.
+                    account.isMovingProvider = { [weak model] in model?.isAircraftMoving ?? false }
                 }
                 .onChange(of: scenePhase) { _, phase in
                     battery.setForegrounded(phase == .active)
@@ -147,11 +140,17 @@ struct ATCTranscribeApp: App {
     /// status strip, which other tabs do not show and nothing clears, so its words are moved to a message.
     @MainActor static func openPlan(_ url: URL, in model: AppModel) {
         let before = model.detail
+        let lastSaid = model.transientMessage?.id
         let ok = model.importFPL(url)
         let outcome = model.detail
         model.selectedTab = .map
         guard outcome != before else { return }
         model.detail = before
-        model.say(outcome, icon: ok ? "checkmark.circle" : "exclamationmark.triangle", tone: ok ? .good : .warn)
+        // The import may just have warned that it removed an approach. There is one message slot, so that
+        // warning goes first in the same message instead of being replaced by the good news.
+        let warning = model.transientMessage.flatMap { $0.id != lastSaid && $0.tone == .warn ? $0.text + " " : nil }
+        let good = ok && warning == nil
+        model.say((warning ?? "") + outcome, icon: good ? "checkmark.circle" : "exclamationmark.triangle",
+                  tone: good ? .good : .warn)
     }
 }

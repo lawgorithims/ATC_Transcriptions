@@ -132,7 +132,7 @@ struct MapHostView: View {
     private func publishCategories(_ m: [String: Metar]) {
         var out: [String: AirportSymbol.Category] = [:]
         for (id, ob) in m.prefix(512) {                                   // bounded (rule 2)
-            switch ob.category {
+            switch ob.currentCategory() {                                 // an old report is unknown weather
             case .vfr:  out[id] = .vfr
             case .mvfr: out[id] = .mvfr
             case .ifr:  out[id] = .ifr
@@ -152,7 +152,7 @@ struct MapHostView: View {
     /// Caught by PlateOverlayUITests: no sectional tiles, and the plate's corner gear never reachable.
     private var launchRegion: MKCoordinateRegion? {
         if let cam = model.lastMapCamera { return cam.region }
-        guard let c = model.stratuxGPS?.coordinate ?? deviceCoord else { return nil }
+        guard let c = model.trustedStratuxOwnship ?? deviceCoord else { return nil }
         return MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: c.lat, longitude: c.lon),
                                   span: MKCoordinateSpan(latitudeDelta: 1.0, longitudeDelta: 1.0))
     }
@@ -283,15 +283,16 @@ struct MapHostView: View {
             var ticks = 0
             while !Task.isCancelled && ticks < Self.lzEnergyMaxTicks {
                 ticks += 1
-                // `presentPosition` IS the integrity gate — nil whenever the monitor has disowned
-                // the fix. No carry-forward altitude: `resolveNRSTAltitude`'s reasoning is private
-                // to AppModel for good reasons, and an ambient layer should hide rather than guess.
+                // `livePosition` IS the integrity gate: nil whenever the monitor has disowned the fix or
+                // its fixes stopped, so the layer blames GPS then and not the altitude. No carry-forward
+                // altitude: `resolveNRSTAltitude`'s reasoning is private to AppModel for good reasons,
+                // and an ambient layer should hide rather than guess.
                 let readout = GPSReadout.merge(stratux: model.freshStratuxGPS,
                                                device: model.deviceLocation.fix)
                 // ⚠️ THE DESCENT-MEAN WIND, NOT THE SLIDER'S LEVEL. This read the wind at whatever level
                 // the map's wind slider sat on — the surface, by default — of any age. A glide meets
                 // every level between here and the ground; stale runs are refused (still air).
-                let pos = model.presentPosition
+                let pos = model.livePosition
                 let groundFt = pos.flatMap { TerrainElevation.shared.sampleElevationFt(at: $0) } ?? 0
                 let wind = pos.flatMap { p in readout.altitudeFtMSL.flatMap { alt in
                     model.windAloft.descentMeanWind(at: p.lat, lon: p.lon, fromFtMSL: alt,
@@ -439,7 +440,7 @@ struct MapHostView: View {
                      radarTemplate: radarTemplate,               // live precipitation radar
                      showAirspace: model.showAirspace, showNearby: model.showNearby,
                      showAirways: model.showAirways,
-                     initialCenter: model.stratuxGPS?.coordinate ?? deviceCoord,
+                     initialCenter: model.trustedStratuxOwnship ?? deviceCoord,
                      ownship: engineOwnship,
                      ownshipCourse: engineCourse,
                      ownshipAccuracyM: stratuxHasFix ? nil : gpsIntegrity.horizontalAccuracyM,
@@ -516,7 +517,7 @@ struct MapHostView: View {
             plateOverlay: model.plateOverlay,
             routeIdents: Set(route.map { $0.ident }),
             routeLegs: route,                       // idents + crossing restrictions for the dark base
-            initialCenter: model.stratuxGPS?.coordinate ?? deviceCoord,
+            initialCenter: model.trustedStratuxOwnship ?? deviceCoord,
             focus: model.mapFocus,
             restoreCamera: model.lastMapCamera,
             onTapObjects: { objs in
@@ -852,6 +853,10 @@ private struct RadarStatusPill: View {
     }
 
     private var state: (text: String, icon: String, spin: Bool)? {
+        // Ahead of the buffering %, because old rain on the map must not pass for current rain.
+        if rainViewer.tileTemplate != nil, let old = rainViewer.staleText {
+            return (old, "exclamationmark.triangle.fill", false)
+        }
         if let prog = rainViewer.bufferProgress {           // buffering the loop → a real %
             return ("Radar loop \(Int((prog * 100).rounded()))%", "cloud.rain", true)
         }

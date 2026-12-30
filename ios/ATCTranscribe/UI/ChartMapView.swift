@@ -83,23 +83,37 @@ final class MBTilesReader {
 
     /// The box this pack really has tiles in, in degrees, or nil when it has none at that level. A pack's declared
     /// bounds can be far wider (the national bases say "the whole world"). A pack on both sides of the 180th
-    /// meridian answers with the full width, which is loose but never leaves a tile out.
+    /// meridian (Guam and the western Aleutians) gets a box that crosses it, with `west` below -180. The full width
+    /// would make the map ask for every empty tile between Guam and the East Coast each time the country is in view.
     func tileExtent() -> (west: Double, south: Double, east: Double, north: Double)? {
         let z = min(max(Self.extentZoom, minZoom), maxZoom)
         assert(z >= 0 && z <= 24, "tileExtent: out-of-range zoom")
         var st: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "select min(tile_column),max(tile_column),min(tile_row),max(tile_row) from tiles where zoom_level=?",
+        guard sqlite3_prepare_v2(db, "select tile_column,min(tile_row),max(tile_row) from tiles where zoom_level=? group by 1 order by 1",
                                  -1, &st, nil) == SQLITE_OK else { return nil }
         defer { sqlite3_finalize(st) }
         sqlite3_bind_int(st, 1, Int32(z))
-        guard sqlite3_step(st) == SQLITE_ROW, sqlite3_column_type(st, 0) != SQLITE_NULL else { return nil }
-        let c = (0..<4).map { Int(sqlite3_column_int(st, Int32($0))) }
+        var cols: [Int] = [], low = Int.max, high = Int.min
+        while cols.count < 1 << z, sqlite3_step(st) == SQLITE_ROW {      // at most one row per column
+            cols.append(Int(sqlite3_column_int(st, 0)))
+            low = min(low, Int(sqlite3_column_int(st, 1))); high = max(high, Int(sqlite3_column_int(st, 2)))
+        }
+        guard let span = Self.columnSpan(cols, of: 1 << z) else { return nil }
         let n = Double(1 << z)
         /// Latitude of a row edge counted from the south (MBTiles stores rows south to north).
         func lat(_ edge: Int) -> Double { atan(sinh(.pi * (2 * Double(edge) / n - 1))) * 180 / .pi }
-        let box = (west: Double(c[0]) / n * 360 - 180, south: lat(c[2]), east: Double(c[1] + 1) / n * 360 - 180, north: lat(c[3] + 1))
+        let box = (west: Double(span.first) / n * 360 - 180, south: lat(low), east: Double(span.last + 1) / n * 360 - 180, north: lat(high + 1))
         assert(box.west < box.east && box.south < box.north, "tileExtent: inverted box")
         return box
+    }
+
+    /// The shortest run of columns that holds all of `cols` (sorted), going around the world if that is shorter.
+    /// `first` is negative when the run starts west of the 180th meridian.
+    static func columnSpan(_ cols: [Int], of n: Int) -> (first: Int, last: Int)? {
+        guard let first = cols.first, let last = cols.last else { return nil }
+        var best = (first: first, last: last)
+        for (a, b) in zip(cols, cols.dropFirst()) where a + n - b < best.last - best.first { best = (first: b - n, last: a) }
+        return best
     }
 
     /// How many tiles this pack holds at one zoom. A pack may legitimately be SPARSE at its DEEPEST
@@ -493,6 +507,17 @@ struct OverviewChart: Equatable {
             return OverviewChart(text: name + ", not yet in effect", isCurrent: false)
         }
         return OverviewChart(text: name, isCurrent: true)
+    }
+
+    /// Whether the bundled chart has anything at `at`. Its declared bounds are nearly the whole world, and over open
+    /// ocean there is only the satellite picture: a chart label there would vouch for a chart that is not drawn.
+    static func draws(_ base: MBTilesReader, at: CLLocationCoordinate2D) -> Bool {
+        guard at.latitude.isFinite, at.longitude.isFinite, abs(at.latitude) < 85, base.maxZoom >= 0, base.maxZoom <= 22 else { return false }
+        let n = Double(1 << base.maxZoom), lat = at.latitude * .pi / 180
+        let x = Int(((at.longitude.remainder(dividingBy: 360) + 180) / 360 * n).rounded(.down))
+        let y = Int(((1 - asinh(tan(lat)) / .pi) / 2 * n).rounded(.down))
+        let last = (1 << base.maxZoom) - 1
+        return base.tileData(z: base.maxZoom, x: min(max(x, 0), last), y: min(max(y, 0), last)) != nil
     }
 
     /// Whether a downloaded pack is what draws at `point`. A pack has nothing to show when zoomed out past its
@@ -938,7 +963,7 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
                 loaded[e.id] = (e, reader)
                 publish()
                 any = true                // set ONLY for a pack that is mounted: a looser test reinstates the loop
-            } else if !NetworkActivity.shared.isPaused(.charts), !library.wasStopped(e.id) {
+            } else if !library.network.isPaused(.charts), !library.wasStopped(e.id) {
                 failed.insert(e.id)       // paused or stopped by the pilot is not a failure
             }
         }
@@ -962,7 +987,7 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
         // and must not be reported as one: "Chart download failed — tap to retry" over a pause
         // the pilot set themselves sends them hunting for a network problem that is not there.
         phase = Self.settled(missing: Set(missing.map(\.id)), failed: failed,
-                             paused: NetworkActivity.shared.isPaused(.charts), anyLoaded: !loaded.isEmpty, idle: idle,
+                             paused: library.network.isPaused(.charts), anyLoaded: !loaded.isEmpty, idle: idle,
                              why: library.usingFAA ? "Not built yet — see Downloads" : "Chart download failed")
     }
 

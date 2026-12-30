@@ -124,7 +124,7 @@ struct LandableGroundPanelView: View {
     /// possible values, so this cannot churn. `energyBands` stands in for the field snapshot because
     /// it is the published half of the same assignment.
     private var readiness: String {
-        let position = model.presentPosition != nil
+        let position = model.livePosition != nil
         let field = !controller.energyBands.isEmpty
         return "\(position)|\(field)|\(controller.packAvailable)"
     }
@@ -236,6 +236,17 @@ struct LandableGroundPanelView: View {
 
     // MARK: - the search
 
+    /// Why there is no position and altitude to rank ground from. A lost signal is named first: the old
+    /// point is still on the map, and calling it good would send the pilot looking for the wrong fault.
+    static func missingFixNotice(hasPosition: Bool, isOld: Bool) -> String {
+        guard hasPosition else {
+            return "No trusted position — this needs to know where you are before it can say "
+                 + "what you can reach."
+        }
+        if isOld { return "GPS signal lost. The last position is too old to rank ground from." }
+        return "Position is good but there is no altitude. A glide has nothing to spend without one."
+    }
+
     /// ON DEMAND. The answer is about ground, which changes slowly; a timer would spend battery
     /// re-deriving the same list. It runs when the panel opens and when the pilot asks.
     @MainActor
@@ -262,16 +273,10 @@ struct LandableGroundPanelView: View {
             candidates = []
             return
         }
-        guard let here = model.presentPosition else {
-            notice = "No trusted position — this needs to know where you are before it can say "
-                   + "what you can reach."
-            candidates = []
-            return
-        }
         let readout = GPSReadout.merge(stratux: model.freshStratuxGPS, device: model.deviceLocation.fix)
-        guard let alt = readout.altitudeFtMSL, alt.isFinite else {
-            notice = "Position is good but there is no altitude. A glide has nothing to spend "
-                   + "without one."
+        guard let here = model.livePosition, let alt = readout.altitudeFtMSL, alt.isFinite else {
+            notice = Self.missingFixNotice(hasPosition: model.presentPosition != nil,
+                                           isOld: model.presentPositionIsOld)
             candidates = []
             return
         }

@@ -55,6 +55,9 @@ final class FlightBagTests: XCTestCase {
     func testRouteAirportsDedupesAndKeepsOnlyPlateAirports() {
         // nil plan → empty; the helper only keeps idents that publish plates.
         XCTAssertTrue(PlateBag.routeAirports(nil).isEmpty)
+        // A stopover with a digit in its name is packed too; an airway or a fix is not.
+        let plan = FlightPlan(route: ["00R", "V16", "GOPHR"])
+        XCTAssertEqual(PlateBag.routeAirports(plan), ["00R"])
     }
 
     // MARK: Phase 3 — plate priming

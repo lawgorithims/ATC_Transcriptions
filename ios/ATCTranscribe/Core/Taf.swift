@@ -255,7 +255,8 @@ struct Taf: Equatable, Sendable {
 }
 
 private extension Double {
-    var clean: String { self == rounded() ? String(Int(self)) : String(format: "%.1f", self) }
+    /// `Int(exactly:)`, because `Int(_:)` traps on a number the feed got absurdly wrong.
+    var clean: String { Int(exactly: self).map(String.init) ?? String(format: "%.1f", self) }
 }
 
 /// Fetches + caches TAFs (30-minute TTL) for the airport card's TAF sub-tab. Mirrors `MetarStore`:

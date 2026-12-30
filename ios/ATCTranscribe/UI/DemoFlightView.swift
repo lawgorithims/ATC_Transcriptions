@@ -72,7 +72,7 @@ struct DemoFlightView: View {
             return "A flight is being recorded. Stop the recorder first — a fake position must "
                  + "never end up in a logbook."
         }
-        let merged = GPSReadout.merge(stratux: model.freshStratuxGPS, device: model.deviceLocation.fix)
+        let merged = GPSReadout.merge(stratux: model.freshStratuxGPS, device: model.deviceLocation.lastFix)   // a lost signal is not a stop
         if let gs = merged.groundSpeedKt, gs >= 5, !armed {
             return "Something is moving at \(Int(gs)) kt. Demo mode is for a desk, not for flight."
         }

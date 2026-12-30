@@ -41,6 +41,12 @@ import Foundation
 /// source's time would silently un-dismiss a bulletin the pilot had cleared, and would re-date a
 /// 40-minute-old SIGMET motion vector as though it had just been measured.
 ///
+/// ⚠️ A TORNADO WARNING NEVER MERGES, not even with another tornado warning. It stays a cell of its own, with
+/// its own name, outline and dismissal. Losing it costs more than one extra cell.
+///
+/// ⚠️ TWO REPORTS SIDE BY SIDE ARE TWO STORMS. Only one outline is kept, so reports merge only when one lies
+/// inside the other (see `canFold`). Otherwise the smaller area would vanish with the aircraft in it.
+///
 /// Pure: no clock of its own beyond what it is handed, no network, no actor.
 enum ConvectiveCellMerge {
 
@@ -61,6 +67,7 @@ enum ConvectiveCellMerge {
         // identity a group keeps is deterministic rather than feed-order dependent.
         let ordered = cells.sorted { a, b in
             if a.source.rank != b.source.rank { return a.source.rank > b.source.rank }
+            if a.isTornadoWarning != b.isTornadoWarning { return a.isTornadoWarning }
             if informationScore(a) != informationScore(b) {
                 return informationScore(a) > informationScore(b)
             }
@@ -71,7 +78,7 @@ enum ConvectiveCellMerge {
         for candidate in ordered.prefix(ConvectiveAlert.maxCells * 2) {  // bounded (rule 2)
             var absorbed = false
             for i in kept.indices {                                      // bounded by the cap (rule 2)
-                guard describeSameStorm(kept[i], candidate) else { continue }
+                guard canFold(candidate, into: kept[i]) else { continue }
                 kept[i] = enrich(kept[i], with: candidate)
                 absorbed = true
                 break
@@ -86,6 +93,32 @@ enum ConvectiveCellMerge {
             return (ta ?? 0) > (tb ?? 0)
         }
         return kept
+    }
+
+    /// May `other` disappear into `kept` without taking a reported area off the map?
+    static func canFold(_ other: ConvectiveCell, into kept: ConvectiveCell) -> Bool {
+        if other.isTornadoWarning || kept.isTornadoWarning, other.id != kept.id { return false }
+        guard describeSameStorm(kept, other) else { return false }
+        if covers(kept.polygon, other.polygon) || covers(other.polygon, kept.polygon) { return true }
+        // A radar echo is often drawn a few miles off the report of the same storm, so nearness is enough.
+        guard other.source == .radar, kept.source != .radar else { return false }
+        // But `enrich` keeps the larger outline: a larger echo beside the report would replace it.
+        return RadarCellFinder.areaNm2(other.polygon) <= RadarCellFinder.areaNm2(kept.polygon)
+            || touches(kept.polygon, other.polygon)
+    }
+
+    /// Outlines of one storm rarely match exactly. An overhang this small is not another storm.
+    static let overhangNm = 0.5
+
+    private static func covers(_ outer: [Coord], _ inner: [Coord]) -> Bool {
+        inner.prefix(ConvectiveAlert.maxVertices).allSatisfy {           // bounded (rule 2)
+            ConvectiveAlert.distanceNm(from: $0, toPolygon: outer) <= overhangNm
+        }
+    }
+
+    private static func touches(_ a: [Coord], _ b: [Coord]) -> Bool {
+        a.prefix(ConvectiveAlert.maxVertices).contains { ConvectiveAlert.distanceNm(from: $0, toPolygon: b) == 0 }
+            || b.prefix(ConvectiveAlert.maxVertices).contains { ConvectiveAlert.distanceNm(from: $0, toPolygon: a) == 0 }
     }
 
     /// How much an alert can learn from this cell. Only used to order cells WITHIN one source.

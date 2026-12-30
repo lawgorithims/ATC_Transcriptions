@@ -20,8 +20,8 @@ export HF_TOKEN="${HF_TOKEN:-$(cat "$HOME/.hf_token" 2>/dev/null || true)}"
 # ⚠️ DISABLE XET, OR THE APP CANNOT READ WHAT THIS UPLOADS. Hugging Face migrated this dataset to
 # Xet-backed storage, which serves large files only through a chunk-reconstruction protocol the app
 # does not speak — its plain anonymous `GET /resolve/main/<path>` gets 403. Every pack uploaded
-# without this flag therefore publishes fine and is UNFETCHABLE, and the recovery is
-# `rehost_classic_lfs.sh`: re-download and re-upload the whole ~4 GiB dataset to undo it.
+# without this flag therefore publishes fine and is UNFETCHABLE, and undoing it means publishing the
+# whole ~4 GiB dataset again. `publish_packs.py` uploads as classic Git LFS and verifies it.
 # `lz/publish.py` forces the same flag for the same reason. Set BEFORE the hf CLI runs, since
 # huggingface_hub reads it when it imports its Xet integration.
 export HF_HUB_DISABLE_XET=1

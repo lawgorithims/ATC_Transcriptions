@@ -35,8 +35,7 @@ struct ConvectiveAlertBanner: View {
 
     private var headline: String {
         guard let lead else { return "Convective weather nearby" }
-        let more = threats.count > 1 ? " (+\(threats.count - 1) more)" : ""
-        return ConvectiveAlertText.headline(lead) + more
+        return ConvectiveAlertText.headline(lead) + ConvectiveAlertText.moreText(threats)
     }
 
     var body: some View {

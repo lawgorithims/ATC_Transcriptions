@@ -6,6 +6,8 @@ import SwiftUI
 ///
 /// Over a LIVE recording the recorder is still running (see `AppModel.toggleFlightRecording`), so the
 /// top-right X closes the sheet and the flight carries on — the way back from a mistaken tap on REC.
+/// Over a stopped flight "Close and keep for later" does the same job, so the map is never locked behind
+/// a save that will not work.
 /// Save sits at the bottom, a full-width button, away from the X.
 struct SaveFlightSheet: View {
     @EnvironmentObject var model: AppModel
@@ -17,7 +19,8 @@ struct SaveFlightSheet: View {
     @State private var type: String
     @State private var notes: String
     @State private var confirmDiscard = false
-    /// Why the last tap on Save did not work. The recorder has stopped by then, so the X goes away.
+    /// Why the last tap on Save did not work. The recorder has stopped by then, so the X gives way to
+    /// "Close and keep for later".
     @State private var saveFailure: String?
 
     init(flight: LoggedFlight, live: Bool) {
@@ -39,6 +42,11 @@ struct SaveFlightSheet: View {
                             .font(.dsLabelS).foregroundStyle(p.textDim)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("save-flight-still-recording")
+                    } else {
+                        Label("This flight is not in the logbook yet. Save or discard it before you record another.",
+                              systemImage: "exclamationmark.circle")
+                            .font(.dsLabelS).foregroundStyle(p.textDim)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Card(title: "Trip") {
                         VStack(alignment: .leading, spacing: 8) {
@@ -88,6 +96,14 @@ struct SaveFlightSheet: View {
                     }
                     .buttonStyle(.borderedProminent).tint(p.accent)
                     .accessibilityIdentifier("logbook-save")
+                    if !live || saveFailure != nil {
+                        Button { closeForLater() } label: {
+                            Text("Close and keep for later").font(.dsHeadline)
+                                .frame(maxWidth: .infinity).padding(.vertical, 6)
+                        }
+                        .buttonStyle(.bordered).tint(p.accent)
+                        .accessibilityIdentifier("save-flight-later")
+                    }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 10)
                 .background(p.bg)
@@ -126,6 +142,10 @@ struct SaveFlightSheet: View {
     private func save() {
         Haptics.impact(.light)
         saveFailure = model.saveFlight(flight, callsign: callsign, type: type, notes: notes)
+    }
+    private func closeForLater() {
+        Haptics.impact(.light)
+        model.keepFlightForLater(flight, callsign: callsign, type: type, notes: notes)
     }
     private func discard() { model.discardFlight() }
 }

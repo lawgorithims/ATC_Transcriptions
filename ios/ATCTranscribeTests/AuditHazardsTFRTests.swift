@@ -80,6 +80,19 @@ final class AuditHazardsTFRTests: XCTestCase {
         XCTAssertEqual(out.failedIDs.sorted(), ["6/3", "6/4"], "an error page is a failure, not 'no boundary'")
     }
 
+    func testAFileCutShortIsAFailure() async throws {
+        let whole = xml() + "\n" + xml(upper: "3000")
+        let record = whole.replacingOccurrences(of: "</TfrNot>\n<TfrNot>", with: "\n")
+        XCTAssertEqual(TFRParser.detail(record, stub: stub("6/1"))?.areas.count, 2)
+        XCTAssertTrue(TFRParser.isDetail(record))
+        for percent in stride(from: 5, to: 100, by: 5) {
+            let cut = String(record.prefix(record.count * percent / 100))
+            let out = try await fetcher(list: #"[{"notam_id":"6/1"},{"notam_id":"6/2"}]"#,
+                                        details: ["6_1": cut, "6_2": xml()]).fetchActive()
+            XCTAssertEqual(out.failedIDs, ["6/1"], "cut at \(percent)%")
+        }
+    }
+
     // MARK: carrying over
 
     func testAFailedDetailKeepsTheLastKnownTFRAndItsAge() {

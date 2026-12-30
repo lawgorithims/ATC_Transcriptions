@@ -65,7 +65,9 @@ private struct ActiveRecording: Codable {
     @Published private(set) var stops: [FlightStop] = []
     @Published private(set) var startedAt: Date?
     @Published private(set) var distanceNM: Double = 0
-    @Published var recoveredPendingSave: LoggedFlight?           // a flight that was awaiting its save prompt at a crash
+    /// A finished flight that is neither logged nor discarded, from this session or the last. There is one
+    /// slot for it on disk, so no new recording starts while it is set.
+    @Published private(set) var recoveredPendingSave: LoggedFlight?
 
     /// The trail is not reaching the disk, so a crash would lose it. Published so the pilot can be told.
     @Published private(set) var persistFailed = false
@@ -142,6 +144,8 @@ private struct ActiveRecording: Codable {
         // recording is ended by `resumeRecovered`, `stopRecording` or `discardRecovered` — all three
         // of which the pilot reaches from the banner — never by implicitly starting a new one.
         guard state != .recovered else { return }
+        // The next flight would be written over the one still waiting to be saved.
+        guard recoveredPendingSave == nil else { return }
         resetAccumulators()
         aircraftCallsign = tail
         startedAt = Date()
@@ -155,13 +159,11 @@ private struct ActiveRecording: Codable {
     /// pending slot so a crash during the save prompt can't lose it. Returns nil if nothing was recorded.
     func stopRecording() -> LoggedFlight? {
         guard state == .recording || state == .recovered, let start = startedAt else { return nil }
-        stopSampler()
         // A recovered flight ended when its last breadcrumb was laid down, not now: the app was shut
         // in between, and `Date()` here would log the hours it spent closed as time in the air.
         let end = state == .recovered ? (trail.last?.t ?? start) : Date()
         let flight = buildFlight(start: start, end: end)
-        state = .idle
-        trail = []; stops = []; startedAt = nil; distanceNM = 0; persistFailed = false
+        endSession()
         // ⚠️ THIS ORDER IS LOAD-BEARING AND IT USED TO BE THE OTHER WAY ROUND. The active mirror
         // was deleted BEFORE the finished flight was written, so a kill in the window between the
         // two — and a kill is the entire reason this mechanism exists — left NEITHER file on disk
@@ -173,10 +175,16 @@ private struct ActiveRecording: Codable {
         //
         // And only once that write has WORKED. On a full disk the mirror is the only copy there is.
         guard let flight else { deleteFile(activeURL); return nil }
-        recoveredPendingSave = nil
+        recoveredPendingSave = flight
         if persistPending(flight) { deleteFile(activeURL) }
         assert(state == .idle, "stopRecording: state not reset")
         return flight
+    }
+
+    private func endSession() {
+        stopSampler()
+        state = .idle
+        trail = []; stops = []; startedAt = nil; distanceNM = 0; persistFailed = false
     }
 
     /// The flight as it stands, WITHOUT stopping. The save sheet opens over a recording that is still
@@ -203,12 +211,15 @@ private struct ActiveRecording: Codable {
         if state == .idle { deleteFile(activeURL) }
     }
 
-    /// The logbook could not take this flight. Keep it, with the pilot's edits, for the next launch.
-    /// False when even that could not be written; the older copies are then left alone.
+    /// Keep this flight, with the pilot's edits, until it is logged or discarded. Ends the recording it came
+    /// from. Called BEFORE the logbook write, so a kill on either side of that write leaves one flight with
+    /// one id. False when it could not be written; the older copies are then left alone.
     func keepForRetry(_ flight: LoggedFlight) -> Bool {
-        assert(state == .idle, "keepForRetry: the recorder must be stopped")
+        if state != .idle { endSession() }
+        recoveredPendingSave = flight
         guard persistPending(flight) else { return false }
-        if state == .idle { deleteFile(activeURL) }
+        deleteFile(activeURL)
+        assert(state == .idle, "keepForRetry: the recorder must be stopped")
         return true
     }
 

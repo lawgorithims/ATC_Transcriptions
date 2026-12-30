@@ -27,6 +27,7 @@ struct RouteMapSheet: View {
     @State private var showAirspace = true
     @State private var showNearby = true
     @State private var showRouteInfo = false
+    @State private var showUnmappedTFRs = false
     @State private var loading = true
     @State private var probe: MapProbeResult?     // objects under the last tap → info/actions sheet
     @State private var showSearch = false
@@ -44,7 +45,7 @@ struct RouteMapSheet: View {
             ZStack(alignment: .top) {
                 ChartMapView(layer: layer, readers: store.readers, route: route,
                              showAirspace: showAirspace, showNearby: showNearby,
-                             initialCenter: model.stratuxGPS?.coordinate,
+                             initialCenter: model.presentPosition,
                              onVisibleRegion: { rect in Task { await store.ensureVisible(rect, layer: layer) } },
                              onTapObjects: { objs in
                                  guard !objs.isEmpty else { return }
@@ -54,7 +55,7 @@ struct RouteMapSheet: View {
                              focus: focus,
                              model: model)
                     .ignoresSafeArea(edges: .bottom)
-                VStack(spacing: 8) { switcher; statusPill }.padding(.top, 8)
+                VStack(spacing: 8) { switcher; statusPill; hazardFeedPill }.padding(.top, 8)
             }
             .overlay(alignment: .center) {
                 if loading {
@@ -77,6 +78,7 @@ struct RouteMapSheet: View {
                 ToolbarItem(placement: .primaryAction) { layersMenu }
             }
             .sheet(isPresented: $showRouteInfo) { routeInfoSheet }
+            .sheet(isPresented: $showUnmappedTFRs) { unmappedTFRSheet }
             .sheet(isPresented: $showSearch) {
                 MapSearchSheet(onPick: pickSearchResult, initialQuery: searchSeed).environmentObject(model)
             }
@@ -101,6 +103,13 @@ struct RouteMapSheet: View {
             Toggle(isOn: $showAirspace) { Label("Airspace & special use", systemImage: "hexagon") }
             Toggle(isOn: $showNearby) { Label("Nearby navaids & airports", systemImage: "mappin.and.ellipse") }
             Toggle(isOn: $model.showTFRs) { Label("TFRs (FAA, live)", systemImage: "exclamationmark.octagon") }
+            ForEach(model.hazardFeedNotes(), id: \.self) { Text($0) }
+            if model.showTFRs, let line = TFRUnmapped.summary(model.tfrStatus.unmapped.count) {
+                Button { Haptics.impact(.light); showUnmappedTFRs = true } label: {
+                    Label(line, systemImage: "list.bullet")
+                }
+                .accessibilityIdentifier("route-map-tfr-unmapped")
+            }
             Divider()
             Button { Haptics.impact(.light); showRouteInfo = true } label: {
                 Label("Route details", systemImage: "list.bullet.rectangle")
@@ -141,6 +150,35 @@ struct RouteMapSheet: View {
         default:
             EmptyView()
         }
+    }
+
+    /// The home map's warning for a TFR or storm feed that is missing, incomplete or old. This map draws
+    /// the same layers, so it has to say the same thing.
+    private var hazardFeedPill: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { _ in
+            let notes = model.hazardFeedNotes()
+            if !notes.isEmpty {
+                pill { Image(systemName: "exclamationmark.icloud"); Text(notes.joined(separator: "\n")) }
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("route-map-hazard-feed-pill")
+            }
+        }
+    }
+
+    private var unmappedTFRSheet: some View {
+        NavigationStack {
+            ScrollView {
+                TFRUnmappedRows(items: model.tfrStatus.unmapped, palette: model.palette)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+            }
+            .navigationTitle("TFRs not drawn")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { showUnmappedTFRs = false } }
+            }
+        }
+        .tint(model.palette.accent)
+        .presentationDetents([.medium, .large])
     }
 
     private func pill<C: View>(@ViewBuilder _ content: () -> C) -> some View {

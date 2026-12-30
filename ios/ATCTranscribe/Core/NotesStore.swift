@@ -23,6 +23,8 @@ struct Note: Identifiable, Codable, Equatable {
     @Published private(set) var saveProblem: String?
     /// The index is there but was not read and has no copy, so it may not be written over.
     private(set) var blocked = false
+    /// New notes whose ink is on disk and whose index row is not. They may still be thrown away.
+    private var unindexed: Set<String> = []
 
     private let dir: URL
     private let indexURL: URL
@@ -75,8 +77,12 @@ struct Note: Identifiable, Codable, Equatable {
     func save(id: String, title: String, drawing: Data, thumbnail: Data?, createdAt: Date, now: Date) -> Bool {
         assert(!id.isEmpty, "note id must be non-empty")
         assert(now >= createdAt, "updatedAt must not precede createdAt")
-        guard ready() else { return false }
+        // The ink goes first, even while the index will not open: it has its own file, and is listed again
+        // at the next launch. The pilot is told to close the app, which used to lose it.
+        let isNew = !notes.contains { $0.id == id }
         guard StoredFile.write(drawing, to: drawingURL(id)) else { return failed("Not saved.") }
+        if isNew { unindexed.insert(id) }
+        guard ready() else { return false }
         if let thumbnail { try? thumbnail.write(to: thumbURL(id), options: .atomic) }
         #if canImport(UIKit)
         thumbCache[id] = thumbnail.flatMap(UIImage.init(data:))
@@ -87,6 +93,7 @@ struct Note: Identifiable, Codable, Equatable {
                          createdAt: createdAt, updatedAt: now), at: 0)
         guard writeIndex(next) else { return failed("Not saved.") }
         notes = next
+        unindexed.remove(id)
         ledger.touch(.note, id, at: now)
         return true
     }
@@ -114,9 +121,18 @@ struct Note: Identifiable, Codable, Equatable {
     /// The pilot threw away a note whose ink was written but never listed. Without this it would be
     /// listed again, as recovered, at the next launch.
     func discardUnlisted(_ id: String) {
-        guard !notes.contains(where: { $0.id == id }) else { return }
+        // A blocked index that is read again lists this ink as recovered, so the list alone cannot tell.
+        guard unindexed.remove(id) != nil || !notes.contains(where: { $0.id == id }) else { return }
+        notes.removeAll { $0.id == id }
+        removeFiles(id)
+    }
+
+    private func removeFiles(_ id: String) {
         try? FileManager.default.removeItem(at: drawingURL(id))
         try? FileManager.default.removeItem(at: thumbURL(id))
+        #if canImport(UIKit)
+        thumbCache[id] = nil
+        #endif
     }
 
     /// Open the index again if it would not open before. Called when the app comes to the front.
@@ -140,11 +156,8 @@ struct Note: Identifiable, Codable, Equatable {
         // A tombstone, not a forgetting — see `Logbook.delete`. Before the files go, so ink left behind
         // by a crash here is not taken for a lost note.
         ledger.markDeleted(.note, note.id)
-        try? FileManager.default.removeItem(at: drawingURL(note.id))
-        try? FileManager.default.removeItem(at: thumbURL(note.id))
-        #if canImport(UIKit)
-        thumbCache[note.id] = nil
-        #endif
+        unindexed.remove(note.id)
+        removeFiles(note.id)
         return true
     }
 
@@ -186,23 +199,22 @@ struct Note: Identifiable, Codable, Equatable {
 
     /// Write merged records in: a tombstone removes the row and both files, anything else writes the
     /// ink first and indexes it second — the same order and the same reason as `save`.
-    func applySynced(_ records: [SyncRecord]) {
-        guard ready() else { return }      // no clocks adopted either: these records were not taken in
+    /// The list, the clocks and the deletions wait for the index: taken in before it is on disk, they would
+    /// make the next pass move the sync token past them.
+    /// False when something here could not be written. A record that does not decode is skipped, not a failure:
+    /// asking for it again would bring the same bytes.
+    @discardableResult
+    func applySynced(_ records: [SyncRecord]) -> Bool {
+        guard ready() else { return false }      // no clocks adopted either: these records were not taken in
         // See the same line in `Logbook.applySynced` — a duplicate id in a decoded index must not trap.
         var byID = Dictionary(notes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var unwritten = Set<String>()
         for r in records {
-            if r.deleted {
-                try? FileManager.default.removeItem(at: drawingURL(r.id))
-                try? FileManager.default.removeItem(at: thumbURL(r.id))
-                #if canImport(UIKit)
-                thumbCache[r.id] = nil
-                #endif
-                byID[r.id] = nil
-                continue
-            }
+            if r.deleted { byID[r.id] = nil; continue }
             guard let payload = r.payload,
-                  let env = try? SyncCoding.decoder.decode(Envelope.self, from: payload),
-                  (try? env.drawing.write(to: drawingURL(r.id), options: .atomic)) != nil else {
+                  let env = try? SyncCoding.decoder.decode(Envelope.self, from: payload) else { continue }
+            guard (try? env.drawing.write(to: drawingURL(r.id), options: .atomic)) != nil else {
+                unwritten.insert(r.id)
                 continue   // no ink written, so no index row — never index a note with no drawing
             }
             if let thumb = env.thumbnail { try? thumb.write(to: thumbURL(r.id), options: .atomic) }
@@ -211,16 +223,23 @@ struct Note: Identifiable, Codable, Equatable {
             #endif
             byID[r.id] = env.note
         }
-        notes = byID.values.sorted { $0.updatedAt > $1.updatedAt }
-        ledger.adopt(records)
-        if !writeIndex(notes) { _ = failed("Not saved.") }
+        let next = byID.values.sorted { $0.updatedAt > $1.updatedAt }
+        guard writeIndex(next) else {
+            // Ink with no row would be listed as a recovered note, newer than the cloud's own copy.
+            for r in records where !r.deleted { discardUnlisted(r.id) }
+            return failed("Not saved.")
+        }
+        notes = next
+        ledger.adopt(records.filter { !unwritten.contains($0.id) })   // the old ink keeps its old clock
+        for r in records where r.deleted && byID[r.id] == nil { removeFiles(r.id) }
+        return unwritten.isEmpty
     }
 
     /// How the coordinator talks to this store.
     var syncAdapter: SyncCoordinator.StoreAdapter {
         SyncCoordinator.StoreAdapter(kind: .note,
                                      localRecords: { [weak self] in self?.syncRecords() ?? [] },
-                                     apply: { [weak self] in self?.applySynced($0) })
+                                     apply: { [weak self] in self?.applySynced($0) ?? false })
     }
 
     // MARK: storage
