@@ -76,12 +76,14 @@ struct RootTabView: View {
                 BottomTabBar(selection: $model.selectedTab, palette: model.palette)
             }
             // Just above the bars, over the map. An overlay, so the map does not change size as it comes and goes.
+            // The zero height, filled from its bottom edge, is what lifts it clear: an alignment guide here is ignored,
+            // and the label then covered the GPS signal and altitude.
             .overlay(alignment: .topLeading) {
-                if model.selectedTab == .map {
-                    OverviewChartNotice(palette: model.palette)
-                        .padding(.leading, 12)
-                        .alignmentGuide(.top) { $0[.bottom] + 8 }
+                ZStack {
+                    if model.selectedTab == .map { OverviewChartNotice(palette: model.palette) }
                 }
+                .padding(.leading, 12).padding(.bottom, 8)
+                .frame(height: 0, alignment: .bottom)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in

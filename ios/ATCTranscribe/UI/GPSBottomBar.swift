@@ -13,6 +13,30 @@ struct GPSBottomBar: View {
         let p = model.palette
         let r = GPSReadout.merge(stratux: model.freshStratuxGPS, device: deviceFix)
         return HStack(spacing: 8) {
+            // Full size where it fits, then smaller, then sideways scrolling: a figure is never wrapped or cut short.
+            ViewThatFits(in: .horizontal) {
+                boxes(r)
+                boxes(r, spacing: 4).dynamicTypeSize(.xSmall)
+                ScrollView(.horizontal, showsIndicators: false) { boxes(r, spacing: 4).dynamicTypeSize(.xSmall) }
+            }
+            Spacer(minLength: 0)
+            if model.isRecording {
+                RecordingIndicator(startedAt: model.recordingStartedAt, palette: p, notSaving: notSaving)
+                    .modifier(BoxCell(p: p))
+                    .fixedSize().layoutPriority(1)     // never squeezed: it says when a flight is not being saved
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)   // ~25% taller than before (was vertical 6, no boxes)
+        .frame(maxWidth: .infinity)
+        .background(p.overlay)
+        .overlay(alignment: .top) { Rectangle().fill(p.hairline).frame(height: DS.Stroke.hairline) }
+        .accessibilityIdentifier("gps-bottom-bar")
+        .onReceive(model.deviceLocation.$fix) { deviceFix = $0 }
+        .onReceive(model.flightRecorder.$persistFailed.removeDuplicates()) { notSaving = $0 }
+    }
+
+    private func boxes(_ r: GPSReadout, spacing: CGFloat = 8) -> some View {
+        HStack(spacing: spacing) {
             signalBox(r)
             altBox(r)
             aglBox()
@@ -28,19 +52,8 @@ struct GPSBottomBar: View {
                 metricBox("ETE \(eta.destIdent)", eta.destETEText())          // time remaining to destination
                 metricBox("ARR \(eta.destIdent)", eta.destLocalText(now: now)) // clock arrival (destination local time)
             }
-            Spacer(minLength: 0)
-            if model.isRecording {
-                RecordingIndicator(startedAt: model.recordingStartedAt, palette: p, notSaving: notSaving)
-                    .modifier(BoxCell(p: p))
-            }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)   // ~25% taller than before (was vertical 6, no boxes)
-        .frame(maxWidth: .infinity)
-        .background(p.overlay)
-        .overlay(alignment: .top) { Rectangle().fill(p.hairline).frame(height: DS.Stroke.hairline) }
-        .accessibilityIdentifier("gps-bottom-bar")
-        .onReceive(model.deviceLocation.$fix) { deviceFix = $0 }
-        .onReceive(model.flightRecorder.$persistFailed.removeDuplicates()) { notSaving = $0 }
+        .fixedSize()
     }
 
     /// Signal box: the 4-bar indicator + the quality WORD (No signal / Weak / Marginal / Good) + the source.
@@ -185,9 +198,10 @@ struct GPSBottomBar: View {
 /// One boxed cell in the GPS bar — a subtle rounded chip so each datapoint reads as its own box.
 private struct BoxCell: ViewModifier {
     let p: Palette
+    @Environment(\.dynamicTypeSize) private var size
     func body(content: Content) -> some View {
         content
-            .padding(.horizontal, 10).padding(.vertical, 6)
+            .padding(.horizontal, size == .xSmall ? 6 : 10).padding(.vertical, 6)
             .background(p.surface.opacity(0.55), in: RoundedRectangle(cornerRadius: DS.Radius.r2))
             .overlay(RoundedRectangle(cornerRadius: DS.Radius.r2).stroke(p.border, lineWidth: DS.Stroke.hairline))
     }

@@ -262,6 +262,7 @@ struct SimulatedGPSBanner: View {
             .padding(.horizontal, 12).padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(palette.bad.opacity(0.16))
+            .background(palette.surface)   // solid: over a chart the words could not be read
             .overlay(alignment: .bottom) { Rectangle().fill(palette.bad).frame(height: 1) }
             .accessibilityIdentifier("sim-gps-banner")
         }
