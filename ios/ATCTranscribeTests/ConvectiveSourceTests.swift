@@ -363,8 +363,9 @@ final class ConvectiveCellMergeTests: XCTestCase {
         let sigmet = cell("WST-1C", .sigmet, lat: 35, lon: -97, size: 3, tops: 45_000)
         let tornado = cell("TOR-1", .warning, lat: 35, lon: -97)
         let severe = cell("SVR-1", .warning, lat: 35.05, lon: -97)
-        let merged = ConvectiveCellMerge.merge([sigmet, severe, tornado])
-        XCTAssertEqual(Set(merged.map(\.id)), ["WST-1C", "TOR-1"], "the SVR still folds in, the tornado does not")
+        let echo = cell("RDR-x", .radar, lat: 35.05, lon: -97, tops: 40_000)
+        let merged = ConvectiveCellMerge.merge([sigmet, echo, tornado], now: noon)
+        XCTAssertEqual(Set(merged.map(\.id)), ["WST-1C", "TOR-1"], "the echo folds in, the tornado does not")
         let t = try XCTUnwrap(merged.first { $0.id == "TOR-1" })
         XCTAssertEqual(t.polygon, tornado.polygon, "and it keeps its own outline")
         XCTAssertTrue(ConvectiveAlertText.sourceLine(t).hasPrefix("NWS tornado warning"))
@@ -374,7 +375,7 @@ final class ConvectiveCellMergeTests: XCTestCase {
     func testASevereWarningDoesNotTakeTheNameOfATornadoWarning() {
         let severe = cell("SVR-1", .warning, lat: 35, lon: -97, severity: 3, from: 240, kt: 30)
         let tornado = cell("TOR-1", .warning, lat: 35, lon: -97)
-        let merged = ConvectiveCellMerge.merge([severe, tornado])
+        let merged = ConvectiveCellMerge.merge([severe, tornado], now: noon)
         XCTAssertEqual(Set(merged.map(\.id)), ["SVR-1", "TOR-1"], "neither takes the other's name or outline")
     }
 
@@ -383,7 +384,7 @@ final class ConvectiveCellMergeTests: XCTestCase {
         let large = cell("TOR-a", .warning, lat: 35, lon: -96.55, size: 0.4)
         let here = ConvectiveOwnship(position: Coord(lat: 35, lon: -97), altitudeFtMSL: 3_000,
                                      trackDeg: nil, groundSpeedKt: nil)
-        let merged = ConvectiveCellMerge.merge([small, large])
+        let merged = ConvectiveCellMerge.merge([small, large], now: noon)
         XCTAssertEqual(merged.first { $0.id == "TOR-b" }?.polygon, small.polygon)
         XCTAssertEqual(merged.first { $0.id == "TOR-a" }?.polygon, large.polygon)
         let worst = try XCTUnwrap(ConvectiveAlert.threats(cells: merged, ownship: here, now: noon).first)
@@ -398,7 +399,7 @@ final class ConvectiveCellMergeTests: XCTestCase {
         let tornado = cell("TOR-1", .warning, lat: 35, lon: -97)
         for other in [cell("SVR-1", .warning, lat: 35, lon: -96.55, size: 0.4),
                       cell("RDR-x", .radar, lat: 35, lon: -96.55, size: 0.4, tops: 50_000)] {
-            let merged = ConvectiveCellMerge.merge([other, tornado])
+            let merged = ConvectiveCellMerge.merge([other, tornado], now: noon)
             XCTAssertEqual(merged.count, 2, other.id)
             XCTAssertEqual(merged.first { $0.id == "TOR-1" }?.polygon, tornado.polygon, other.id)
         }
@@ -411,13 +412,97 @@ final class ConvectiveCellMergeTests: XCTestCase {
         for other in [cell("SVR-2", .warning, lat: 35, lon: -96.55, size: 0.4),
                       cell("WST-7C", .sigmet, lat: 35, lon: -96.0, size: 1.5),
                       cell("RDR-x", .radar, lat: 35, lon: -96.55, size: 0.4, tops: 50_000)] {
-            let merged = ConvectiveCellMerge.merge([small, other])
+            let merged = ConvectiveCellMerge.merge([small, other], now: noon)
             XCTAssertEqual(merged.first { $0.id == "SVR-1" }?.polygon, small.polygon, other.id)
             XCTAssertEqual(merged.first { $0.id == other.id }?.polygon, other.polygon, other.id)
         }
-        // A small echo a few miles off a report is still that report's storm.
-        let echo = cell("RDR-y", .radar, lat: 35, lon: -96.85, size: 0.05, tops: 40_000)
-        XCTAssertEqual(ConvectiveCellMerge.merge([small, echo]).map(\.id), ["SVR-1"])
+    }
+
+    private func parked(_ lat: Double, _ lon: Double, ft: Double = 6_000) -> ConvectiveOwnship {
+        ConvectiveOwnship(position: Coord(lat: lat, lon: lon), altitudeFtMSL: ft, trackDeg: nil, groundSpeedKt: nil)
+    }
+
+    /// The banner's first line, after the merge.
+    private func banner(_ cells: [ConvectiveCell], _ own: ConvectiveOwnship) -> String? {
+        ConvectiveAlert.threats(cells: ConvectiveCellMerge.merge(cells, now: noon), ownship: own, now: noon)
+            .first.map(ConvectiveAlertText.headline)
+    }
+
+    func testAnEchoBesideAWarningIsItsOwnStorm() {
+        let warning = cell("SVR-1", .warning, lat: 35, lon: -97)
+        let echo = cell("RDR-y", .radar, lat: 35, lon: -96.7, size: 0.1, tops: 42_000)
+        XCTAssertEqual(banner([warning, echo], parked(35, -96.7)), "In RDR-y")
+        // Dismissing the warning must not silence a storm nobody dismissed.
+        let left = ConvectiveCellMerge.merge([warning, echo], now: noon).filter { $0.dismissKey != warning.dismissKey }
+        XCTAssertEqual(left.map(\.id), ["RDR-y"])
+    }
+
+    func testALargerEchoOverOneEndOfAWarningDoesNotReplaceIt() {
+        let warning = cell("SVR-1", .warning, lat: 35, lon: -97, size: 0.4)
+        let echo = cell("RDR-x", .radar, lat: 35, lon: -96.6, size: 0.6, tops: 42_000)
+        XCTAssertEqual(banner([warning, echo], parked(35, -97.15)), "In SVR-1")
+    }
+
+    func testAWarningDoesNotTakeTheLowTopOfANeighbor() {
+        let a = cell("SVR-A", .warning, lat: 35, lon: -97.4, size: 0.3)
+        let b = cell("SVR-B", .warning, lat: 35, lon: -97, size: 0.3)
+        let tall = cell("RDR-1", .radar, lat: 35, lon: -97, size: 0.1, tops: 48_000)
+        let low = cell("RDR-2", .radar, lat: 35, lon: -96.75, size: 0.05, tops: 22_000)
+        XCTAssertEqual(banner([a, b, tall, low], parked(35, -97, ft: 30_000)), "In SVR-B")
+    }
+
+    // MARK: the same moment
+
+    func testAFreshWarningOutsideAnOldSigmetsPresentPlaceIsKept() {
+        // Fifty minutes at 35 kt has carried the SIGMET 29 NM east, off its own trailing edge.
+        let sigmet = cell("WST-7C", .sigmet, lat: 35, lon: -97, size: 2, tops: 45_000, from: 270, kt: 35,
+                          observed: noon.addingTimeInterval(-3_000))
+        let warning = cell("SVR-1", .warning, lat: 35, lon: -97.85, from: 270, kt: 35)
+        let echo = cell("RDR-x", .radar, lat: 35, lon: -97.85, tops: 40_000, from: 270, kt: 35)
+        XCTAssertEqual(banner([sigmet, warning], parked(35, -97.85)), "In SVR-1")
+        XCTAssertEqual(banner([sigmet, echo], parked(35, -97.85)), "In RDR-x")
+    }
+
+    func testAFreshEchoIsNotMovedByAnOldWarningsClock() {
+        let old = cell("SVR-1", .warning, lat: 35, lon: -97.35, size: 0.2, from: 270, kt: 40,
+                       observed: noon.addingTimeInterval(-2_400))
+        let echo = cell("RDR-x", .radar, lat: 35, lon: -97.15, size: 0.6, tops: 42_000, from: 270, kt: 35)
+        XCTAssertEqual(banner([old, echo], parked(35, -97.3)), "In RDR-x")
+    }
+
+    func testAnEchoLeavingTheSigmetIsKept() {
+        // Inside now, but out of the far side within the twenty minutes the alert looks ahead.
+        let sigmet = cell("WST-7C", .sigmet, lat: 35, lon: -97, size: 1, tops: 45_000, from: 270, kt: 10)
+        let echo = cell("RDR-x", .radar, lat: 35, lon: -96.7, size: 0.1, tops: 45_000, from: 270, kt: 50)
+        XCTAssertEqual(Set(ConvectiveCellMerge.merge([sigmet, echo], now: noon).map(\.id)), ["WST-7C", "RDR-x"])
+    }
+
+    func testAnEchoWithNoKnownMotionNearTheEdgeIsKept() {
+        // It could be anywhere within 10 NM, so it is warned about from farther out than the SIGMET is.
+        let sigmet = cell("WST-7C", .sigmet, lat: 35, lon: -97, size: 1, tops: 45_000, from: 270, kt: 5)
+        let near = cell("RDR-x", .radar, lat: 35.35, lon: -97, size: 0.1, tops: 45_000)
+        let deep = cell("RDR-y", .radar, lat: 35, lon: -97, size: 0.1, tops: 45_000)
+        XCTAssertEqual(Set(ConvectiveCellMerge.merge([sigmet, near, deep], now: noon).map(\.id)), ["WST-7C", "RDR-x"])
+    }
+
+    func testAnExpiredSigmetDoesNotSpeakForALiveEcho() throws {
+        let sigmet = cell("WST-7C", .sigmet, lat: 35, lon: -97, size: 2, tops: 45_000,
+                          until: noon.addingTimeInterval(-60))
+        let echo = cell("RDR-x", .radar, lat: 35, lon: -97, tops: 45_000)
+        let merged = ConvectiveCellMerge.merge([sigmet, echo], now: noon)
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertTrue(try XCTUnwrap(merged.first { $0.id == "WST-7C" }).isExpired(at: noon), "nor is it renewed")
+    }
+
+    func testAnAdvisoryAcrossTheGapOfAConcaveSigmetIsKept() {
+        let u = [(34.0, -98.0), (34.0, -96.0), (36.0, -96.0), (36.0, -96.4), (34.4, -96.4), (34.4, -97.6),
+                 (36.0, -97.6), (36.0, -98.0)].map { Coord(lat: $0.0, lon: $0.1) }
+        let gap = [(35.2, -97.7), (35.2, -96.3), (35.8, -96.3), (35.8, -97.7)].map { Coord(lat: $0.0, lon: $0.1) }
+        var sigmet = cell("WST-1C", .sigmet, lat: 35, lon: -97, tops: 45_000)
+        var advisory = cell("CWA-1", .cwa, lat: 35, lon: -97, tops: 45_000)
+        sigmet.polygon = u
+        advisory.polygon = gap
+        XCTAssertEqual(banner([sigmet, advisory], parked(35.5, -97)), "In CWA-1")
     }
 
     func testTheBannerNamesATornadoWarningThatDoesNotLead() {
@@ -454,71 +539,87 @@ final class ConvectiveCellMergeTests: XCTestCase {
     func testDisjointCellsAreAllKept() {
         let cells = [cell("a", .sigmet, lat: 30, lon: -95),
                      cell("b", .radar, lat: 40, lon: -85, tops: 40_000)]
-        XCTAssertEqual(Set(ConvectiveCellMerge.merge(cells).map(\.id)), ["a", "b"])
+        XCTAssertEqual(Set(ConvectiveCellMerge.merge(cells, now: noon).map(\.id)), ["a", "b"])
     }
 
     /// ⚠️ THE CASE THIS FILE EXISTS FOR. On an active afternoon one storm appears as a SIGMET area, a
-    /// warning polygon and a radar component. Published as-is the pilot reads "Entering Convective
+    /// advisory polygon and a radar component. Published as-is the pilot reads "Entering Convective
     /// SIGMET 7C in 8 min (+2 more)" where all three are the same weather — which both adds noise and
     /// hides a genuinely separate second storm behind the "+2 more".
     func testThreeDescriptionsOfOneStormBecomeOneCell() {
         let cells = [cell("WST-7C", .sigmet, lat: 30, lon: -95, size: 2.0, tops: 45_000,
                           from: 270, kt: 20),
-                     cell("SVR-1", .warning, lat: 30.1, lon: -95.1, size: 0.3,
+                     cell("CWA-1", .cwa, lat: 30.1, lon: -95.1, size: 0.3, tops: 40_000,
                           severity: 5, from: 265, kt: 25),
-                     cell("RDR-x", .radar, lat: 30.05, lon: -95.05, size: 0.2, tops: 52_000)]
-        let merged = ConvectiveCellMerge.merge(cells)
+                     cell("RDR-x", .radar, lat: 30.05, lon: -95.05, size: 0.2, tops: 52_000,
+                          from: 265, kt: 18)]
+        let merged = ConvectiveCellMerge.merge(cells, now: noon)
         XCTAssertEqual(merged.count, 1)
         XCTAssertEqual(merged[0].id, "WST-7C", "identity goes to the highest-ranked source")
     }
 
-    /// Identity to the highest-ranked source, but every NUMBER to whichever source has the conservative
-    /// one — so the merge is a union, not a discard.
-    func testTheMergedCellCarriesTheBestFieldFromEachSource() throws {
+    /// Identity to the highest-ranked source, and each number from whichever source is more cautious.
+    func testTheMergedCellCarriesTheMostCautiousNumbers() throws {
         let sigmet = cell("WST-7C", .sigmet, lat: 30, lon: -95, size: 2.0,
                           tops: 45_000, base: 8_000, from: 270, kt: 20,
                           until: noon.addingTimeInterval(600))
-        let warning = cell("SVR-1", .warning, lat: 30.1, lon: -95.1, size: 0.3,
-                           severity: 6, until: noon.addingTimeInterval(5_400))
-        let radar = cell("RDR-x", .radar, lat: 30.05, lon: -95.05, size: 0.2, tops: 52_000)
-        let m = try XCTUnwrap(ConvectiveCellMerge.merge([sigmet, warning, radar]).first)
-
-        XCTAssertEqual(try XCTUnwrap(m.topsFtMSL), 52_000, accuracy: 1e-9,
-                       "the measured top is higher than the area's stated one, and higher is the safe "
-                       + "direction — the same rule the SIGMET parser applies to its own altitude pair")
+        let advisory = cell("CWA-1", .cwa, lat: 30.1, lon: -95.1, size: 0.3, tops: 40_000,
+                            severity: 6, from: 270, kt: 20, until: noon.addingTimeInterval(5_400))
+        let radar = cell("RDR-x", .radar, lat: 30.05, lon: -95.05, size: 0.2, tops: 52_000, from: 260, kt: 16)
+        let merged = ConvectiveCellMerge.merge([sigmet, advisory, radar], now: noon)
+        XCTAssertEqual(merged.count, 1)
+        let m = try XCTUnwrap(merged.first)
+        XCTAssertEqual(try XCTUnwrap(m.topsFtMSL), 52_000, accuracy: 1e-9, "the higher top is the safe direction")
         XCTAssertNil(m.baseFtMSL, "a nil base means surface, which is lower than any stated base")
         XCTAssertEqual(m.severity, 6, "the greater severity")
-        XCTAssertEqual(m.validUntil, noon.addingTimeInterval(5_400),
-                       "the later validity, so the storm is not dropped into an expiry seam")
-        XCTAssertEqual(try XCTUnwrap(m.movingFromDeg), 270, accuracy: 1e-9,
-                       "the winner's own stated vector is never overwritten")
+        XCTAssertEqual(m.validUntil, sigmet.validUntil, "another report does not renew this one")
+        XCTAssertEqual(m.polygon, sigmet.polygon)
+        XCTAssertEqual(try XCTUnwrap(m.movingFromDeg), 270, accuracy: 1e-9)
         XCTAssertEqual(try XCTUnwrap(m.motionKt), 20, accuracy: 1e-9)
     }
 
-    /// A warning states no top. Where MRMS is also running, the merge is what gives that storm a
-    /// measured one — which is the difference between alerting at every altitude and alerting usefully.
-    func testARadarTopFillsInTheOneFieldAWarningCannotSupply() throws {
-        let warning = cell("SVR-1", .warning, lat: 30, lon: -95, size: 0.4, severity: 5,
-                           from: 250, kt: 30)
-        let radar = cell("RDR-x", .radar, lat: 30.02, lon: -95.02, size: 0.2, tops: 41_000)
-        let m = try XCTUnwrap(ConvectiveCellMerge.merge([warning, radar]).first)
-        XCTAssertEqual(m.id, "SVR-1")
-        XCTAssertEqual(try XCTUnwrap(m.topsFtMSL), 41_000, accuracy: 1e-9)
-        XCTAssertEqual(ConvectiveAlert.verticalRelation(cell: m, altitudeFtMSL: 50_000),
-                       .clearAbove(marginFt: 9_000),
-                       "and FL500 is now correctly quiet, instead of warned on an unknown top")
+    /// A warning states no top, so it alerts at every altitude. A top measured over one part of it must not
+    /// quiet the rest, and a SIGMET's stated top must not quiet a warning inside it.
+    func testAWarningWithNoTopIsNeverQuietedByAnotherReportsTop() {
+        let warning = cell("SVR-1", .warning, lat: 30, lon: -95, size: 0.4, severity: 5, from: 250, kt: 30)
+        let radar = cell("RDR-x", .radar, lat: 30.02, lon: -95.02, size: 0.2, tops: 41_000, from: 250, kt: 30)
+        let sigmet = cell("WST-7C", .sigmet, lat: 30, lon: -95, size: 2, tops: 30_000, from: 250, kt: 30)
+        XCTAssertEqual(banner([warning, radar], parked(30, -95, ft: 50_000)), "In SVR-1")
+        XCTAssertEqual(banner([warning, sigmet], parked(30, -95, ft: 50_000)), "In SVR-1")
+        let drawn = ConvectiveCellMerge.merge([warning, radar], now: noon)
+        XCTAssertEqual(drawn.first { $0.id == "RDR-x" }?.topsFtMSL, 41_000, "and the measured top is still shown")
     }
 
-    /// A radar cell with no recoverable vector gets the warning's measured one.
-    func testAStatedVectorFillsInWhatTheRadarCouldNotMeasure() throws {
-        let radar = cell("RDR-x", .radar, lat: 30, lon: -95, size: 0.3, tops: 44_000)
-        let warning = cell("SVR-1", .warning, lat: 30.02, lon: -95.02, size: 0.3,
-                           severity: 5, from: 250, kt: 30)
-        let m = try XCTUnwrap(ConvectiveCellMerge.merge([radar, warning]).first)
-        XCTAssertEqual(m.id, "SVR-1", "the warning outranks the radar cell")
-        XCTAssertEqual(try XCTUnwrap(m.movingFromDeg), 250, accuracy: 1e-9)
-        XCTAssertEqual(try XCTUnwrap(m.topsFtMSL), 44_000, accuracy: 1e-9,
-                       "while keeping the radar's measured top")
+    /// Equal tops, but 90 kt over the echo and 50 over the SIGMET: at 41,000 ft only the echo is too close below.
+    func testAnEchoWithStrongerWindOverItIsKept() {
+        let sigmet = cell("WST-7C", .sigmet, lat: 30, lon: -95, size: 1.7, tops: 35_000)
+        let echo = cell("RDR-x", .radar, lat: 30, lon: -95, size: 0.2, tops: 35_000)
+        let own = parked(30, -95, ft: 41_000)
+        func names(echoWind: Double) -> [String] {
+            let wind: (ConvectiveCell) -> Double? = { $0.id == "RDR-x" ? echoWind : 50 }
+            let merged = ConvectiveCellMerge.merge([sigmet, echo], now: noon, topWindKt: wind)
+            return ConvectiveAlert.threats(cells: merged, ownship: own, now: noon, topWindKt: wind).map(\.cell.id)
+        }
+        XCTAssertEqual(names(echoWind: 90), ["RDR-x"])
+        XCTAssertEqual(names(echoWind: 50), [], "6,000 ft is enough over both")
+        let calm = ConvectiveCellMerge.merge([sigmet, echo], now: noon) { $0.id == "RDR-x" ? 40 : 50 }
+        XCTAssertEqual(calm.map(\.id), ["WST-7C"], "an echo that needs no more room still folds")
+    }
+
+    /// The higher top the SIGMET takes on may be in lighter wind, which would lower the room it needs.
+    func testTakingAHigherTopNeverLowersTheRoomNeeded() {
+        let sigmet = cell("WST-7C", .sigmet, lat: 30, lon: -95, size: 1.7, tops: 35_000)
+        let echo = cell("RDR-x", .radar, lat: 30, lon: -95, size: 0.2, tops: 36_000)
+        let merged = ConvectiveCellMerge.merge([sigmet, echo], now: noon) { ($0.topsFtMSL ?? 0) > 35_500 ? 40 : 90 }
+        XCTAssertEqual(Set(merged.map(\.id)), ["WST-7C", "RDR-x"])
+    }
+
+    func testAMotionTheKeptReportDoesNotStateIsNotLost() {
+        let sigmet = cell("WST-7C", .sigmet, lat: 30, lon: -95, size: 2, tops: 45_000)
+        let radar = cell("RDR-x", .radar, lat: 30, lon: -95, tops: 40_000, from: 250, kt: 30)
+        let merged = ConvectiveCellMerge.merge([sigmet, radar], now: noon)
+        XCTAssertEqual(merged.first { $0.id == "RDR-x" }?.motionKt, 30)
+        XCTAssertNil(merged.first { $0.id == "WST-7C" }?.motionKt, "a borrowed motion would move its outline")
     }
 
     /// ⚠️ `observedAt` IS NEVER MERGED. The dismiss key and the motion-vector ageing are both built on
@@ -529,47 +630,35 @@ final class ConvectiveCellMergeTests: XCTestCase {
                        from: 270, kt: 20, observed: noon.addingTimeInterval(-2_400))
         let fresh = cell("RDR-x", .radar, lat: 30, lon: -95, size: 0.2, tops: 50_000,
                          observed: noon)
-        let m = try XCTUnwrap(ConvectiveCellMerge.merge([old, fresh]).first)
+        let merged = ConvectiveCellMerge.merge([old, fresh], now: noon)
+        XCTAssertEqual(merged.count, 1)
+        let m = try XCTUnwrap(merged.first)
         XCTAssertEqual(m.observedAt, noon.addingTimeInterval(-2_400))
         XCTAssertEqual(m.dismissKey, old.dismissKey,
                        "a dismissal of 7C must survive a radar cell joining it")
     }
 
-    /// The outline kept is the LARGER one. A superset can only widen the alert, so folding a small
-    /// radar cell into a big SIGMET area cannot lose coverage the radar had.
-    func testTheLargerOutlineIsKept() throws {
+    /// Only the outer area's outline is kept, so it must be the kept report's own.
+    func testOnlyACellInsideTheKeptReportIsFolded() throws {
         let big = cell("WST-7C", .sigmet, lat: 30, lon: -95, size: 2.0, tops: 40_000)
         let small = cell("RDR-x", .radar, lat: 30, lon: -95, size: 0.2, tops: 40_000)
-        let m = try XCTUnwrap(ConvectiveCellMerge.merge([big, small]).first)
-        XCTAssertGreaterThan(RadarCellFinder.areaNm2(m.polygon),
-                             RadarCellFinder.areaNm2(small.polygon) * 10)
-        // And the other way round: a radar cell larger than the bulletin's area wins the outline.
+        let merged = ConvectiveCellMerge.merge([small, big], now: noon)
+        XCTAssertEqual(merged.map(\.id), ["WST-7C"])
+        XCTAssertEqual(merged.first?.polygon, big.polygon)
+        // The other way round, a radar cell larger than the bulletin's area stays beside it.
         let tinySigmet = cell("WST-9C", .sigmet, lat: 40, lon: -85, size: 0.1, tops: 40_000)
         let bigRadar = cell("RDR-y", .radar, lat: 40, lon: -85, size: 1.0, tops: 40_000)
-        let m2 = try XCTUnwrap(ConvectiveCellMerge.merge([tinySigmet, bigRadar]).first)
-        XCTAssertEqual(m2.id, "WST-9C", "identity still the bulletin's")
-        XCTAssertGreaterThan(RadarCellFinder.areaNm2(m2.polygon),
-                             RadarCellFinder.areaNm2(tinySigmet.polygon) * 10,
-                             "but the outline is the bigger one")
+        XCTAssertEqual(Set(ConvectiveCellMerge.merge([tinySigmet, bigRadar], now: noon).map(\.id)), ["WST-9C", "RDR-y"])
     }
 
-    /// Outlines drawn by different methods minutes apart can miss each other by a few miles while
-    /// plainly being one thunderstorm.
-    func testNearbyButNonOverlappingOutlinesAreStillOneStorm() {
-        let a = cell("SVR-1", .warning, lat: 30.00, lon: -95.00, size: 0.1)
-        let b = cell("RDR-x", .radar, lat: 30.00, lon: -94.90, size: 0.1, tops: 40_000)
-        XCTAssertTrue(ConvectiveCellMerge.describeSameStorm(a, b),
-                      "about 4 NM apart at this latitude")
-        let far = cell("RDR-y", .radar, lat: 30.00, lon: -94.00, size: 0.1, tops: 40_000)
-        XCTAssertFalse(ConvectiveCellMerge.describeSameStorm(a, far), "about 52 NM apart")
-    }
-
-    func testContainmentIsCheckedBothWays() {
-        let area = cell("WST-7C", .sigmet, lat: 30, lon: -95, size: 4.0)
-        let inside = cell("RDR-x", .radar, lat: 30.5, lon: -95.5, size: 0.1, tops: 40_000)
-        XCTAssertTrue(ConvectiveCellMerge.describeSameStorm(area, inside))
-        XCTAssertTrue(ConvectiveCellMerge.describeSameStorm(inside, area),
-                      "a small cell inside a big area satisfies containment in only one direction")
+    func testDepthInside() throws {
+        let outer = cell("a", .sigmet, lat: 30, lon: -95, size: 2).polygon
+        let inner = cell("b", .radar, lat: 30, lon: -95, size: 1).polygon
+        XCTAssertEqual(try XCTUnwrap(ConvectiveCellMerge.depthInside(inner, of: outer)), 26, accuracy: 0.5)
+        XCTAssertNil(ConvectiveCellMerge.depthInside(outer, of: inner))
+        XCTAssertNil(ConvectiveCellMerge.depthInside(inner, of: Array(outer.prefix(2))), "a line holds nothing")
+        let across = cell("c", .radar, lat: 30, lon: -94, size: 0.4).polygon
+        XCTAssertNil(ConvectiveCellMerge.depthInside(across, of: outer), "half out is not inside")
     }
 
     func testTheResultIsBoundedAndOrderedWorstFirst() {
@@ -585,7 +674,7 @@ final class ConvectiveCellMergeTests: XCTestCase {
                               lon: -120 + Double(k / 12) * 2.5,
                               size: 0.2, tops: 20_000 + Double(k) * 500))
         }
-        let merged = ConvectiveCellMerge.merge(cells)
+        let merged = ConvectiveCellMerge.merge(cells, now: noon)
         XCTAssertLessThanOrEqual(merged.count, ConvectiveAlert.maxCells)
         XCTAssertGreaterThan(try! XCTUnwrap(merged.first?.topsFtMSL),
                              try! XCTUnwrap(merged.last?.topsFtMSL))
@@ -596,19 +685,153 @@ final class ConvectiveCellMergeTests: XCTestCase {
     func testACellWithNoKnownTopSortsAheadOfOnesWithKnownTops() throws {
         let known = cell("a", .sigmet, lat: 30, lon: -95, tops: 50_000)
         let unknown = cell("b", .warning, lat: 40, lon: -85)
-        XCTAssertEqual(ConvectiveCellMerge.merge([known, unknown]).first?.id, "b")
+        XCTAssertEqual(ConvectiveCellMerge.merge([known, unknown], now: noon).first?.id, "b")
     }
 
     func testMergingIsANoOpOnASingleCellOrAnEmptyList() {
-        XCTAssertTrue(ConvectiveCellMerge.merge([]).isEmpty)
+        XCTAssertTrue(ConvectiveCellMerge.merge([], now: noon).isEmpty)
         let one = [cell("a", .sigmet, lat: 30, lon: -95)]
-        XCTAssertEqual(ConvectiveCellMerge.merge(one).map(\.id), ["a"])
+        XCTAssertEqual(ConvectiveCellMerge.merge(one, now: noon).map(\.id), ["a"])
     }
 
     func testSourceRankingIsTheOrderTheMergeRelieson() {
         XCTAssertGreaterThan(ConvectiveSource.sigmet.rank, ConvectiveSource.cwa.rank)
         XCTAssertGreaterThan(ConvectiveSource.cwa.rank, ConvectiveSource.warning.rank)
         XCTAssertGreaterThan(ConvectiveSource.warning.rank, ConvectiveSource.radar.rank)
+    }
+}
+
+// MARK: - the merge, against random storms
+
+/// The merge's promise, checked on thousands of made-up afternoons: it never costs a warning, a mile or a
+/// piece of an outline. Seeded, so a failure repeats.
+final class ConvectiveMergeRandomTests: XCTestCase {
+
+    private struct Dice: RandomNumberGenerator {                         // SplitMix64
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+        mutating func pick(_ r: ClosedRange<Double>) -> Double { Double.random(in: r, using: &self) }
+        mutating func chance(_ p: Double) -> Bool { pick(0...1) < p }
+    }
+
+    private struct Kind {
+        let prefix: String, source: ConvectiveSource
+        let radius: ClosedRange<Double>, age: ClosedRange<Double>, noTop: Double
+    }
+
+    private var warned = 0
+    private let noon = Date(timeIntervalSince1970: 1_793_753_700)
+    private let home = Coord(lat: 35, lon: -97)
+    private let kinds = [
+        Kind(prefix: "WST", source: .sigmet, radius: 30...100, age: 0...75, noTop: 0.15),
+        Kind(prefix: "CWA", source: .cwa, radius: 15...60, age: 0...75, noTop: 0.3),
+        Kind(prefix: "SVR", source: .warning, radius: 5...20, age: 0...50, noTop: 0.8),
+        Kind(prefix: "TOR", source: .warning, radius: 3...10, age: 0...40, noTop: 1),
+        Kind(prefix: "RDR", source: .radar, radius: 2...20, age: 0...10, noTop: 0),
+        Kind(prefix: "RDR", source: .radar, radius: 2...8, age: 0...10, noTop: 0),
+    ]
+
+    private func place(_ d: inout Dice, within nm: Double) -> Coord {
+        Geo.point(from: home, bearingDeg: d.pick(0...359), distanceNm: nm * d.pick(0...1).squareRoot())
+    }
+
+    /// Round, ragged, or a two-point line.
+    private func outline(_ d: inout Dice, at center: Coord, radius: Double) -> [Coord] {
+        let n = d.chance(0.05) ? 2 : Int(d.pick(3...10))
+        let ragged = d.chance(0.4)
+        return (0..<n).map { i in
+            Geo.point(from: center, bearingDeg: Double(i) * 360 / Double(n),
+                      distanceNm: ragged ? radius * d.pick(0.25...1) : radius)
+        }
+    }
+
+    private func storm(_ i: Int, wind: (from: Double, kt: Double), _ d: inout Dice) -> ConvectiveCell {
+        let kind = kinds[Int(d.next() % UInt64(kinds.count))]
+        let moves = d.chance(0.85)
+        let spread = d.chance(0.25) ? 180.0 : 20.0                       // most follow the wind, some do not
+        return ConvectiveCell(
+            id: "\(kind.prefix)-\(i)", label: "\(kind.prefix)-\(i)",
+            polygon: outline(&d, at: place(&d, within: 70), radius: d.pick(kind.radius)),
+            topsFtMSL: d.chance(kind.noTop) ? nil : d.pick(18_000...55_000),
+            baseFtMSL: d.chance(0.8) ? nil : d.pick(1_000...9_000),
+            observedAt: noon.addingTimeInterval(-60 * d.pick(kind.age)),
+            validUntil: noon.addingTimeInterval(60 * d.pick(-25...90)),
+            severity: d.chance(0.5) ? nil : Int(d.pick(1...6)),
+            movingFromDeg: moves ? (wind.from + d.pick(-spread...spread) + 360).truncatingRemainder(dividingBy: 360) : nil,
+            motionKt: moves ? wind.kt * d.pick(0.7...1.2) : nil, source: kind.source)
+    }
+
+    /// Half of them start in a storm, where a lost cell costs the most.
+    private func aircraft(among cells: [ConvectiveCell], _ d: inout Dice) -> ConvectiveOwnship {
+        var here = place(&d, within: 130)
+        if d.chance(0.5), let c = cells.randomElement(using: &d) {
+            here = ConvectiveAlert.advance(c.polygon, of: c, byMinutes: noon.timeIntervalSince(c.observedAt) / 60)
+                .randomElement(using: &d) ?? here
+            here = Geo.point(from: here, bearingDeg: d.pick(0...359), distanceNm: d.pick(0...10))
+        }
+        let flying = d.chance(0.7)
+        return ConvectiveOwnship(position: here, altitudeFtMSL: d.chance(0.1) ? nil : d.pick(500...60_000),
+                                 trackDeg: flying ? d.pick(0...359) : nil, groundSpeedKt: flying ? d.pick(60...480) : nil)
+    }
+
+    /// Does `new` warn at least as strongly, as soon and as near as `old`?
+    private func covers(_ new: ConvectiveThreat, _ old: ConvectiveThreat) -> Bool {
+        if let was = old.minutesToPenetration {
+            guard let `is` = new.minutesToPenetration, `is` <= was else { return false }
+        }
+        return new.minutesToBreach <= old.minutesToBreach
+            && new.closestApproachNm <= old.closestApproachNm
+            && (!new.isExpired || old.isExpired)
+    }
+
+    private func check(_ cells: [ConvectiveCell], _ merged: [ConvectiveCell], _ own: ConvectiveOwnship) -> String? {
+        let after = merged.compactMap { ConvectiveAlert.threat(cell: $0, ownship: own, now: noon) }
+        for was in cells.compactMap({ ConvectiveAlert.threat(cell: $0, ownship: own, now: noon) }) {
+            warned += 1
+            guard after.contains(where: { covers($0, was) }) else {
+                return "lost \(ConvectiveAlertText.headline(was)); left \(after.map(ConvectiveAlertText.headline))"
+            }
+            if was.cell.isTornadoWarning, !after.contains(where: { $0.id == was.id }) { return "lost \(was.id)" }
+        }
+        return nil
+    }
+
+    /// Where the map draws them, by the same steps the map takes.
+    private func drawn(_ cells: [ConvectiveCell]) -> [[Coord]] {
+        AppModel.heldAfterExpiry(cells, now: noon).map {
+            ConvectiveAlert.advance($0.polygon, of: $0, byMinutes: max(0, noon.timeIntervalSince($0.observedAt) / 60))
+        }
+    }
+
+    func testTheMergeNeverCostsAWarningOrAnOutline() {
+        var d = Dice(state: 20_261_230)
+        var folded = 0
+        for round in 0..<2_500 {                                         // bounded (rule 2)
+            let wind = (from: d.pick(0...359), kt: d.pick(0...50))
+            let cells = (0..<Int(d.pick(2...12))).map { storm($0, wind: wind, &d) }
+            let merged = ConvectiveCellMerge.merge(cells, now: noon)
+            folded += cells.count - merged.count
+            if let wrong = check(cells, merged, aircraft(among: cells, &d)) {
+                return XCTFail("round \(round): \(wrong)")
+            }
+            let before = drawn(cells), after = drawn(merged)
+            for _ in 0..<20 {
+                let p = place(&d, within: 120)
+                let was = before.contains { Geo.pointInRing(p, $0) }
+                guard after.contains(where: { Geo.pointInRing(p, $0) }) == was else {
+                    return XCTFail("round \(round): the drawn area changed at \(p)")
+                }
+            }
+        }
+        // Or the check would prove nothing.
+        XCTAssertGreaterThan(folded, 500)
+        XCTAssertGreaterThan(warned, 2_500)
     }
 }
 

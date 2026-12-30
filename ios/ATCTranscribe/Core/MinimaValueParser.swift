@@ -30,7 +30,8 @@ enum MinimaValueParser {
             // are far more likely to be part of something else. Mixed numbers built on eighths ARE
             // published (Boston's RNAV 15R prints 1⅛), so those are kept.
             if digits != "18" { out[digits] = sixteenths }
-            for whole in 1...4 { out["\(whole)" + digits] = whole * 16 + sixteenths }
+            // The FAA publishes no fraction above 3 miles, and no 2⅛ or 3⅛. `318` is 1⅜ with its digits out of order.
+            for whole in 1...(digits == "18" ? 1 : 2) { out["\(whole)" + digits] = whole * 16 + sixteenths }
         }
         return out
     }()
@@ -156,6 +157,24 @@ enum MinimaValueParser {
             if statuteSixteenths(vis) != nil { return (c, vis) }
         }
         return nil
+    }
+
+    // MARK: agreement inside the cell
+
+    /// Every cell states its figures twice: the ceiling is the height above touchdown to the hundred, and the
+    /// visibility is repeated in the parentheses. A cell that does not is one that lost or gained a digit, such as
+    /// `2740-1¾` read as `2740-14`. The ceiling can be up to a hundred feet off either way on real plates.
+    static func agreesWithItself(_ v: PlateMinima.Value) -> Bool {
+        if v.isNA { return true }
+        // Category II lines have no parentheses. Their touchdown elevation is checked instead.
+        if v.ceilingFt == nil { return isRadioAltimeterCell(v) }
+        guard let height = v.heightAboveFt, let ceiling = v.ceilingFt, let repeated = v.ceilingVisibility,
+              let visibility = v.visibility, abs(ceiling - height) <= 110 else { return false }
+        return InopTable.sixteenths(of: visibility) == InopTable.sixteenths(of: repeated)
+    }
+
+    static func isRadioAltimeterCell(_ v: PlateMinima.Value) -> Bool {
+        v.heightAboveFt != nil && v.rawText.uppercased().contains("DA")
     }
 
     // MARK: CAT II

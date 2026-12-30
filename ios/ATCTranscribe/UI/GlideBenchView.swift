@@ -63,9 +63,9 @@ struct GlideBenchView: View {
         if model.flightRecorder.isRecording {
             return "A flight is being recorded. Stop the recorder first."
         }
-        let merged = GPSReadout.merge(stratux: model.freshStratuxGPS, device: model.deviceLocation.lastFix)   // a lost signal is not a stop
-        if let gs = merged.groundSpeedKt, gs >= 5, !armed {
-            return "Something is moving at \(Int(gs)) kt. This is a desk tool, not a flight one."
+        if model.isRealAircraftMoving {
+            return "The aircraft is moving, or was when GPS last gave a speed. "
+                 + "This is a desk tool, not a flight one."
         }
         return nil
     }

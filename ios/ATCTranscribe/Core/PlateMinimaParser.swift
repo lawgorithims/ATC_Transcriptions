@@ -35,6 +35,8 @@ enum PlateMinimaParser {
     /// Rows this far below the CATEGORY header are still inside the band. FAA minima blocks run about
     /// 60 pt; 80 gives headroom without reaching the city/airport line.
     static let bandDepth = 80.0
+    /// The deepest a printed line gets, two rows of numbers and the space around them.
+    static let lineDepth = 20.0
     /// Hard row cap (rule 2).
     static let maxRows = 40
 
@@ -57,6 +59,11 @@ enum PlateMinimaParser {
             return Result(minima: nil, refusals: ["CATEGORY header found but fewer than two category columns."])
         }
 
+        // Every civil table has columns A to D. A heading lost under other text is not a category left unpublished.
+        let unreadCategories = header.centers.count >= 4 ? []
+            : Set(PlateMinima.Category.allCases).subtracting(header.centers.map(\.0))
+        if !unreadCategories.isEmpty { refusals.append("Not every category column could be read. Use the plate.") }
+
         // The band: everything below the header, inside the table's horizontal extent. The right edge
         // is deliberately tight — the timing table (`Knots 60 90 120 150 180`) begins only a few points
         // past the last category column, and letting it in turns every row it shares a line with into an
@@ -74,31 +81,46 @@ enum PlateMinimaParser {
         var conditionals: [PlateMinima.ConditionalBlock] = []
         var pendingHeading: String?
         var pendingRows: [PlateMinima.Row] = []
+        var pendingLostARow = false
 
+        var headingParts: [String] = []
         func closeConditional() {
-            guard let h = pendingHeading else { return }
+            // A heading whose first line was unreadable is still a heading.
+            guard let h = pendingHeading ?? (headingParts.isEmpty ? nil : headingParts.joined(separator: " ")) else { return }
             if pendingRows.isEmpty {
+                // With no line under it at all, a caption that names no condition is the title below the table.
+                guard pendingHeading != nil || namesACondition(h) else { headingParts = []; return }
                 refusals.append("Conditional block “\(h)” had no readable rows.")
             } else {
                 conditionals.append(PlateMinima.ConditionalBlock(
-                    heading: h, question: question(from: h), rows: pendingRows))
+                    heading: h, question: question(from: h), rows: pendingRows, isIncomplete: pendingLostARow))
             }
             pendingHeading = nil
             pendingRows = []
+            pendingLostARow = false
+            headingParts = []
         }
 
-        var headingParts: [String] = []
+        let printed = printedNumbers(notesText)
+        var captions = 0
+        var sawTheEnd = false, sawCircling = false, lastLine = header.categoryWord.yMid
         for row in allRows.prefix(maxRows) {                      // bounded (rule 2)
             if row.isEmpty { continue }
             let text = PlateText.line(row)
-            if isBandTerminator(text) { break }
+            if isBandTerminator(text) { sawTheEnd = true; break }
+            // Circling is the last line of every block that has it.
+            if squash(text).uppercased().contains("CIRCLING") { sawCircling = true }
 
             // A centred all-caps line with no numeric cell may be a conditional heading. It can wrap over
             // two or three rows, so the first fragment has to STATE a condition and the rest merely
             // continue it — that is what keeps captions like `AUTHORIZATION REQUIRED` out.
             if let raw = captionFragment(row, header: header) {
                 let fragment = respace(raw, using: notesText)
-                if !headingParts.isEmpty {
+                // `TINKE FIX MINIMUMS` always starts a new block, even right under another heading.
+                let sets = minimumsNamed(in: fragment)
+                captions += sets
+                if sets > 0 { sawCircling = false }
+                if !headingParts.isEmpty, sets == 0 || !headingParts.contains(where: { minimumsNamed(in: $0) > 0 }) {
                     headingParts.append(fragment)
                     continue
                 }
@@ -109,15 +131,47 @@ enum PlateMinimaParser {
                 continue
             }
 
-            guard let parsed = parseRow(row, header: header, prose: notesText, refusals: &refusals)
-            else { continue }
-            if !headingParts.isEmpty {
+            let refused = refusals.count
+            let parsed = parseRow(row, header: header, prose: notesText, printed: printed, refusals: &refusals)
+            if !headingParts.isEmpty, parsed != nil || refusals.count > refused {
                 pendingHeading = headingParts.joined(separator: " ")
                 headingParts = []
             }
+            if parsed != nil || refusals.count > refused { lastLine = row[0].yMid }
+            guard let parsed else {
+                if refusals.count > refused { pendingLostARow = true }
+                continue
+            }
             if pendingHeading != nil { pendingRows.append(parsed) } else { baseRows.append(parsed) }
         }
+        // Only so much of the page under the header is read, and a few tables run past it. Text under the last
+        // line is the title, and shows that the table ended.
+        sawTheEnd = sawTheEnd || sawCircling || allRows.contains { row in
+            guard let first = row.first(where: { $0.x0 < header.bandRight - header.pitch }) else { return false }
+            return first.yMid > lastLine + 5
+        }
+        if !sawTheEnd, lastLine > header.categoryWord.yMid + bandDepth - lineDepth {
+            refusals.append("This table is long and its last lines may be missing — read them on the chart.")
+            pendingLostARow = true
+        }
         closeConditional()
+
+        // The page names more sets of minimums than were found in the table, so some of these rows may need a fix
+        // or DME that nothing here would mention.
+        if minimumsNamed(in: notesText) > captions {
+            refusals.append("This plate has minimums with a condition that could not be placed. Use the plate.")
+            return Result(minima: nil, refusals: unique(refusals))
+        }
+        baseRows = withoutTwins(withPrintedMarks(baseRows, prose: notesText), refusals: &refusals)
+        conditionals = conditionals.map {
+            var block = $0
+            let kept = withoutTwins(withPrintedMarks($0.rows, prose: notesText), refusals: &refusals)
+            if kept.count < $0.rows.count {
+                block = PlateMinima.ConditionalBlock(heading: $0.heading, question: $0.question, rows: kept, isIncomplete: true)
+            }
+            return block
+        }
+        refusals = unique(refusals)
 
         guard !baseRows.isEmpty else {
             refusals.append("CATEGORY header found but no minima row parsed.")
@@ -130,8 +184,74 @@ enum PlateMinimaParser {
                             conditionals: conditionals,
                             notes: PlateNoteParser.notes(inText: notesText),
                             amendment: amendment(words).map { respace($0, using: notesText) },
-                            cycle: cycle)
+                            cycle: cycle,
+                            unreadCategories: unreadCategories)
         return Result(minima: m, refusals: refusals)
+    }
+
+    // MARK: whole-table checks
+
+    /// Two lines with the same name in one table differ by something that was not read, so neither can be shown.
+    static func withoutTwins(_ rows: [PlateMinima.Row], refusals: inout [String]) -> [PlateMinima.Row] {
+        var count: [String: Int] = [:]
+        for r in rows.prefix(maxRows) { count[squash(r.name), default: 0] += 1 }     // bounded (rule 2)
+        return rows.filter { r in
+            guard count[squash(r.name), default: 0] > 1 else { return true }
+            refusals.append("“\(r.name)” is printed more than once — read it on the chart.")
+            return false
+        }
+    }
+
+    /// Every whole number on the page. The touchdown and airport elevations are always among them.
+    static func printedNumbers(_ prose: String) -> Set<Int> {
+        let digits = prose.prefix(20_000).split { !($0.isASCII && $0.isNumber) }
+        return Set(digits.prefix(6_000).compactMap { $0.count <= 5 ? Int($0) : nil })   // bounded (rule 2)
+    }
+
+    /// Altitude minus height is an elevation the page prints, and the same one in every category of a line.
+    /// A digit lost from either figure breaks it.
+    static func elevationIsPrinted(_ values: [PlateMinima.Value], printed: Set<Int>) -> Bool {
+        let elevations = values.compactMap { v -> Int? in
+            guard let a = v.altitudeFtMSL, let h = v.heightAboveFt else { return nil }
+            return a - h
+        }
+        guard let first = elevations.first else { return true }
+        guard elevations.allSatisfy({ $0 == first }), first > -300 else { return false }
+        return printed.isEmpty || printed.contains(abs(first))
+    }
+
+    /// The reader can miss a small `*` beside a label. The page's own text has it, right after the same label.
+    static func withPrintedMarks(_ rows: [PlateMinima.Row], prose: String) -> [PlateMinima.Row] {
+        let flat = squash(String(prose.prefix(20_000)))
+        return rows.map { r in
+            let label = squash(r.label)
+            // With two such lines on the plate there is no telling whose mark it is. The other one shows its own.
+            guard !r.isMarked, label.count >= 4, !rows.contains(where: { $0.isMarked && squash($0.label) == label }) else { return r }
+            let name = "(?<!/)" + NSRegularExpression.escapedPattern(for: label)
+            // This line's own altitude right after the bare label: the mark is on another line of the same name.
+            // Up to three digits of a fraction can land between the two.
+            let own = Set(r.values.values.compactMap(\.altitudeFtMSL)).map(String.init).joined(separator: "|")
+            let bare = name + "[0-9]{0,3}(?:" + own + ")[-/]"
+            if !own.isEmpty, PlateNoteParser.firstMatch(bare, in: flat) != nil { return r }
+            let pattern = name + "([*#]{1,4})"
+            guard let found = PlateNoteParser.firstMatch(pattern, in: flat), found.count > 1 else { return r }
+            return PlateMinima.Row(label: r.label, kind: r.kind, values: r.values, hasInopAsterisk: found[1].contains("*"),
+                                   pageY: r.pageY, marks: found[1])
+        }
+    }
+
+    /// How many times the text heads a set of minimums: `TINKE FIX MINIMUMS`, `DME MINIMA`, `NON-DME`. Notes about
+    /// minimums and altimeter settings are printed in lower case.
+    static func minimumsNamed(in text: String) -> Int {
+        let heading = #"MINIMUMS|MINIMA(?![A-Z])|MINUMUMS|ALTIMETERSETTING(?!MIN)|NON-DME(?!MIN)"#
+        guard let re = try? NSRegularExpression(pattern: heading) else { return .max }
+        let flat = squash(String(text.prefix(20_000)))
+        return re.numberOfMatches(in: flat, range: NSRange(location: 0, length: (flat as NSString).length))
+    }
+
+    static func unique(_ lines: [String]) -> [String] {
+        var seen = Set<String>()
+        return lines.filter { seen.insert($0).inserted }
     }
 
     // MARK: header
@@ -231,20 +351,32 @@ enum PlateMinimaParser {
     }
 
     /// Parse one physical row into a minima row, or nil when it is not one.
-    static func parseRow(_ swept: [PlateWord], header: Header, prose: String,
+    static func parseRow(_ swept: [PlateWord], header: Header, prose: String, printed: Set<Int> = [],
                          refusals: inout [String]) -> PlateMinima.Row? {
         let row = joinSplitAltitude(swept, header: header)
-        guard let split = row.firstIndex(where: { isValueStart($0.text) }) else { return nil }
+        let unread = "A line of minima could not be read — read it on the chart."
+        guard let split = row.firstIndex(where: { isValueStart($0.text) }) else {
+            if looksLikeMinima(row, header: header) { refusals.append(unread) }
+            return nil
+        }
         // A course or a lighting note printed just left of the table can reach into the band. It is no part of
         // the label. A label that starts out there with it is lost too, and the line is then withheld.
         let labelWords = row[..<split].filter { $0.x0 >= header.categoryWord.x0 - labelInset }
         let valueWords = Array(row[split...])
-        guard !labelWords.isEmpty, !valueWords.isEmpty else { return nil }
+        guard !labelWords.isEmpty, !valueWords.isEmpty else {
+            // Numbers under the columns with no label beside them: their line was printed over two.
+            let inColumns = row[split].x0 >= header.valuesLeft && row[split].xMid < header.bandRight - header.pitch * 0.25
+            if inColumns || looksLikeMinima(row, header: header) { refusals.append(unread) }
+            return nil
+        }
 
         let label = respace(labelText(labelWords), using: prose)
-        let cleaned = label.replacingOccurrences(of: "*", with: "").trimmingCharacters(in: .whitespaces)
+        let cleaned = label.filter { !isMark($0) }.trimmingCharacters(in: .whitespaces)
         let groups = reconcile(valueGroups(valueWords, columnPitch: header.pitch), header: header)
-        guard !groups.isEmpty else { return nil }
+        guard !groups.isEmpty else {
+            if looksLikeMinima(row, header: header) { refusals.append(unread) }
+            return nil
+        }
 
         guard let kind = classify(cleaned) else {
             // A row carrying real minima whose LABEL could not be identified is the one failure that must
@@ -253,8 +385,8 @@ enum PlateMinimaParser {
             if groups.contains(where: { MinimaValueParser.parse($0.text) != nil }) {
                 let printed = groups.compactMap { MinimaValueParser.parse($0.text)?.printedForm }
                 refusals.append("A line reading “\(printed.joined(separator: "  |  "))” could not be identified — read it on the chart.")
-            } else if !namedLines(squash(cleaned).uppercased()).isEmpty {
-                refusals.append("A line of minima could not be read — read it on the chart.")
+            } else if !namedLines(squash(cleaned).uppercased()).isEmpty || looksLikeMinima(row, header: header) {
+                refusals.append(unread)
             }
             return nil
         }
@@ -264,6 +396,10 @@ enum PlateMinimaParser {
             guard let v = MinimaValueParser.parse(g.text) else {
                 refusals.append("“\(cleaned)”: could not read “\(g.text)”.")
                 return nil                                        // refuse the row, never a partial row
+            }
+            guard MinimaValueParser.agreesWithItself(v) else {
+                refusals.append("“\(cleaned)”: could not confirm “\(g.text)”.")
+                return nil
             }
             parsedGroups.append((g.range, v))
         }
@@ -280,11 +416,36 @@ enum PlateMinimaParser {
             refusals.append("“\(cleaned)”: value columns did not line up with the category header.")
             return nil
         }
+        guard elevationIsPrinted(parsedGroups.map(\.value), printed: printed) else {
+            refusals.append("“\(cleaned)”: its altitude and height do not agree.")
+            return nil
+        }
+        let marks = marks(label: labelWords, values: valueWords)
         return PlateMinima.Row(label: displayLabel(cleaned, kind: kind, prose: prose),
                                kind: kind,
                                values: values,
-                               hasInopAsterisk: label.contains("*"),
-                               pageY: row[0].yMid)
+                               hasInopAsterisk: marks.contains("*"),
+                               pageY: row[0].yMid,
+                               marks: marks)
+    }
+
+    static func isMark(_ c: Character) -> Bool { "*#@†‡∆^$".contains(c) }
+
+    /// The note marks printed on a line, beside its label or beside a number.
+    static func marks(label: [PlateWord], values: [PlateWord]) -> String {
+        let beside = label.map(\.text).joined().filter(isMark)
+        let onValues = values.map { $0.text.filter(isMark) }.first { !$0.isEmpty } ?? ""
+        return beside.contains(onValues) ? beside : beside + onValues
+    }
+
+    /// Does a row that could not be read still look like a printed line of minima? If so the pilot is told.
+    static func looksLikeMinima(_ row: [PlateWord], header: Header) -> Bool {
+        let inside = row.filter { $0.x0 >= header.categoryWord.x0 - labelInset && $0.x0 < header.bandRight }
+        let u = squash(inside.map(\.text).joined()).uppercased()
+        let named = #"^(?:S-|LPV|LP|LNAV|L[LVPN]{2,}|VNAV|CIRCLING|SIDESTEP|RNP\d|GLSDA)"#
+        if u.range(of: named, options: .regularExpression) != nil { return true }
+        // `429(500-1)`, or two lines read into each other: `568235--113548`.
+        return u.range(of: #"\d\(+\d|\d--\d"#, options: .regularExpression) != nil
     }
 
     /// Fold label-only rows back into the value row they belong to.
@@ -353,7 +514,7 @@ enum PlateMinimaParser {
     /// in fact correct, and distrust of the right number is its own hazard.
     static func displayLabel(_ swept: String, kind: PlateMinima.Kind, prose: String) -> String {
         // Always whole: the plate's own text has it in halves, and `LNAV/ DA` reads as an LNAV line.
-        if kind == .baroVNAV { return swept.contains("#") ? "LNAV/VNAV DA #" : "LNAV/VNAV DA" }
+        if kind == .baroVNAV { return "LNAV/VNAV DA" }
         if respaced(swept, in: prose) != nil, !swept.isEmpty { return respaced(swept, in: prose) ?? swept }
         let runway = swept.range(of: #"(?<!\d)\d{1,2}[LRC]?(?!\d)"#, options: .regularExpression).map { String(swept[$0]) }
         switch kind {
@@ -531,6 +692,8 @@ enum PlateMinimaParser {
         guard u.rangeOfCharacter(from: .letters) != nil else { return nil }
         guard isWholeLabel(u) else { return nil }
         if u.contains("SIDESTEP") { return .sidestep }
+        // With a glideslope an LDA is flown to a DA, not leveled at an MDA.
+        if u.range(of: #"^S-LDA(?:/DME)?/GS"#, options: .regularExpression) != nil { return .ldaGS }
         let named = namedLines(u)
         guard named.count == 1, let kind = named.first else { return nil }
         // Only these print a DA, and only these an MDA. `LNAV/ MDA` or `LNAV DA` lost half of its label, and
@@ -606,14 +769,24 @@ enum PlateMinimaParser {
 
     /// A caption is a wholly non-numeric all-caps line inside the band — a candidate heading fragment.
     static func captionFragment(_ row: [PlateWord], header: Header) -> String? {
+        guard !row.contains(where: { isValueStart($0.text) }) else { return nil }     // `CIRCLING NA` is a line
         let text = PlateText.line(row).trimmingCharacters(in: .whitespaces)
         guard text.count >= 4 else { return nil }
+        // Text beside the table can share the heading's line, digits and all. A short one starts well to the right.
+        if minimumsNamed(in: text) > 0, let first = row.first, first.x0 < header.bandRight - header.pitch {
+            return caption(row, header: header)
+        }
         guard text.rangeOfCharacter(from: CharacterSet(charactersIn: "0123456789")) == nil else { return nil }
         let letters = text.filter { $0.isLetter }
         guard !letters.isEmpty, letters.allSatisfy({ $0.isUppercase }) else { return nil }
         // Must actually be inside the table, not a caption drifting in from the right-hand panels.
         guard let first = row.first, first.x0 < header.centers[0].1 + header.pitch else { return nil }
-        return text.replacingOccurrences(of: "#", with: "").trimmingCharacters(in: .whitespaces)
+        return caption(row, header: header)
+    }
+
+    private static func caption(_ row: [PlateWord], header: Header) -> String {
+        let inside = row.filter { $0.x0 < header.bandRight - header.pitch * 0.25 }
+        return PlateText.line(inside).replacingOccurrences(of: "#", with: "").trimmingCharacters(in: .whitespaces)
     }
 
     /// Only a caption that states a CONDITION may open a conditional block. Without this, standing
@@ -622,11 +795,16 @@ enum PlateMinimaParser {
     /// Matched against the SPACE-STRIPPED caption, because the sweep cannot always tell a typeset space
     /// from a wide letter and `APPROACH MINIMA WHEN…` can come back as one word.
     static func statesACondition(_ fragment: String) -> Bool {
+        if namesACondition(fragment) { return true }
         let u = squash(fragment).uppercased()
-        for marker in ["WHEN", "UNLESS", "WHILE", "DURING"] {     // bounded (rule 2)
-            if u.contains(marker) { return true }
-        }
-        return false
+        // Any other long caption between the rows is taken for a condition, unless it is one of these.
+        let standing = ["AUTHORIZATION", "CERTIFICATION", "AIRCREW", "INOP", "IRL", "REIL", "TDZL", "RCLS", "RLLS", "RWY"]
+        return u.filter(\.isLetter).count >= 8 && namedLines(u).isEmpty && !standing.contains { u.contains($0) }
+    }
+
+    static func namesACondition(_ fragment: String) -> Bool {
+        let u = squash(fragment).uppercased()
+        return minimumsNamed(in: u) > 0 || ["WHEN", "UNLESS", "WHILE", "DURING", "WITHOUT", "ALTIMETER"].contains { u.contains($0) }
     }
 
     /// Text with every space removed — the form in which swept and printed text can be compared.

@@ -179,7 +179,8 @@ enum MinimaNoteText {
         if u == "GLS" { return .kinds([.gls]) }
         if u.hasPrefix("RNP") { return .kinds([.rnpAR]) }
         if u.contains("ILS") { return .kinds([.ils]) }
-        if u.contains("LOC") || u.contains("LDA") || u.contains("SDF") { return .kinds([.localizer]) }
+        if u.contains("LDA") { return .kinds([.localizer, .ldaGS]) }
+        if u.contains("LOC") || u.contains("SDF") { return .kinds([.localizer]) }
         if u.hasPrefix("CIRCLING") { return .kinds([.circling]) }
         if u.hasPrefix("SIDE") { return .kinds([.sidestep]) }
         return .straightIn

@@ -117,6 +117,8 @@ final class ChartLibrary: ObservableObject {
     private var refused: [String: Int] = [:]
     private var lastRelist = Date.distantPast
     private static let relistSeconds = 60.0
+    /// The list request under way, shared by every pack that needs its answer.
+    private var relisting: Task<Void, Never>?
     private var warming: Task<Bool, Never>?
     private var bulkTask: Task<Void, Never>?
     private var precacheTask: Task<Void, Never>?
@@ -833,16 +835,24 @@ final class ChartLibrary: ObservableObject {
     /// The server's list, asked for again because a pack did not match it: what it says about that pack now. A pack
     /// can be published again within a cycle, and its new file is up before the list is. At most once a minute.
     private func relisted(_ e: ChartCatalog.Entry, cycle: String) async -> ChartCatalog.Entry? {
-        if Date().timeIntervalSince(lastRelist) >= Self.relistSeconds {
+        if let going = relisting {
+            await going.value                                    // judged by the old list, a good pack is thrown away
+        } else if Date().timeIntervalSince(lastRelist) >= Self.relistSeconds {
             lastRelist = Date()
-            if let (fresh, data) = await fetchList(), let now = catalog, !usingFAA, fresh.cycle == now.cycle {
-                catalog = fresh                                  // the same cycle: no file on disk changes meaning
-                writeCachedCatalog(data)
-            }
+            let asking = Task { await relist() }
+            relisting = asking
+            await asking.value
         }
         guard let c = catalog else { return nil }
         let list = c.cycle == cycle ? c.entries : (c.next?.cycle == cycle ? c.next?.entries ?? [] : [])
         return list.first { $0.id == e.id }
+    }
+
+    private func relist() async {
+        defer { relisting = nil }
+        guard let (fresh, data) = await fetchList(), let now = catalog, !usingFAA, fresh.cycle == now.cycle else { return }
+        catalog = fresh                                          // the same cycle: no file on disk changes meaning
+        writeCachedCatalog(data)
     }
 
     private func fetchList() async -> (ChartCatalog, Data)? {

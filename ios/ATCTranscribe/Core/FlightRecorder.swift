@@ -146,6 +146,10 @@ private struct ActiveRecording: Codable {
         guard state != .recovered else { return }
         // The next flight would be written over the one still waiting to be saved.
         guard recoveredPendingSave == nil else { return }
+        // One that would not open at launch may open now, and then it comes first too. If it still will not,
+        // it gives up its name: beside it, this recording would be taken for its leftover at the next launch.
+        guard !reopenPending() else { return }
+        _ = clearTheWay(pendingURL)
         resetAccumulators()
         aircraftCallsign = tail
         startedAt = Date()
@@ -198,7 +202,12 @@ private struct ActiveRecording: Codable {
         return flight
     }
 
-    func resumeRecovered() { guard state == .recovered else { return }; state = .recording; startSampler() }
+    func resumeRecovered() {
+        guard state == .recovered else { return }
+        _ = clearTheWay(pendingURL)      // as in startRecording; there is no room to offer that flight as well
+        state = .recording
+        startSampler()
+    }
     func discardRecovered() {
         guard state == .recovered else { return }
         state = .idle; trail = []; stops = []; startedAt = nil; distanceNM = 0; deleteFile(activeURL)
@@ -227,6 +236,7 @@ private struct ActiveRecording: Codable {
     /// app uses WhenInUse GPS so the trail HAS a time gap while backgrounded — honest, and crash-safe on disk.
     func setForegrounded(_ active: Bool) {
         foregrounded = active
+        if active, state == .idle { _ = reopenPending() }     // so REC shows it before it is tapped
         guard state == .recording else { return }
         active ? startSampler() : { persistActive(); stopSampler() }()
     }
@@ -384,6 +394,24 @@ private struct ActiveRecording: Codable {
         return nil
     }
 
+    /// Try once more to read a waiting flight that would not open at launch. True when it is now held.
+    private func reopenPending() -> Bool {
+        guard recoveredPendingSave == nil, unopened.contains(pendingURL),
+              case .data(let d) = StoredFile.read(pendingURL),
+              let flight = try? JSONDecoder().decode(LoggedFlight.self, from: d) else { return false }
+        unopened.remove(pendingURL)
+        recoveredPendingSave = flight
+        return true
+    }
+
+    /// The mirror beside a finished flight is that flight's leftover only if both began at the same moment.
+    /// Any other is a flight of its own, and is kept.
+    private func clearMirror(_ a: ActiveRecording, beside finished: LoggedFlight) {
+        guard a.startedAt != finished.startedAt else { deleteFile(activeURL); return }
+        if !StoredFile.moveAside(activeURL) { unopened.insert(activeURL) }
+        recoveryProblem = "A second flight from last time is not in the logbook. Its file is kept on this device."
+    }
+
     private func recoverOnLaunch() {
         let pending = readCopy(LoggedFlight.self, pendingURL)
         if let pending { recoveredPendingSave = pending }
@@ -394,7 +422,7 @@ private struct ActiveRecording: Codable {
         // it as well would hand the pilot a save sheet AND a "resume this flight" banner for the
         // same flight, and resuming would append new points onto a trail finished minutes ago — one
         // flight logged twice, the second one wrong. The mirror is the stale one, so it goes.
-        if pending != nil { deleteFile(activeURL); return }
+        if let pending { clearMirror(a, beside: pending); return }
         trail = a.points; stops = a.stops; startedAt = a.startedAt; aircraftCallsign = a.aircraftCallsign
         distanceNM = a.distanceNM; maxSpeedKt = a.maxSpeedKt; maxAltFt = a.maxAltFt
         movingTimeSec = a.movingTimeSec; stoppedSince = a.stoppedSince; lastPoint = a.points.last

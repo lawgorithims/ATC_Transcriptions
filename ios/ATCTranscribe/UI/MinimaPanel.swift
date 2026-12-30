@@ -81,7 +81,9 @@ struct MinimaPanel: View {
             Text("Aircraft approach category").font(.dsLabelS).foregroundStyle(p.textDim)
             HStack(spacing: 6) {
                 ForEach(PlateMinima.Category.allCases) { c in
-                    let published = minima.publishedCategories.contains(c)
+                    // A column that could not be read is not one the plate leaves out, so it is not blacked out.
+                    let unread = minima.unreadCategories.contains(c)
+                    let published = minima.publishedCategories.contains(c) || unread
                     Button {
                         guard published else { return }
                         Haptics.impact(.light); request.category = c
@@ -101,7 +103,7 @@ struct MinimaPanel: View {
                     .buttonStyle(.plain)
                     .disabled(!published)
                     .accessibilityIdentifier("minima-cat-\(c.rawValue)")
-                    .accessibilityLabel("Category \(c.rawValue), \(c.speedLabel)\(published ? "" : ", not published")")
+                    .accessibilityLabel("Category \(c.rawValue), \(c.speedLabel)\(unread ? ", could not be read" : published ? "" : ", not published")")
                 }
             }
         }
@@ -128,9 +130,9 @@ struct MinimaPanel: View {
                             request.kind = line.kind
                             request.lineIndex = line.index
                         } label: {
-                            // The asterisk is what distinguishes two rows of the same kind on the chart,
+                            // The mark is what distinguishes two rows of the same kind on the chart,
                             // so it has to survive into the chip or the two are indistinguishable here.
-                            Text((row?.label ?? line.kind.shortLabel) + (row?.hasInopAsterisk == true ? " *" : ""))
+                            Text(row?.name ?? line.kind.shortLabel)
                                 .font(.dsLabelS)
                                 .padding(.horizontal, 10).padding(.vertical, 6)
                                 .background(selected ? p.accent.opacity(0.16) : p.surface, in: Capsule())
@@ -221,7 +223,7 @@ struct MinimaPanel: View {
             .background(p.surface, in: RoundedRectangle(cornerRadius: DS.Radius.r4))
             .overlay(RoundedRectangle(cornerRadius: DS.Radius.r4).stroke(p.border, lineWidth: DS.Stroke.hairline))
         } else {
-            Text("No published minima for this line and category.")
+            Text(minima.missingText(for: request.category))
                 .font(.dsLabel).foregroundStyle(p.textDim)
         }
     }

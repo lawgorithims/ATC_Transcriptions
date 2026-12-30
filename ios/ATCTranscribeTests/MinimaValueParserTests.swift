@@ -162,4 +162,15 @@ final class MinimaValueParserTests: XCTestCase {
                                                                 parenSixteenths: nil))
         XCTAssertEqual(MinimaValueParser.statuteSixteenths("118"), 18, "mixed eighths ARE published")
     }
+
+    /// Every cell gives its height and visibility twice. One that does not has lost or gained a digit.
+    func testACellMustAgreeWithItself() {
+        func agrees(_ cell: String) -> Bool { MinimaValueParser.parse(cell).map(MinimaValueParser.agreesWithItself) ?? false }
+        for good in ["218/18 200(200-12)", "2740-134 620(700-134)", "NA", "RA 116/12 100 DA 116", "6275/24 200(100-12)"] {
+            XCTAssertTrue(agrees(good), good)
+        }
+        for bad in ["2740-14", "1880-1112", "4203-4 394(400-34)", "440/24 422(500-34)", "440/24 422(1500-12)", "480-318 447(500-318)"] {
+            XCTAssertFalse(agrees(bad), bad)
+        }
+    }
 }

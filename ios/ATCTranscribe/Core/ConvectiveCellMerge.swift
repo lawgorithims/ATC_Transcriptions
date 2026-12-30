@@ -1,7 +1,7 @@
 import Foundation
 
-/// Combines the four convective sources into one list, so a single thunderstorm described by three
-/// products becomes one cell carrying the best of all three rather than three banners.
+/// Combines the four convective sources into one list, dropping a cell only when a bigger report already
+/// covers it.
 ///
 /// # The problem this solves
 ///
@@ -11,79 +11,59 @@ import Foundation
 /// same weather — which is both noise and, worse, hides a genuinely separate second storm behind the
 /// "+3 more".
 ///
-/// And the four do not merely duplicate each other; each is missing something the others have:
+/// So a report or echo that adds nothing is folded into the bigger area it sits in, and everything else is
+/// left alone.
 ///
-/// | source  | polygon            | tops            | motion           | name a pilot can look up |
-/// |---------|--------------------|-----------------|------------------|--------------------------|
-/// | SIGMET  | area               | stated          | stated           | yes                      |
-/// | CWA     | area, smaller      | stated in text  | stated in text   | yes                      |
-/// | warning | **one storm**      | **none**        | stated, recent   | yes                      |
-/// | radar   | one storm, measured| **measured**    | derived, biased  | no                       |
+/// # The rule
 ///
-/// So the merge is not a deduplication that discards — it is a union that keeps the best field from
-/// whichever source has it.
+/// **A cell is folded away only when the kept cell already warns about everything it would.** It must lie
+/// inside the kept outline, both moved to the same moment, and stay inside for as long as the alert looks
+/// ahead. When in doubt both are kept: an extra line on the banner costs less than a missing storm.
 ///
-/// # The two rules
+/// **The kept cell's outline, motion and times are never touched.** Swapping in another report's outline put
+/// it on the wrong clock and drew it miles from the storm. Only the numbers change, toward warning: tops take
+/// the higher, bases the lower, severity the greater.
 ///
-/// **Identity goes to the highest-ranked source** (`ConvectiveSource.rank`: SIGMET > CWA > warning >
-/// radar). That is a judgement about what belongs on the banner, not about data quality: the name the
-/// pilot can cross-check against an official product, and hear a controller offering a deviation around,
-/// is worth more on one line of text than a slightly better-measured outline. A radar cell's own id is
-/// position-derived and means nothing to anybody.
+/// **An unknown is not filled in from another report.** A warning states no tops, so it alerts at every
+/// altitude. A radar top measured over one part of it says nothing about the rest, so both are kept.
 ///
-/// **Every number fails toward warning.** Tops take the HIGHER of the two, bases the LOWER, severity the
-/// greater, validity the LATER, and the polygon the one with the LARGER area. The last of those is the
-/// one worth being explicit about: keeping the bigger outline can only widen the alert, never narrow it,
-/// so merging a 400 NM² radar cell into a 20,000 NM² SIGMET area cannot lose coverage the radar had.
+/// **Wind at the top counts too.** The alert asks for more room above a top with a strong wind over it, so a cell
+/// that needs more room than the kept one would is kept.
 ///
-/// ⚠️ `observedAt` IS NEVER MERGED. It is the winner's, always. Two things are built on it — the
-/// dismiss key, and how far the motion vector is extrapolated — so moving it forward to the fresher
-/// source's time would silently un-dismiss a bulletin the pilot had cleared, and would re-date a
-/// 40-minute-old SIGMET motion vector as though it had just been measured.
+/// Identity goes to the higher-ranked source (`ConvectiveSource.rank`): a name the pilot can look up and
+/// hear a controller use. A smaller report never takes a larger, lower-ranked one in; both stay.
 ///
 /// ⚠️ A TORNADO WARNING NEVER MERGES, not even with another tornado warning. It stays a cell of its own, with
 /// its own name, outline and dismissal. Losing it costs more than one extra cell.
 ///
-/// ⚠️ TWO REPORTS SIDE BY SIDE ARE TWO STORMS. Only one outline is kept, so reports merge only when one lies
-/// inside the other (see `canFold`). Otherwise the smaller area would vanish with the aircraft in it.
-///
 /// Pure: no clock of its own beyond what it is handed, no network, no actor.
 enum ConvectiveCellMerge {
 
-    /// How near two cells' reference points must be before the overlap test is even worth running.
-    /// A coarse pre-reject so the pairwise scan stays cheap; the real test is `describeSameStorm`.
-    static let screenNm = 250.0
+    /// How far inside the kept outline a cell must lie even when nothing moves. Covers rounding.
+    static let marginNm = 0.5
 
-    /// Two cells closer than this are treated as the same storm even if their outlines do not overlap.
-    /// A warning polygon and a radar component for one cell are drawn by different methods minutes
-    /// apart, so they can miss each other by a few miles while plainly being one thunderstorm.
-    static let sameStormNm = 12.0
-
-    /// Fold the sources into one list, worst-topped first. Bounded by `ConvectiveAlert.maxCells`.
-    static func merge(_ cells: [ConvectiveCell]) -> [ConvectiveCell] {
+    /// Fold the sources into one list, worst-topped first. `now` must be the instant the alert uses, since
+    /// every outline is compared where its own motion has carried it by then. `topWindKt` must be the wind the
+    /// alert uses.
+    static func merge(_ cells: [ConvectiveCell], now: Date,
+                      topWindKt: (ConvectiveCell) -> Double? = { _ in nil }) -> [ConvectiveCell] {
         assert(ConvectiveAlert.maxCells > 0, "ConvectiveCellMerge: cell cap must be positive")
         guard cells.count > 1 else { return cells }
-        // Highest-ranked source first, and within a source the better-informed cell first, so the
-        // identity a group keeps is deterministic rather than feed-order dependent.
-        let ordered = cells.sorted { a, b in
-            if a.source.rank != b.source.rank { return a.source.rank > b.source.rank }
-            if a.isTornadoWarning != b.isTornadoWarning { return a.isTornadoWarning }
-            if informationScore(a) != informationScore(b) {
-                return informationScore(a) > informationScore(b)
-            }
-            return a.id < b.id
-        }
         var kept: [ConvectiveCell] = []
-        kept.reserveCapacity(min(ordered.count, ConvectiveAlert.maxCells))
-        for candidate in ordered.prefix(ConvectiveAlert.maxCells * 2) {  // bounded (rule 2)
-            var absorbed = false
-            for i in kept.indices {                                      // bounded by the cap (rule 2)
-                guard canFold(candidate, into: kept[i]) else { continue }
-                kept[i] = enrich(kept[i], with: candidate)
-                absorbed = true
-                break
+        var rings: [[Coord]] = []                                        // where each kept cell is now
+        kept.reserveCapacity(min(cells.count, ConvectiveAlert.maxCells))
+        for candidate in containersFirst(cells).prefix(ConvectiveAlert.maxCells * 2) {   // bounded (rule 2)
+            let ring = outline(candidate, at: now)
+            let home = kept.indices.first {
+                canFold(candidate, ring, into: kept[$0], rings[$0], now: now)
+                    && keepsClearance(kept[$0], with: candidate, topWindKt)
             }
-            if !absorbed, kept.count < ConvectiveAlert.maxCells { kept.append(candidate) }
+            if let home {
+                kept[home] = enrich(kept[home], with: candidate)
+            } else if kept.count < ConvectiveAlert.maxCells {
+                kept.append(candidate)
+                rings.append(ring)
+            }
         }
         // Tallest first, unknown tops ahead of known ones: a cell whose top nobody measured is the one
         // the pilot can least afford to have pushed off the end of the banner.
@@ -95,109 +75,110 @@ enum ConvectiveCellMerge {
         return kept
     }
 
-    /// May `other` disappear into `kept` without taking a reported area off the map?
-    static func canFold(_ other: ConvectiveCell, into kept: ConvectiveCell) -> Bool {
-        if other.isTornadoWarning || kept.isTornadoWarning, other.id != kept.id { return false }
-        guard describeSameStorm(kept, other) else { return false }
-        if covers(kept.polygon, other.polygon) || covers(other.polygon, kept.polygon) { return true }
-        // A radar echo is often drawn a few miles off the report of the same storm, so nearness is enough.
-        guard other.source == .radar, kept.source != .radar else { return false }
-        // But `enrich` keeps the larger outline: a larger echo beside the report would replace it.
-        return RadarCellFinder.areaNm2(other.polygon) <= RadarCellFinder.areaNm2(kept.polygon)
-            || touches(kept.polygon, other.polygon)
+    /// Highest-ranked source first, and the larger area first within a source, so a cell is always offered
+    /// to the ones that could hold it. The id settles ties, so feed order never matters.
+    private static func containersFirst(_ cells: [ConvectiveCell]) -> [ConvectiveCell] {
+        cells.map { (cell: $0, area: RadarCellFinder.areaNm2($0.polygon)) }
+            .sorted { a, b in
+                if a.cell.source.rank != b.cell.source.rank { return a.cell.source.rank > b.cell.source.rank }
+                if a.area != b.area { return a.area > b.area }
+                return a.cell.id < b.cell.id
+            }
+            .map(\.cell)
     }
 
-    /// Outlines of one storm rarely match exactly. An overhang this small is not another storm.
-    static let overhangNm = 0.5
-
-    private static func covers(_ outer: [Coord], _ inner: [Coord]) -> Bool {
-        inner.prefix(ConvectiveAlert.maxVertices).allSatisfy {           // bounded (rule 2)
-            ConvectiveAlert.distanceNm(from: $0, toPolygon: outer) <= overhangNm
-        }
+    /// The outline where the alert and the map put it at `now`.
+    private static func outline(_ cell: ConvectiveCell, at now: Date) -> [Coord] {
+        ConvectiveAlert.advance(Array(cell.polygon.prefix(ConvectiveAlert.maxVertices)), of: cell,
+                                byMinutes: ageMinutes(cell, now: now))
     }
 
-    private static func touches(_ a: [Coord], _ b: [Coord]) -> Bool {
-        a.prefix(ConvectiveAlert.maxVertices).contains { ConvectiveAlert.distanceNm(from: $0, toPolygon: b) == 0 }
-            || b.prefix(ConvectiveAlert.maxVertices).contains { ConvectiveAlert.distanceNm(from: $0, toPolygon: a) == 0 }
+    private static func ageMinutes(_ cell: ConvectiveCell, now: Date) -> Double {
+        max(0, now.timeIntervalSince(cell.observedAt) / 60)
     }
 
-    /// How much an alert can learn from this cell. Only used to order cells WITHIN one source.
-    static func informationScore(_ c: ConvectiveCell) -> Int {
-        var score = 0
-        if c.topsFtMSL != nil { score += 2 }
-        if c.motionKt != nil && c.movingFromDeg != nil { score += 1 }
-        if c.severity != nil { score += 1 }
-        return score
+    // MARK: may it go?
+
+    /// May `other` disappear into `kept`? Only if `kept` already warns wherever `other` would.
+    private static func canFold(_ other: ConvectiveCell, _ otherRing: [Coord],
+                                into kept: ConvectiveCell, _ keptRing: [Coord], now: Date) -> Bool {
+        if other.isTornadoWarning || kept.isTornadoWarning { return false }
+        // An expired report must not speak for a live one, and is held still on the map once it is too old.
+        guard now <= kept.validUntil, now <= other.validUntil else { return false }
+        guard (kept.topsFtMSL == nil) == (other.topsFtMSL == nil) else { return false }
+        guard velocity(kept) != nil || velocity(other) == nil else { return false }   // its motion would be lost
+        guard let depth = depthInside(otherRing, of: keptRing) else { return false }
+        return depth >= neededDepthNm(other, in: kept, now: now)
     }
 
-    /// Are these two descriptions of one storm?
-    ///
-    /// Either outline contains the other's reference point, or the outlines come within
-    /// `sameStormNm` of each other. Asymmetric containment is checked both ways on purpose: a small
-    /// radar cell inside a big SIGMET area satisfies one direction and not the other.
-    static func describeSameStorm(_ a: ConvectiveCell, _ b: ConvectiveCell) -> Bool {
-        assert(!a.polygon.isEmpty && !b.polygon.isEmpty, "ConvectiveCellMerge: a cell with no outline")
-        let ca = a.centroid, cb = b.centroid
-        // Cheap pre-reject so the segment math is not run across the continent.
-        guard Geo.nmBetween(ca, cb) <= screenNm else { return false }
-        if ConvectiveAlert.distanceNm(from: cb, toPolygon: a.polygon) == 0 { return true }
-        if ConvectiveAlert.distanceNm(from: ca, toPolygon: b.polygon) == 0 { return true }
-        // Nearest approach between the outlines, measured from each one's vertices to the other.
-        var best = Double.greatestFiniteMagnitude
-        for v in a.polygon.prefix(ConvectiveAlert.maxVertices) {         // bounded (rule 2)
-            best = min(best, ConvectiveAlert.distanceNm(from: v, toPolygon: b.polygon))
-            if best <= sameStormNm { return true }
-        }
-        for v in b.polygon.prefix(ConvectiveAlert.maxVertices) {         // bounded (rule 2)
-            best = min(best, ConvectiveAlert.distanceNm(from: v, toPolygon: a.polygon))
-            if best <= sameStormNm { return true }
-        }
-        return false
+    /// The lowest altitude the alert lets pass over the cell, or nil when it lets none.
+    private static func clearAltitudeFt(_ cell: ConvectiveCell, _ topWindKt: (ConvectiveCell) -> Double?) -> Double? {
+        cell.topsFtMSL.map { $0 + ConvectiveAlert.requiredClearanceFt(topWindKt: topWindKt(cell)) }
     }
 
-    /// Take the conservative value of every field from `other`, keeping `winner`'s identity.
-    static func enrich(_ winner: ConvectiveCell, with other: ConvectiveCell) -> ConvectiveCell {
-        assert(winner.source.rank >= other.source.rank, "ConvectiveCellMerge: identity must win on rank")
-        assert(!winner.polygon.isEmpty, "ConvectiveCellMerge: a winner with no outline")
-        var out = winner
+    /// Once joined, does the alert still ask for as much room above the storm as it did for each of the two?
+    private static func keepsClearance(_ kept: ConvectiveCell, with other: ConvectiveCell,
+                                       _ topWindKt: (ConvectiveCell) -> Double?) -> Bool {
+        guard let joined = clearAltitudeFt(enrich(kept, with: other), topWindKt) else { return true }
+        return [kept, other].allSatisfy { (clearAltitudeFt($0, topWindKt) ?? .infinity) <= joined }
+    }
 
-        // Tops: the higher. A SIGMET stating FL380 for a whole area and a radar measuring 52,000 ft over
-        // the strongest pixel of it do not contradict each other — the area statement is a
-        // generalisation. Taking the max is both the more accurate number and the safe direction, and it
-        // is the same rule the SIGMET parser already applies to `altitudeHi1`/`Hi2`.
-        switch (out.topsFtMSL, other.topsFtMSL) {
-        case (nil, let t?):             out.topsFtMSL = t
-        case (let a?, let b?):          out.topsFtMSL = max(a, b)
-        default:                        break
+    /// How deep inside `other` must lie. It may drift toward the edge while the alert looks ahead, and if its
+    /// position is less certain than `kept`'s it is warned about from farther away.
+    private static func neededDepthNm(_ other: ConvectiveCell, in kept: ConvectiveCell, now: Date) -> Double {
+        let a = velocity(other) ?? (east: 0, north: 0), b = velocity(kept) ?? (east: 0, north: 0)
+        let driftNm = hypot(a.east - b.east, a.north - b.north) * ConvectiveAlert.lookAheadMin / 60
+        func extraDoubt(_ minutes: Double) -> Double {
+            ConvectiveAlert.driftUncertaintyNm(other, ageMinutes: ageMinutes(other, now: now), projectedMinutes: minutes)
+                - ConvectiveAlert.driftUncertaintyNm(kept, ageMinutes: ageMinutes(kept, now: now), projectedMinutes: minutes)
         }
-        // Bases: the lower, so the hazardous column is taken at its largest. nil means surface, which is
-        // already the lowest possible, so a nil on either side wins.
-        if out.baseFtMSL != nil {
-            out.baseFtMSL = other.baseFtMSL == nil ? nil : min(out.baseFtMSL!, other.baseFtMSL!)
-        }
-        // Motion: only fill a gap. The winner is the higher-ranked source, and a stated vector from a
-        // forecaster watching the storm beats a derived one with a known speed bias — so this never
-        // overwrites, it only supplies what was missing.
-        if out.motionKt == nil || out.movingFromDeg == nil {
-            if let kt = other.motionKt, let from = other.movingFromDeg {
-                out.motionKt = kt
-                out.movingFromDeg = from
+        return marginNm + driftNm + max(0, extraDoubt(0), extraDoubt(ConvectiveAlert.lookAheadMin))
+    }
+
+    /// Knots east and north, or nil when the cell is drawn standing still.
+    private static func velocity(_ cell: ConvectiveCell) -> (east: Double, north: Double)? {
+        guard let kt = cell.motionKt, kt > 0, let toward = cell.movingTowardDeg else { return nil }
+        let rad = toward * .pi / 180
+        return (east: kt * sin(rad), north: kt * cos(rad))
+    }
+
+    // MARK: geometry
+
+    /// The gap in NM between `inner` and the edge of `outer`, or nil when `inner` is not wholly inside.
+    /// Edges are tested as well as corners: a shape can span a gap with every corner in the outer area.
+    static func depthInside(_ inner: [Coord], of outer: [Coord]) -> Double? {
+        guard inner.count >= 2, outer.count >= 3, inner.count <= ConvectiveAlert.maxVertices,
+              outer.count <= ConvectiveAlert.maxVertices else { return nil }
+        guard inner.allSatisfy({ Geo.pointInRing($0, outer) }) else { return nil }
+        var gap = Double.greatestFiniteMagnitude
+        for i in inner.indices {                                         // bounded by the guard (rule 2)
+            let a = inner[i], b = inner[(i + 1) % inner.count]
+            for j in outer.indices {                                     // bounded by the guard (rule 2)
+                let c = outer[j], d = outer[(j + 1) % outer.count]
+                if crosses(a, b, c, d) { return nil }
+                gap = min(gap, HazardCorridor.distanceNm(from: a, toSegment: c, d),
+                          HazardCorridor.distanceNm(from: c, toSegment: a, b))
             }
         }
-        switch (out.severity, other.severity) {
-        case (nil, let s?):             out.severity = s
-        case (let a?, let b?):          out.severity = max(a, b)
-        default:                        break
+        return gap
+    }
+
+    /// Do segments ab and cd cross? Touching counts, because then nothing is clearly inside.
+    private static func crosses(_ a: Coord, _ b: Coord, _ c: Coord, _ d: Coord) -> Bool {
+        func side(_ p: Coord, _ q: Coord, _ r: Coord) -> Double {
+            (q.lon - p.lon) * (r.lat - p.lat) - (q.lat - p.lat) * (r.lon - p.lon)
         }
-        // Validity: the later, so a storm covered by a lapsing SIGMET and a fresh warning is carried by
-        // the fresh one instead of falling into the expiry seam.
-        out.validUntil = max(out.validUntil, other.validUntil)
-        // Outline: the larger. A superset can only widen the alert.
-        let mine = RadarCellFinder.areaNm2(out.polygon)
-        let theirs = RadarCellFinder.areaNm2(other.polygon)
-        if theirs > mine, other.polygon.count >= 3 {
-            out.polygon = Array(other.polygon.prefix(ConvectiveAlert.maxVertices))
-        }
+        return side(a, b, c) * side(a, b, d) <= 0 && side(c, d, a) * side(c, d, b) <= 0
+    }
+
+    /// Take the more cautious number of each pair, and nothing else.
+    private static func enrich(_ winner: ConvectiveCell, with other: ConvectiveCell) -> ConvectiveCell {
+        assert(winner.source.rank >= other.source.rank, "ConvectiveCellMerge: identity must win on rank")
+        var out = winner
+        if let a = winner.topsFtMSL, let b = other.topsFtMSL { out.topsFtMSL = max(a, b) }
+        // nil base means the surface, which is already the lowest.
+        if let a = winner.baseFtMSL { out.baseFtMSL = other.baseFtMSL.map { min(a, $0) } }
+        if let b = other.severity { out.severity = max(winner.severity ?? b, b) }
         return out
     }
 }

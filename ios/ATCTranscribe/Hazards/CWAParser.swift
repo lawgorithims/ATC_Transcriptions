@@ -102,8 +102,7 @@ enum CWAParser {
         // ⚠️ A BAD VERTEX REJECTS THE WHOLE CELL, it does not get dropped from the ring. Dropping it
         // leaves a ring that still parses and still draws, but is SMALLER than the hazard it came from —
         // and smaller is the direction that stops the alert firing. Losing the cell is also an
-        // under-warning, but an honest one: the other two sources still cover the same storm, and
-        // `ConvectiveCellMerge` folds whichever of them survived into the same banner.
+        // under-warning, but an honest one: the other sources still cover the same storm.
         guard open.allSatisfy(ConvectiveAlert.isPlausible) else { return nil }
 
         let series = r.seriesId ?? "?"

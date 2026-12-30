@@ -57,7 +57,7 @@ struct NRSTPanelView: View {
         if model.presentPosition == nil {
             message(p, "No trusted GPS position — the glide ranking will not run on a fix the map itself would suppress. It resumes automatically.")
         } else if model.nrstBlocked == .noAltitude {
-            message(p, "No GPS altitude — a glide range cannot be computed without one. Ranking resumes as soon as the receiver reports altitude (a 2D-only fix never will).")
+            message(p, Self.noAltitudeNotice(isOld: model.presentPositionIsOld))
         } else if !model.nrstDatabaseAvailable {
             message(p, "Airport database unavailable — this is a data fault, NOT a statement that nothing is reachable. Check Downloads for the navigation data cycle.")
         } else if let assessment = model.nrstAssessment {
@@ -76,6 +76,13 @@ struct NRSTPanelView: View {
         } else {
             message(p, "Computing glide ranking…")
         }
+    }
+
+    /// A lost signal takes the altitude with it, so the altitude is not the fault to name. Pure, so it can be tested.
+    static func noAltitudeNotice(isOld: Bool) -> String {
+        if isOld { return "GPS signal lost. The last position is too old to rank airports from." }
+        return "No GPS altitude — a glide range cannot be computed without one. Ranking resumes as soon as "
+            + "the receiver reports altitude (a 2D-only fix never will)."
     }
 
     private func noticeBar(_ p: Palette, _ text: String) -> some View {

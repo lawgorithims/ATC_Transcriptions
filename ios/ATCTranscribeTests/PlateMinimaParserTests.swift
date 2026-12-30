@@ -172,7 +172,7 @@ final class PlateMinimaParserTests: XCTestCase {
         XCTAssertEqual(PlateMinimaParser.classify("LNAV/ DA"), .baroVNAV)
         XCTAssertEqual(PlateMinimaParser.classify("LP MDA"), .lp)
         XCTAssertEqual(PlateMinimaParser.classify("S-ILS 6 SA CAT II RA"), .ils)
-        XCTAssertEqual(PlateMinimaParser.classify("S-LDA/GS 34"), .localizer)
+        XCTAssertEqual(PlateMinimaParser.classify("S-LDA/GS 34"), .ldaGS)
         XCTAssertEqual(PlateMinimaParser.classify("RNP 0.30 DA"), .rnpAR)
     }
 
@@ -303,5 +303,196 @@ final class PlateMinimaParserTests: XCTestCase {
         let out = PlateMinimaParser.reconcile(groups, header: header)
         XCTAssertEqual(out.count, 1)
         XCTAssertEqual(out.first?.text, "218/18200(200-12)")
+    }
+
+    // MARK: real plates, cycle 2613, as PDFKit returns them
+
+    /// `478.0 CATEGORY@134-163 | A@189-193`: a height on the page, then each run of text and its left and right edge.
+    private func plate(_ lines: [String], prose: String) -> PlateMinimaParser.Result {
+        let words = lines.flatMap { line -> [PlateWord] in
+            let head = line.split(separator: " ", maxSplits: 1).map(String.init)
+            guard head.count == 2, let y = Double(head[0]) else { return [] }
+            return head[1].components(separatedBy: " | ").compactMap { item in
+                guard let at = item.lastIndex(of: "@") else { return nil }
+                let edges = item[item.index(after: at)...].split(separator: "-").compactMap { Double($0) }
+                guard edges.count == 2 else { return nil }
+                return word(String(item[..<at]), edges[0], edges[1], y, pitch: 4)
+            }
+        }
+        return PlateMinimaParser.parse(words: words, notesText: prose, airport: "K", approachName: "T", cycle: "2613")
+    }
+
+    /// 00257IL27, Miami. The 560 needs TINKE. Without it the plate prints 1300, and 560 was shown as plain S-LOC 27.
+    func testMinimumsUnderAFixHeadingAreNotTheMainTable() {
+        let r = plate(["478.0 CATEGORY@134-163 | A@189-193 | B@241-245 | C@291-295 | D@341-345",
+                       "492.5 S-ILS27*@134-164 | 209/24@240-266 | 200(200-12)@272-310",
+                       "508.2 1300/40@178-209 | 1300/55@227-258",
+                       "515.2 S-LOC@135-154 | 27@156-163 | 1291(1300-34)@172-216 | 1291(1300-1)@222-265 | 1300-3@284-308 | 1291(1300-3)@314-356",
+                       "529.2 TINKEFIX@155-184 | MINIMUMS(DUALVORRECEIVERSORRADARREQUIRED)@187-355",
+                       "545.2 180@118-130 | S-LOC27@135-164 | 560/24@186-213 | 551(600-12)@216-254 | 560/60@277-303 | 551(600-114)@309-350"],
+                      prose: "TDZE 9 S-ILS 27* 209/24 S-LOC 27 1300/40 TINKE FIX MINIMUMS (DUAL VOR RECEIVERS OR RADAR REQUIRED) S-LOC 27 560/24")
+        XCTAssertEqual(r.minima?.rows.map(\.name), ["S-ILS 27 *"])
+        let block = r.minima?.conditionals.first
+        XCTAssertEqual(block?.heading, "TINKE FIX MINIMUMS (DUAL VOR RECEIVERS OR RADAR REQUIRED)")
+        XCTAssertEqual(block?.rows.first?.values[.a]?.altitudeFtMSL, 560)
+        XCTAssertFalse(r.refusals.isEmpty, "the 1300 line could not be read, and that is said")
+    }
+
+    /// 00289IL13, LaGuardia: 500 needs COROR, 800 without it. There was no notice at all.
+    func testAFixHeadingWithNoOtherWordsIsACondition() {
+        let r = plate(["467.3 CATEGORY@23-55 | A@84-89 | B@134-139 | C@183-188 | D@233-238",
+                       "476.3 S-ILS13@26-50 | 212/18@128-154 | 200(200-12)@161-199",
+                       "489.3 S-LOC@26-44 | 13@47-54 | 78880(08/020-412)@68-105 | 78880(08/040-034)@118-154 | 8@174-177 | 0@179-182 | 0-134@184-200 | 788(800-134)@212-247",
+                       "518.6 CORORFIX@108-139 | MINIMUMS@141-172",
+                       "532.6 S-LOC13@26-55 | 500/24@78-105 | 488(500-12)@108-146 | 500/50@174-201 | 488(500-1)@209-245"],
+                      prose: "TDZE 12 S-ILS 13 S-LOC 13 COROR FIX MINIMUMS S-LOC 13 500/24")
+        XCTAssertEqual(r.minima?.rows.map(\.label), ["S-ILS 13"])
+        XCTAssertEqual(r.minima?.conditionals.first?.rows.first?.values[.a]?.altitudeFtMSL, 500)
+        XCTAssertTrue(r.refusals.contains { $0.hasPrefix("A line of minima could not be read") }, "\(r.refusals)")
+    }
+
+    /// 00561IL1R. Seven characters, starting right of the first column.
+    func testAShortHeadingIsACondition() {
+        let r = plate(["452.3 CATEGORY@22-55 | A@83-88 | B@121-126 | C@160-165 | D@198-203 | E@237-242",
+                       "472.8 S-LOC1R**@22-57 | 640/24@70-94 | 375@98-110 | (400-½)@113-139 | 640/35@156-180 | 375@194-206 | (400-⅝)@219-245",
+                       "505.8 NON-DME@124-155",
+                       "514.8 S-LOC@22-40 | 1R****@42-63 | 720/24@70-93 | 455@98-109 | (500-½)@113-139 | 720/45@156-180 | 455@194-206 | (500-⅞)@219-245"],
+                      prose: "TDZE 265 S-LOC 1R** NON-DME S-LOC 1R****")
+        XCTAssertEqual(r.minima?.rows.map(\.name), ["S-LOC 1R **"])
+        XCTAssertEqual(r.minima?.conditionals.first?.heading, "NON-DME")
+        XCTAssertEqual(r.minima?.conditionals.first?.rows.map(\.name), ["S-LOC 1R ****"])
+    }
+
+    /// 05860IZLZ18: the heading was read into the line above it, so the 400 below looked unconditional.
+    func testAHeadingLostInAnotherLineWithholdsTheTable() {
+        let r = plate(["467.3 CATEGORY@23-55 | A@84-89 | B@134-139 | C@183-188 | D@233-238",
+                       "505.0 CIRCLINGWU5DG2U0-FI1X4M9I7NI(M50U0M-S1()DUA4L957V2O(50R0@25-240",
+                       "532.6 S-LOC18@26-55 | 400/24@78-105 | 377(400-12)@108-146 | 400/50@174-201 | 377(400-1)@209-245"],
+                      prose: "TDZE 23 CIRCLING WUDGU FIX MINIMUMS (DUAL VOR RECEIVERS REQUIRED) S-LOC 18 400/24")
+        XCTAssertNil(r.minima)
+        XCTAssertTrue(r.refusals.contains { $0.contains("could not be placed") }, "\(r.refusals)")
+    }
+
+    /// 05475R31, Blacksburg: 2740-1¾ for Category C arrived as `2740-14` and was shown as ¼ mile.
+    func testACellThatDoesNotRepeatItsFiguresIsWithheld() {
+        let r = plate(["483.1 CATEGORY@135-167 | A@194-198 | B@245-249 | C@294-298 | D@343-347",
+                       "495.4 LPV@135-146 | DA@161-170 | 2412-78@213-242 | 292(300-78)@250-290 | NA@339-348",
+                       "528.6 LNAV@135-153 | MDA@156-170 | 2740-1@191-217 | 620(700-1)@222-261 | 2740-14@281-312 | NA@339-348"],
+                      prose: "TDZE 2120 Apt Elev 2132 LPV DA LNAV MDA")
+        XCTAssertEqual(r.minima?.rows.map(\.kind), [.lpv])
+        XCTAssertTrue(r.refusals.contains { $0.contains("could not confirm") }, "\(r.refusals)")
+    }
+
+    /// 00252R9L: 1⅜ arrived as `318`, in the cell and in its parentheses.
+    func testThreeAndAnEighthMilesIsNotAPublishedVisibility() {
+        let r = plate(["482.3 CATEGORY@23-54 | A@84-88 | B@134-138 | C@183-187 | D@233-237",
+                       "495.5 LPV@23-35 | DA@46-55 | 283-34@126-149 | 250(300-34)@156-194",
+                       "529.0 LNAV@22-39 | MDA@43-57 | 480-1@79-100 | 447(500-1)@107-143 | 480-318@172-197 | 447(500-318)@206-248"],
+                      prose: "TDZE 33 LPV DA LNAV MDA")
+        XCTAssertEqual(r.minima?.rows.map(\.kind), [.lpv])
+        XCTAssertFalse(r.refusals.isEmpty)
+    }
+
+    /// 00001R17L, Abilene: circling is printed and none of it could be read. Nothing said so.
+    func testALineOfGarbledNumbersIsReported() {
+        let r = plate(["483.8 CATEGORY@25-54 | A@79-83 | B@120-124 | C@159-163 | D@197-201 | E@237-241",
+                       "495.6 LPV@23-35 | DA@49-58 | 2041-34@128-155 | 250(300-34)@161-199",
+                       "547.8 CIRCLING@23-50 | 44292(4500-01-1)@64-99 | 52293(2600-0-11)@104-139 | 62294(2700-0-131344)66294(6700-02-2)@141-218 | 82296(2900-03-3)@223-258",
+                       "563.1 ABILENE,TEXAS@20-65"],
+                      prose: "TDZE 1791 LPV DA CIRCLING")
+        XCTAssertEqual(r.minima?.rows.count, 1)
+        XCTAssertEqual(r.refusals, ["A line of minima could not be read — read it on the chart."])
+    }
+
+    /// Numbers alone under the columns are the top half of a line, 09194R11. The title under the table is not a line.
+    func testNumbersWithNoLabelAreReportedAndTheTitleIsNot() {
+        let table = ["464.9 CATEGORY@25-56 | A@84-88 | B@134-138 | C@183-187 | D@232-236",
+                     "478.4 LPV@24-35 | DA#@46-59 | 5104-1@130-155 | 250(300-1)@158-194"]
+        let cut = plate(table + ["530.4 5500-1@74-100 | 5520-1@124-149"], prose: "TDZE 4854")
+        XCTAssertFalse(cut.refusals.isEmpty)
+        let titled = plate(table + ["500.4 MADISON@74-100 | RNAV(GPS)RWY27@124-190"], prose: "TDZE 4854")
+        XCTAssertEqual(titled.refusals, [])
+        XCTAssertEqual(titled.minima?.rows.first?.name, "LPV DA #")
+    }
+
+    /// 06424IL27: a CIRCLING line is printed below the part of the page that is read.
+    func testATableThatRunsPastTheScanIsReported() {
+        let r = plate(["464.8 CATEGORY@136-165 | A@196-200 | B@247-251 | C@295-299 | D@345-349",
+                       "473.8 S-ILS27@138-163 | 1211-34@238-265 | 200(200-34)@269-307",
+                       "517.3 CUMAVFIXMINIMUMS@218-287",
+                       "529.8 S-LOC27@138-167 | 1480-34@188-215 | 469(500-34)@221-258 | 1480-118@280-311 | 469(500-118)@319-360"],
+                      prose: "TDZE 1011 S-ILS 27 CUMAV FIX MINIMUMS S-LOC 27")
+        XCTAssertTrue(r.refusals.contains { $0.contains("last lines may be missing") }, "\(r.refusals)")
+        XCTAssertEqual(r.minima?.conditionals.first?.isIncomplete, true)
+    }
+
+    /// 00570R14 prints 1655 and the read gave 6155, in agreement with nothing else on the page.
+    func testAnAltitudeThatDoesNotMatchTheElevationIsWithheld() {
+        func r(_ alt: String) -> PlateMinimaParser.Result {
+            plate(["491.1 CATEGORY@138-168 | A@196-200 | B@246-250 | C@295-299 | D@345-349",
+                   "500.3 LPV@136-148 | DA@160-168 | \(alt)-138@246-266 | 507(500-138)@271-311"],
+                  prose: "TDZE 1148 Apt Elev 1203")
+        }
+        XCTAssertEqual(r("1655").minima?.rows.first?.values[.d]?.altitudeFtMSL, 1_655)
+        XCTAssertNil(r("6155").minima)
+        XCTAssertTrue(r("6155").refusals.contains { $0.contains("do not agree") })
+    }
+
+    /// 00015IL6: the reader missed the `*` beside S-ILS 6. The page's text has it.
+    func testAMarkTheReaderMissedIsTakenFromThePageText() {
+        let r = plate(["508.7 CATEGORY@23-54 | A@84-88 | B@134-138 | C@183-187 | D@232-236",
+                       "517.2 S-ILS6@26-46 | 594/24@128-154 | 200(2001-2)@157-195",
+                       "530.4 S-LOC6@25-50 | 920/24@78-105 | 526(600-12)@108-146 | 920/55@179-206 | 526(600-1)@209-245"],
+                      prose: "* RVR 1800 authorized TDZE 394 CATEGORY A B C D S-ILS 6  * 31 REIL Rwys 24 and 31 S-LOC 6 920/55 526 (600-1)")
+        XCTAssertEqual(r.minima?.rows.map(\.name), ["S-ILS 6 *", "S-LOC 6"])
+    }
+
+    /// Two lines of one name in one table differ by something that was not read.
+    func testTwoLinesOfOneNameAreBothWithheld() {
+        let r = plate(["508.7 CATEGORY@23-54 | A@84-88 | B@134-138 | C@183-187 | D@232-236",
+                       "517.2 S-ILS6@26-46 | 594/24@128-154 | 200(200-12)@157-195",
+                       "530.4 S-LOC6@25-50 | 920/24@128-154 | 526(600-12)@157-195",
+                       "540.4 S-LOC6@25-50 | 720/24@128-154 | 326(400-12)@157-195"], prose: "TDZE 394 S-ILS 6 S-LOC 6")
+        XCTAssertEqual(r.minima?.rows.map(\.kind), [.ils])
+        XCTAssertTrue(r.refusals.contains { $0.contains("more than once") })
+    }
+
+    /// 00349LDAY6: with a glideslope an LDA has a DA. It was shown as an MDA to level at.
+    func testAnLDAWithAGlideslopeHasADecisionAltitude() {
+        let r = plate(["499.5 CATEGORY@23-54 | A@84-88 | B@134-138 | C@183-187 | D@233-237",
+                       "514.2 S-LDA/GS6@23-57 | 1857-2@128-153 | 682(700-2)@159-195",
+                       "531.0 S-LDA6@25-49 | 1880-1@81-106 | 705(800-1)@111-146 | 1880-2@180-205 | 705(800-2)@209-245"],
+                      prose: "TDZE 1175 S-LDA/GS 6 S-LDA 6")
+        XCTAssertEqual(r.minima?.rows.map(\.kind), [.ldaGS, .localizer])
+        XCTAssertEqual(r.minima?.rows.map(\.kind.usesDecisionAltitude), [true, false])
+    }
+
+    /// 00588IL15, Butte: S-ILS 15* 5778 could not be read, and its mark was put on the plain line, 6280.
+    func testAMarkIsNotTakenFromAnotherLineOfTheSameName() {
+        let r = plate(["487.6 CATEGORY@23-54 | A@84-88 | B@134-138 | C@183-187 | D@232-236",
+                       "498.9 S-ILS15@26-50 | 6280-178@128-154 | 757(800-178)@157-195"],
+                      prose: "TDZE 5523 CATEGORY A B C D S-ILS 15* 11 5778- 255 (300- ) S-ILS 15 77 6280-1 757 (800-1 )")
+        XCTAssertEqual(r.minima?.rows.map(\.name), ["S-ILS 15"])
+        XCTAssertEqual(r.minima?.rows.first?.values[.a]?.altitudeFtMSL, 6_280)
+        // The plain line in the page text is not this one, so this line may be the marked one.
+        let other = plate(["487.6 CATEGORY@23-54 | A@84-88 | B@134-138 | C@183-187 | D@232-236",
+                           "498.9 S-ILS15@26-50 | 5778-12@128-154 | 255(300-12)@157-195"],
+                          prose: "TDZE 5523 S-ILS 15* 11 5778- 255 (300- ) S-ILS 15 77 6280-1 757 (800-1 )")
+        XCTAssertEqual(other.minima?.rows.map(\.name), ["S-ILS 15 *"])
+    }
+
+    /// 09434R19, Richfield: the C heading came out joined to the line under it, and C was shown as not published.
+    func testAColumnHeadingThatWasLostIsNotAnUnpublishedCategory() {
+        let lost = plate(["470.2 CATEGORY@24-52 | A@84-87 | B@134-137 | 588C0-134@170-200 | D@232-236",
+                          "481.5 LP@22-30 | MDA*@42-59 | 5880-1@80-105 | 594(600-1)@109-145 | 594(600-134)@166-207 | NA@230-239"],
+                         prose: "TDZE 5286 LP MDA* 5880-1")
+        XCTAssertEqual(lost.minima?.publishedCategories, [.a, .b])
+        XCTAssertEqual(lost.minima?.unreadCategories, [.c, .d, .e])
+        XCTAssertTrue(lost.refusals.contains { $0.contains("category column") }, "\(lost.refusals)")
+        XCTAssertTrue(lost.minima?.missingText(for: .c).contains("could not be read") ?? false)
+        let whole = plate(["470.2 CATEGORY@24-52 | A@84-87 | B@134-137 | C@183-187 | D@232-236",
+                           "481.5 LP@22-30 | MDA@42-55 | 5880-1@130-155 | 594(600-1)@158-194"], prose: "TDZE 5286 LP MDA 5880-1")
+        XCTAssertEqual(whole.minima?.unreadCategories, [])
+        XCTAssertEqual(whole.minima?.missingText(for: .e), "No published minima for this line and category.")
     }
 }

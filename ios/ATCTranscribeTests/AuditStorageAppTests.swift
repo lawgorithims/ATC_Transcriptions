@@ -134,6 +134,28 @@ import XCTest
         XCTAssertEqual(model.pendingLoggedFlight?.id, reviewed.id)
     }
 
+    /// A flight whose file will not open at launch and will by the first tap on REC. That tap showed nothing at all.
+    func testAFlightThatOpensAtTheFirstTapIsOfferedByThatTap() throws {
+        let (first, reviewed) = try recordingModel()
+        _ = first.flightRecorder.stopRecording()
+        let pending = recorderDir.appendingPathComponent("flight_recorder_pending_v1.json")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: pending.path)
+        let model = AppModel(flightRecorder: FlightRecorder(directory: recorderDir), logbook: Logbook(directory: book))
+        XCTAssertNil(model.heldFlight, "it does not open yet")
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: pending.path)
+
+        model.toggleFlightRecording()
+
+        XCTAssertFalse(model.isRecording)
+        XCTAssertNotNil(model.pendingLoggedFlight, "the save sheet opens on this tap")
+        XCTAssertEqual(model.pendingLoggedFlight?.startedAt, reviewed.startedAt)
+        model.discardFlight()
+        model.toggleFlightRecording()
+        XCTAssertTrue(model.isRecording, "and the next tap records")
+        XCTAssertNil(model.pendingLoggedFlight)
+        model.discardFlight()
+    }
+
     private func lockRecorder(_ on: Bool) {
         try? FileManager.default.setAttributes([.posixPermissions: on ? 0o555 : 0o755], ofItemAtPath: recorderDir.path)
     }

@@ -163,6 +163,9 @@ final class FixVerificationTests: XCTestCase {
         XCTAssertTrue(AppModel.minimaKindApplies(.rnpAR, toApproachNamed: "RNAV (RNP) Z RWY 27"))
         XCTAssertTrue(AppModel.minimaKindApplies(.ndb, toApproachNamed: "NDB RWY 03"))
         XCTAssertFalse(AppModel.minimaKindApplies(.ils, toApproachNamed: "NDB RWY 03"))
+        // The name does not say whether the glideslope is used, so the higher LDA line is the one quoted.
+        XCTAssertFalse(AppModel.minimaKindApplies(.ldaGS, toApproachNamed: "LDA RWY 06"))
+        XCTAssertTrue(AppModel.minimaKindApplies(.localizer, toApproachNamed: "LDA RWY 06"))
     }
 
     func testCirclingAndSidestepAreNeverTheStraightInAnswer() {

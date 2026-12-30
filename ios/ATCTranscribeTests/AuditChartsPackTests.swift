@@ -13,7 +13,7 @@ final class AuditChartsPackTests: XCTestCase {
     /// Stands in for the chart server. Files are held back until `open`, or fail with `error`.
     private final class Host: @unchecked Sendable {
         private let lock = NSLock()
-        private var _asked: [String] = [], _open: Set<String> = [], _error: Error?, _list: Data?, _lists = 0
+        private var _asked: [String] = [], _open: Set<String> = [], _error: Error?, _list: Data?, _lists = 0, _listHeld = false
         let body: Data, dir: URL
         init(body: Data, dir: URL) { self.body = body; self.dir = dir }
         private func with<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
@@ -23,9 +23,11 @@ final class AuditChartsPackTests: XCTestCase {
         /// The chart list, for a library that asks for it again. None until it is set.
         func publish(_ list: Data) { with { _list = list } }
         var lists: Int { with { _lists } }
+        func holdList(_ on: Bool) { with { _listHeld = on } }
         func get(_ url: URL) async throws -> (URL, URLResponse) {
             if url == ChartCatalog.url {
                 guard let list = with({ _lists += 1; return _list }) else { throw URLError(.cannotConnectToHost) }
+                for _ in 0..<500 where with({ _listHeld }) { try await Task.sleep(nanoseconds: 10_000_000) }
                 return try answer(url, list)
             }
             let id = url.deletingPathExtension().lastPathComponent
@@ -217,7 +219,7 @@ final class AuditChartsPackTests: XCTestCase {
 
     /// A busy app must not stop these tests: with their own queue, work on the shared one holds nothing here.
     func testWorkOnTheSharedQueueDoesNotHoldThisLibrary() async throws {
-        let busy = Task { try? await NetworkActivity.shared.run("Someone else", category: .other) { try await Task.sleep(nanoseconds: 3_000_000_000) } }
+        let busy = Task { try? await NetworkActivity.shared.run("Someone else", category: .other, priority: .urgent) { try await Task.sleep(nanoseconds: 3_000_000_000) } }
         await until("busy") { NetworkActivity.shared.jobs.contains { $0.label == "Someone else" && $0.state == .running } }
         defer { NetworkActivity.shared.jobs.filter { $0.label == "Someone else" }.forEach { NetworkActivity.shared.cancel($0.id) } }
         library.adoptServer(try list(day(-10).name), live: true)
@@ -368,6 +370,28 @@ final class AuditChartsPackTests: XCTestCase {
         XCTAssertNotNil(got, "the server's list has this file's size")
         XCTAssertEqual(host.asked, ["West_SEC"], "one download, not two")
         XCTAssertEqual(host.lists, 1)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: incoming.path), [])
+    }
+
+    /// Two packs finish while the new list is still on its way: both wait for it.
+    func testTwoRepublishedPacksShareOneListRequest() async throws {
+        let now = day(-10).name
+        library.adoptServer(try list(now, bytes: 99), live: true)
+        host.publish(listJSON(now)); host.holdList(true)
+        let w = try entry(0), e = try entry(1)
+        let first = Task { await self.library.ensureOnDisk(w) }, second = Task { await self.library.ensureOnDisk(e) }
+        host.open("West_SEC")
+        await until("the list is asked for") { self.host.lists == 1 }
+        host.open("East_SEC")
+        try await Task.sleep(nanoseconds: 300_000_000)             // East arrives, and is checked
+        host.holdList(false)
+        let got = await (first.value, second.value)
+        XCTAssertNotNil(got.0)
+        XCTAssertNotNil(got.1, "the right file, thrown away because it was checked against the old list")
+        XCTAssertEqual(host.lists, 1)
+        let again = await library.ensureOnDisk(e)
+        XCTAssertNotNil(again)
+        XCTAssertEqual(host.asked.sorted(), ["East_SEC", "West_SEC"], "each pack is downloaded once")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: incoming.path), [])
     }
 

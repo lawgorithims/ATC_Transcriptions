@@ -162,6 +162,39 @@ final class AuditPositionTests: XCTestCase {
         XCTAssertTrue(m.isAircraftMoving)
     }
 
+    // MARK: a faked position is refused to an airplane that was flying a moment ago
+
+    func testDeskToolsStayLockedRightAfterComingBackInFlight() {
+        let m = AppModel()
+        XCTAssertFalse(m.isRealAircraftMoving)
+        deliver(location(speed: 60), to: m.deviceLocation)
+        m.deviceLocation.stop()                                 // the app left the screen; no fix since
+        XCTAssertNil(m.deviceLocation.lastFix)
+        XCTAssertTrue(m.isRealAircraftMoving)
+        deliver(location(speed: 0), to: m.deviceLocation)
+        XCTAssertFalse(m.isRealAircraftMoving)
+        // A tool must not lock itself out over the airplane it is faking.
+        m.deviceLocation.holdSimulation(at: Coord(lat: 42, lon: -71), altitudeFtMSL: 5000, groundSpeedKt: 90)
+        XCTAssertTrue(m.isAircraftMoving)
+        XCTAssertFalse(m.isRealAircraftMoving)
+        m.deviceLocation.stopSimulation()
+    }
+
+    func testTheSimulatorRefusesRightAfterComingBackInFlight() throws {
+        let diagnostics = UserDefaults.standard.object(forKey: "atc.diagnosticsEnabled")
+        defer { UserDefaults.standard.set(diagnostics, forKey: "atc.diagnosticsEnabled") }
+        let m = AppModel()
+        m.diagnosticsEnabled = true
+        if let approach = CIFP.approaches(airport: "KBED").first(where: { $0.ident == "R23" }) {
+            m.activateApproach(approach, entry: .vectors)
+        }
+        try XCTSkipIf(m.approachProfile == nil, "no approach to fly in this nav cycle")
+        XCTAssertNil(m.simulatorRefusal(), "nothing has ever moved")
+        deliver(location(speed: 60), to: m.deviceLocation)
+        m.deviceLocation.stop()
+        XCTAssertEqual(m.simulatorRefusal(), .moving)
+    }
+
     // MARK: position-2 — accuracy on the ramp
 
     func testAParkedIPadFollowsItsAccuracy() {
@@ -208,6 +241,13 @@ final class AuditPositionTests: XCTestCase {
         XCTAssertTrue(lost.hasPrefix("GPS signal lost"), lost)
         XCTAssertTrue(LandableGroundPanelView.missingFixNotice(hasPosition: true, isOld: false).contains("no altitude"))
         XCTAssertTrue(LandableGroundPanelView.missingFixNotice(hasPosition: false, isOld: false).hasPrefix("No trusted"))
+    }
+
+    func testTheNearestAirportPanelNamesALostSignal() {
+        let lost = NRSTPanelView.noAltitudeNotice(isOld: true)
+        XCTAssertTrue(lost.hasPrefix("GPS signal lost"), lost)
+        XCTAssertFalse(lost.contains("altitude"), lost)
+        XCTAssertTrue(NRSTPanelView.noAltitudeNotice(isOld: false).hasPrefix("No GPS altitude"))
     }
 
     func testTheModelStopsReportingAndRecordingAStaleFix() {

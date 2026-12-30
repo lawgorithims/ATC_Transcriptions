@@ -171,6 +171,7 @@ struct PlateMinima: Equatable {
     enum Kind: Equatable {
         case ils, lpv, gls, rnpAR          // decision altitude
         case baroVNAV                      // decision altitude, temperature-limited
+        case ldaGS                         // decision altitude: an LDA with a glideslope
         case localizer, lnav, lp, vor, ndb, gps   // minimum descent altitude
         case circling
         case sidestep
@@ -180,7 +181,7 @@ struct PlateMinima: Equatable {
         /// it levels at. `ApproachProfile` draws these two shapes differently for the same reason.
         var usesDecisionAltitude: Bool {
             switch self {
-            case .ils, .lpv, .gls, .rnpAR, .baroVNAV: return true
+            case .ils, .lpv, .gls, .rnpAR, .baroVNAV, .ldaGS: return true
             default: return false
             }
         }
@@ -192,6 +193,7 @@ struct PlateMinima: Equatable {
             case .rnpAR: return "RNP"
             case .baroVNAV: return "LNAV/VNAV"
             case .localizer: return "LOC"
+            case .ldaGS: return "LDA/GS"
             case .lnav: return "LNAV"
             case .lp: return "LP"
             case .vor: return "VOR"
@@ -216,7 +218,16 @@ struct PlateMinima: Equatable {
         let hasInopAsterisk: Bool
         /// Page y of the row, used to order rows and to attach them to a conditional block.
         let pageY: Double
+        /// `*`, `#`, `**` and the like, printed on this line. Each one sends the pilot to a note that says when the
+        /// line may be used, so a marked line is never shown without its mark.
+        var marks: String = ""
 
+        /// The label with its marks, the form to show beside a number.
+        var name: String {
+            let shown = marks.isEmpty && hasInopAsterisk ? "*" : marks
+            return shown.isEmpty || label.hasSuffix(shown) ? label : "\(label) \(shown)"
+        }
+        var isMarked: Bool { hasInopAsterisk || !marks.isEmpty }
         var id: String { "\(label)#\(Int(pageY * 10))" }
         var categories: [Category] { Category.allCases.filter { values[$0] != nil } }
     }
@@ -228,6 +239,8 @@ struct PlateMinima: Equatable {
         /// A yes/no question built from the heading, for the toggle.
         let question: String
         let rows: [Row]
+        /// A line printed in this block could not be read. The main table's figure must not stand in for it.
+        var isIncomplete = false
         var id: String { heading }
     }
 
@@ -245,6 +258,15 @@ struct PlateMinima: Equatable {
     let amendment: String?
     /// Chart cycle the PDF was cached under.
     let cycle: String
+    /// Columns of the table whose heading could not be read. The plate may well publish them.
+    var unreadCategories: Set<Category> = []
+
+    /// What to say when a line has no figure for a category.
+    func missingText(for category: Category) -> String {
+        unreadCategories.contains(category)
+            ? "The Category \(category.rawValue) column could not be read. Use the plate."
+            : "No published minima for this line and category."
+    }
 
     var isEmpty: Bool { rows.isEmpty }
 

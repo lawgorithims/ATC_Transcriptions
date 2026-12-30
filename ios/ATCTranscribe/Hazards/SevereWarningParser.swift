@@ -15,8 +15,8 @@ import Foundation
 ///
 /// **No tops.** Nothing in the CAP product states an echo top, so `topsFtMSL` is nil and the vertical
 /// gate reads `.topsUnknown` — which alerts at every altitude. For a *severe* thunderstorm that is the
-/// right default (tops are routinely in the 40s), and where MRMS is also running, `ConvectiveCellMerge`
-/// fills in a measured top for the same storm.
+/// right default (tops are routinely in the 40s). Where MRMS is also running, the
+/// measured echo is shown beside the warning; it does not set a top for the whole warning.
 ///
 /// # The field that would have inverted the alert
 ///

@@ -61,6 +61,7 @@ struct MinimaRankingView: View {
     struct Entry: Identifiable {
         let procedure: AirportProcedure
         let solution: MinimaSolver.Solution
+        let mayBeHigher: Bool
         var id: String { procedure.pdf }
     }
 
@@ -68,9 +69,9 @@ struct MinimaRankingView: View {
     private var ranked: [Entry] {
         var out: [Entry] = []
         for proc in procedures.prefix(Self.maxRanked) {           // bounded (rule 2)
-            guard let m = store.result(for: proc)?.minima else { continue }
+            guard let result = store.result(for: proc), let m = result.minima else { continue }
             var best: MinimaSolver.Solution?
-            for line in MinimaSolver.availableLines(m).prefix(16) {   // bounded (rule 2)
+            for line in MinimaSolver.unrestrictedLines(m).prefix(16) {   // bounded (rule 2)
                 var r = MinimaSolver.Request(category: category, kind: line.kind, lineIndex: line.index)
                 r.temperatureC = nil
                 guard let s = MinimaSolver.solve(m, request: r), s.isUsable else { continue }
@@ -79,7 +80,9 @@ struct MinimaRankingView: View {
                 if let b = best, (b.altitudeFtMSL ?? .max) <= (s.altitudeFtMSL ?? .max) { continue }
                 best = s
             }
-            if let b = best { out.append(Entry(procedure: proc, solution: b)) }
+            guard let best else { continue }
+            out.append(Entry(procedure: proc, solution: best,
+                             mayBeHigher: MinimaSolver.mayBeHigher(best, category: category, in: result)))
         }
         // Ties break on the other figure, because they are not really ties: of two approaches that both
         // get you to 216 ft, the one that needs RVR 1800 rather than RVR 4000 is plainly the better
@@ -102,7 +105,8 @@ struct MinimaRankingView: View {
             if store.isLoading(proc) { out.append((proc, "reading…")); continue }
             guard let result = store.result(for: proc) else { out.append((proc, "not downloaded")); continue }
             if result.minima == nil { out.append((proc, "minima could not be read")); continue }
-            out.append((proc, "nothing published for Category \(category.rawValue)"))
+            out.append((proc, result.refusals.isEmpty ? "nothing published for Category \(category.rawValue)"
+                                                      : "some lines could not be read"))
         }
         return out
     }
@@ -144,6 +148,12 @@ struct MinimaRankingView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(e.procedure.name).font(.dsLabel).foregroundStyle(p.text).lineLimit(1)
                     Text(e.solution.label).font(.dsLabelS).foregroundStyle(p.textDim)
+                    if e.mayBeHigher {
+                        Text("Minimums \(MinimaSolver.mayBeHigherText)").font(.dsLabelS).foregroundStyle(p.warn)
+                    }
+                    if e.solution.needsApproval {
+                        Text("Special authorization required").font(.dsLabelS).foregroundStyle(p.warn)
+                    }
                 }
                 Spacer(minLength: 6)
                 VStack(alignment: .trailing, spacing: 1) {
@@ -176,7 +186,7 @@ struct MinimaRankingView: View {
     }
 
     private var footnote: some View {
-        Text("Ranked on the lowest line each approach publishes for the selected category, as printed — before any inoperative-component or altimeter adjustment. Open an approach to apply today's conditions.")
+        Text("Ranked on the lowest line each approach publishes for the selected category, as printed — before any inoperative-component or altimeter adjustment. A line that needs a note marked * or # is passed over when the plate has one without. A line that could not be read is not counted. Open an approach to apply today's conditions.")
             .font(.system(size: 9)).foregroundStyle(p.textDim)
             .fixedSize(horizontal: false, vertical: true)
     }

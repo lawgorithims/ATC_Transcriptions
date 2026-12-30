@@ -3398,17 +3398,17 @@ final class AppModel: ObservableObject {
             guard !ApproachActivation.matchPlate(plateName: chart.name, runway: appr.runway,
                                                  candidates: [(ident: appr.ident, name: appr.name,
                                                                runway: appr.runway)]).isEmpty,
-                  let m = minima.result(for: chart)?.minima else { continue }
-            let mine = m.rows.filter { Self.minimaKindApplies($0.kind, toApproachNamed: appr.name) }
+                  let read = minima.result(for: chart), let m = read.minima else { continue }
             // The LOWEST category the chart publishes, named — not an assumed one. A pilot whose
             // aircraft is a higher category sees which figure they are looking at and can open the
             // Minima panel, which is still the authority.
-            if let row = mine.first,
-               let cat = PlateMinima.Category.allCases.first(where: { row.values[$0]?.altitudeFtMSL != nil }),
-               let alt = row.values[cat]?.altitudeFtMSL {
+            // The line's own label goes with it, so its RNP value and any * or # stay beside the figure.
+            if let (cat, line) = MinimaSolver.briefLine(m, applies: { Self.minimaKindApplies($0, toApproachNamed: appr.name) }),
+               let alt = line.altitudeFtMSL {
+                let higher = MinimaSolver.mayBeHigher(line, category: cat, in: read)
                 minimum = ApproachBrief.Minimum(category: cat, altitudeFtMSL: alt,
-                                                isDecisionAltitude: row.kind.usesDecisionAltitude,
-                                                lineLabel: row.kind.shortLabel)
+                                                isDecisionAltitude: line.usesDecisionAltitude,
+                                                lineLabel: line.label + (higher ? " (\(MinimaSolver.mayBeHigherText))" : ""))
             }
             break
         }
@@ -3486,6 +3486,8 @@ final class AppModel: ObservableObject {
             return n.contains("ILS") || n.contains("GLS") || n.contains("JPALS")
         case .localizer:
             return n.contains("LOC") || n.contains("LDA") || n.contains("SDF")
+        case .ldaGS:
+            return false                                   // the name does not say the glideslope is used
         case .lpv, .baroVNAV, .lnav, .lp, .gps:
             return n.contains("RNAV") || n.contains("GPS")
         case .rnpAR:
@@ -3556,9 +3558,7 @@ final class AppModel: ObservableObject {
         guard let profile = approachProfile else { return .noApproach }
         if trustedStratuxOwnship != nil { return .stratuxConnected }
         if flightRecorder.isRecording { return .recording }
-        // The last speed, live or not: an airplane whose GPS just dropped out is still moving.
-        let merged = GPSReadout.merge(stratux: freshStratuxGPS, device: deviceLocation.lastFix)
-        if let gs = merged.groundSpeedKt, gs >= 5 { return .moving }
+        if isAircraftMoving { return .moving }
         let threshold = activeApproach.flatMap { Self.landingThreshold(airport: $0.airport, runway: $0.runway) }
         guard ApproachSimulator(profile: profile, threshold: threshold?.coord) != nil else { return .notFlyable }
         return nil
@@ -3757,6 +3757,9 @@ final class AppModel: ObservableObject {
         return (gps.groundSpeedKt ?? deviceLocation.lastKnownSpeedKt ?? 0) >= 5
     }
 
+    /// `isAircraftMoving`, not counting an airplane the desk tools are faking.
+    var isRealAircraftMoving: Bool { !deviceLocation.isSimulating && isAircraftMoving }
+
     // MARK: flight recording (REC control + GPS bar read these; the map bridges flightRecorder.$trail)
 
     var isRecording: Bool { flightRecorder.isRecording }
@@ -3946,6 +3949,9 @@ final class AppModel: ObservableObject {
         } else {
             deviceLocation.start()
             flightRecorder.startRecording(aircraftCallsign: selectedAircraft?.callsign)
+            // A waiting flight that would not open at launch can open at this tap. The recorder then refuses to
+            // start, so show that flight: the tap must not look as if it had started a recording.
+            if let held = heldFlight { pendingLoggedFlight = held }
         }
     }
 
@@ -5171,7 +5177,7 @@ final class AppModel: ObservableObject {
             // "Convective SIGMET 7C" should not have it reappear because a radar cell joined it.
             // Reports and radar compete for the same places by distance, so a radar storm overhead is kept.
             let picked = ConvectiveFeed.nearest(bulletins + radar, to: own?.position)
-            let merged = ConvectiveCellMerge.merge(picked.kept)
+            let merged = ConvectiveCellMerge.merge(picked.kept, now: now) { Self.topWindKt($0, winds: winds) }
             let live = merged.filter { !dismissed.contains($0.dismissKey) }
             // No position means nothing to warn against. The storms are still there, so they stay drawn.
             let threats = own.map { o in

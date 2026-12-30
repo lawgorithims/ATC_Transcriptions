@@ -57,6 +57,7 @@ enum MinimaSolver {
 
     struct Solution: Equatable {
         let label: String
+        var kind: PlateMinima.Kind = .other
         let usesDecisionAltitude: Bool
         let altitudeFtMSL: Int?
         let visibility: PlateMinima.Visibility?
@@ -66,6 +67,9 @@ enum MinimaSolver {
         let notAuthorised: String?
         /// Prose from the plate that changes the answer but was not reduced to arithmetic.
         let advisories: [String]
+        var needsApproval = false
+        /// The line carries a `*` or `#`, so its figure holds only under the note the mark points to.
+        var isMarked = false
 
         /// The line may be flown, but the plate's own words have to supply this figure.
         var needsPlateForAltitude: Bool { notAuthorised == nil && altitudeFtMSL == nil }
@@ -103,6 +107,18 @@ enum MinimaSolver {
             advisories.append("This line may be misread: its altitude and height do not agree with the rest of the table. Use the plate.")
         }
 
+        // The block that was asked for has to settle this line by itself. Falling back to the main table, or picking
+        // one of two blocks, could give the lower figure.
+        if let doubt = conditionalDoubt(minima, request: request) {
+            altitude = nil
+            visibility = nil
+            advisories.append(doubt)
+        }
+        if row.isMarked {
+            advisories.append("This line is marked \(row.name.dropFirst(row.label.count).trimmingCharacters(in: .whitespaces)) on the plate. Read that note before you use it.")
+        }
+        if needsApproval(row) { advisories.append("Special authorization required for this line.") }
+
         // Conditional blocks that were answered yes and DID supply a replacement row.
         for c in minima.conditionals.prefix(8) where request.conditionals.contains(c.heading) {
             if c.rows.contains(where: { $0.kind == request.kind }) {
@@ -119,6 +135,10 @@ enum MinimaSolver {
             case .inside: break
             }
         }
+        if request.kind == .baroVNAV, usesOtherAltimeter(minima, request: request),
+           let limit = minima.notes.first(where: PlateNoteParser.isBaroVNAVLimit) {
+            advisories.append(limit.text)
+        }
 
         var w = Working(altitude: altitude, visibility: visibility, notAuthorised: notAuthorised,
                         steps: steps, advisories: advisories)
@@ -132,14 +152,17 @@ enum MinimaSolver {
             }
         }
 
-        return Solution(label: row.label,
+        return Solution(label: row.name,
+                        kind: row.kind,
                         usesDecisionAltitude: request.kind.usesDecisionAltitude,
                         altitudeFtMSL: w.notAuthorised == nil ? w.altitude : nil,
                         visibility: w.notAuthorised == nil ? w.visibility : nil,
                         base: base,
                         steps: w.steps,
                         notAuthorised: w.notAuthorised,
-                        advisories: w.advisories)
+                        advisories: PlateMinimaParser.unique(w.advisories),
+                        needsApproval: needsApproval(row),
+                        isMarked: row.isMarked)
     }
 
     /// The answer while the corrections are being applied.
@@ -201,11 +224,90 @@ enum MinimaSolver {
         return other == 0 || same > other
     }
 
+    /// Why the conditional blocks switched on do not settle this line, or nil when they do.
+    static func conditionalDoubt(_ minima: PlateMinima, request: Request) -> String? {
+        let engaged = minima.conditionals.prefix(8).filter { request.conditionals.contains($0.heading) }   // bounded (rule 2)
+        let supplying = engaged.filter { c in c.rows.contains { $0.kind == request.kind } }
+        if supplying.count > 1 { return "More than one set of minimums covers this line. Use the plate." }
+        guard supplying.isEmpty else { return nil }
+        if engaged.contains(where: \.isIncomplete) {
+            return "The minimums for that condition could not all be read. Use the plate."
+        }
+        // A set for another altimeter setting replaces the whole table. The main figure is for the local setting.
+        guard usesOtherAltimeter(minima, request: request) else { return nil }
+        return "The plate gives no figure for this line with that altimeter setting. Use the plate."
+    }
+
+    /// Is a set of minimums for another altimeter setting switched on?
+    private static func usesOtherAltimeter(_ minima: PlateMinima, request: Request) -> Bool {
+        minima.conditionals.prefix(8).contains {                  // bounded (rule 2)
+            request.conditionals.contains($0.heading) && $0.heading.uppercased().contains("ALTIMETER")
+        }
+    }
+
+    /// Category II, III and special Category I lines, and every RNP AR line, need approval beyond the rating.
+    static func needsApproval(_ row: PlateMinima.Row) -> Bool {
+        if row.kind == .rnpAR { return true }
+        guard row.kind == .ils else { return false }
+        let u = row.label.uppercased()
+        return u.contains("CAT") || u.hasSuffix("RA") || row.values.values.contains { isBelow($0) }
+    }
+    private static func isBelow(_ v: PlateMinima.Value) -> Bool { InopTable.isBelowCategoryI(.ils, v.visibility) }
+
+    /// The lines open to anyone: a line with a note mark or a special approval is left out when the same kind has one
+    /// without. Its lower figure depends on something the app does not know, such as a climb gradient.
+    static func unrestrictedLines(_ minima: PlateMinima) -> [(kind: PlateMinima.Kind, index: Int)] {
+        func isPlain(_ r: PlateMinima.Row) -> Bool { !r.isMarked && (r.kind == .rnpAR || !needsApproval(r)) }
+        return availableLines(minima).filter { line in
+            let same = minima.rows.filter { $0.kind == line.kind }
+            guard line.index < same.count, same.contains(where: isPlain) else { return true }
+            return isPlain(same[line.index])
+        }
+    }
+
+    /// The one line the approach brief quotes: the first kind the approach is flown to, and of that kind the highest
+    /// figure open to anyone. The brief has no room for a condition, so it never quotes the lower line that needs one.
+    static func briefLine(_ minima: PlateMinima,
+                          applies: (PlateMinima.Kind) -> Bool) -> (category: PlateMinima.Category, solution: Solution)? {
+        guard let kind = minima.rows.first(where: { applies($0.kind) })?.kind else { return nil }
+        let rows = minima.rows.filter { $0.kind == kind }
+        guard let category = PlateMinima.Category.allCases.first(where: { c in rows.contains { $0.values[c]?.altitudeFtMSL != nil } })
+        else { return nil }
+        let shown = unrestrictedLines(minima).filter { $0.kind == kind }.prefix(16)      // bounded (rule 2)
+            .compactMap { solve(minima, request: Request(category: category, kind: kind, lineIndex: $0.index)) }
+            .filter(\.isUsable)
+        guard let highest = shown.max(by: { ($0.altitudeFtMSL ?? 0) < ($1.altitudeFtMSL ?? 0) }) else { return nil }
+        return (category, highest)
+    }
+
+    /// Shown beside a figure when `mayBeHigher` is true.
+    static let mayBeHigherText = "can be higher, see plate"
+
+    /// May the plate print a higher figure for the line quoted? A marked line is quoted only when none without a
+    /// mark was read. If anything on the plate could not be read, the higher line may be what is missing.
+    static func mayBeHigher(_ line: Solution, category: PlateMinima.Category,
+                            in result: PlateMinimaParser.Result) -> Bool {
+        guard let minima = result.minima, let altitude = line.altitudeFtMSL else { return false }
+        if line.isMarked, !result.refusals.isEmpty { return true }
+        return hasHigherConditionalLine(minima, kind: line.kind, category: category, than: altitude)
+    }
+
+    /// Does the plate print a higher figure for this kind under a condition, such as another altimeter setting?
+    static func hasHigherConditionalLine(_ minima: PlateMinima, kind: PlateMinima.Kind,
+                                         category: PlateMinima.Category, than altitude: Int) -> Bool {
+        minima.conditionals.prefix(8).contains { c in                                     // bounded (rule 2)
+            c.isIncomplete || c.rows.contains { $0.kind == kind && ($0.values[category]?.altitudeFtMSL ?? 0) > altitude }
+        }
+    }
+
     /// The row to read: a conditional block's version when its condition is engaged, otherwise the base.
     static func row(in minima: PlateMinima, kind: PlateMinima.Kind, lineIndex: Int = 0,
                     conditionals: Set<String>) -> PlateMinima.Row? {
         for c in minima.conditionals.prefix(8) where conditionals.contains(c.heading) {
             let matches = c.rows.filter { $0.kind == kind }
+            let base = minima.rows.filter { $0.kind == kind }
+            let name = lineIndex < base.count ? base[lineIndex].name : nil
+            if let same = matches.first(where: { $0.name == name }) { return same }
             if !matches.isEmpty { return matches[min(lineIndex, matches.count - 1)] }
         }
         let matches = minima.rows.filter { $0.kind == kind }

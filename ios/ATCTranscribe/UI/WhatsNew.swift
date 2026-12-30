@@ -36,6 +36,30 @@ enum WhatsNew {
     /// need not be contiguous" is for.
     static let releaseNotes: [ReleaseNote] = [
         ReleaseNote(
+            build: 121, version: "1.0.1", headline: "Important: approach minimums corrected",
+            highlights: [
+                WhatsNewHighlight(
+                    icon: "exclamationmark.triangle",
+                    title: "Earlier builds could show minimums that were too low",
+                    detail: "On some approach plates, the Minima panel and the approach brief showed the wrong figure. An LNAV/VNAV altitude could be labeled LNAV MDA, minimums that need a certain fix or equipment could appear as the normal ones, and a visibility such as 1\u{00BE} could be read as \u{00BC}. These are corrected. When Obelisk is not sure of a line, it now leaves it out or tells you to use the plate, so you will see that more often. Always check minimums against the plate."),
+                WhatsNewHighlight(
+                    icon: "location.slash",
+                    title: "An old position no longer looks live",
+                    detail: "When GPS stops, or you come back to the app, your last position is no longer shown as current. The GPS bar says No signal, and the aircraft comes off the plate until a new fix arrives."),
+                WhatsNewHighlight(
+                    icon: "cloud.bolt",
+                    title: "The map says when hazard data is missing or old",
+                    detail: "If TFRs, storm reports or radar cannot be updated, what was already loaded stays on the map with a note about what is missing or how old it is. Tornado warnings are now included."),
+                WhatsNewHighlight(
+                    icon: "map",
+                    title: "A faster map, with current overview charts",
+                    detail: "The map opens much sooner. The zoomed-out charts built into the app are from the December 24 cycle, and the map says when one has expired. Changing your route no longer clears the chart you are looking at."),
+                WhatsNewHighlight(
+                    icon: "book.closed",
+                    title: "Safer logbook and notes",
+                    detail: "Saved now means the flight is really stored. If a flight cannot be saved, you can keep it and try again. Open notes save themselves as you write."),
+            ]),
+        ReleaseNote(
             build: 120, version: "1.0.1", headline: "Download your plates again, and fixes to the map, the FAR/AIM and the logbook",
             highlights: [
                 WhatsNewHighlight(

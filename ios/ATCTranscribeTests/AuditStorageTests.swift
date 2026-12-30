@@ -241,6 +241,92 @@ import SQLite3
         XCTAssertEqual(asides("flight_recorder_active_v1").count, 1)
     }
 
+    private func hide(_ url: URL, _ on: Bool) throws {
+        try fm.setAttributes([.posixPermissions: on ? 0o000 : 0o644], ofItemAtPath: url.path)
+    }
+
+    /// The first leg is finished and waiting, but its file will not open. The next leg is cut short.
+    func testALegRecordedWhileAWaitingFlightWouldNotOpenSurvivesAKill() throws {
+        XCTAssertNotNil(recording().stopRecording())
+        try hide(pending, true)
+        let r = recording(points: 40)
+        XCTAssertTrue(r.isRecording)
+        r.setForegrounded(false)
+        for name in asides("flight_recorder_pending_v1") { try hide(root.appendingPathComponent(name), false) }
+        if fm.fileExists(atPath: pending.path) { try hide(pending, false) }
+
+        let next = FlightRecorder(directory: root)
+        XCTAssertEqual(next.state, .recovered)
+        XCTAssertEqual(next.trail.count, 40, "the second leg is offered back whole")
+        XCTAssertEqual(asides("flight_recorder_pending_v1").count, 1, "and the first is still on the device")
+    }
+
+    func testResumingALegBesideAWaitingFlightThatWouldNotOpenKeepsIt() throws {
+        XCTAssertNotNil(recording().stopRecording())
+        let kept = root.appendingPathComponent("kept")
+        try fm.moveItem(at: pending, to: kept)
+        recording(points: 20).setForegrounded(false)                                // killed here
+        try fm.moveItem(at: kept, to: pending)
+        try hide(pending, true)
+        let r = FlightRecorder(directory: root)
+        XCTAssertEqual(r.state, .recovered)
+        r.resumeRecovered()
+        r.setForegrounded(false)                                                    // and killed again
+        for name in asides("flight_recorder_pending_v1") { try hide(root.appendingPathComponent(name), false) }
+        if fm.fileExists(atPath: pending.path) { try hide(pending, false) }
+        XCTAssertEqual(FlightRecorder(directory: root).trail.count, 20)
+    }
+
+    /// It opens a moment later: the flight is offered again, and nothing is recorded over it.
+    func testAWaitingFlightThatOpensLaterIsOfferedAgain() throws {
+        let leg = try XCTUnwrap(recording().stopRecording())
+        for onReturn in [true, false] {
+            try hide(pending, true)
+            let r = FlightRecorder(directory: root)
+            XCTAssertNil(r.recoveredPendingSave)
+            r.setForegrounded(true)
+            XCTAssertNil(r.recoveredPendingSave, "still will not open")
+            try hide(pending, false)
+            if onReturn { r.setForegrounded(true) } else { r.startRecording(aircraftCallsign: "N2") }
+            XCTAssertEqual(r.recoveredPendingSave?.id, leg.id)
+            XCTAssertEqual(r.state, .idle)
+            XCTAssertEqual(asides("flight_recorder_pending_v1"), [])
+        }
+        let r = FlightRecorder(directory: root)
+        XCTAssertEqual(r.recoveredPendingSave?.id, leg.id)
+        r.clearPendingSave()
+        XCTAssertFalse(fm.fileExists(atPath: pending.path), "answered, so it is not offered a third time")
+    }
+
+    /// Two different flights left on disk by an earlier version: the one not offered is kept.
+    func testADifferentFlightBesideAFinishedOneIsNotDeleted() throws {
+        let leg = try XCTUnwrap(recording().stopRecording())
+        let kept = root.appendingPathComponent("kept")
+        try fm.moveItem(at: pending, to: kept)
+        recording(points: 20).setForegrounded(false)
+        let mirror = try Data(contentsOf: active)
+        try fm.moveItem(at: kept, to: pending)
+        let r = FlightRecorder(directory: root)
+        XCTAssertEqual(r.recoveredPendingSave?.id, leg.id)
+        XCTAssertNotNil(r.recoveryProblem)
+        let aside = try XCTUnwrap(asides("flight_recorder_active_v1").first)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(aside)), mirror)
+    }
+
+    /// The same flight in both files is still one flight.
+    func testTheLeftoverOfAFinishedFlightIsStillCleared() throws {
+        let r = recording()
+        r.setForegrounded(false)
+        let mirror = try Data(contentsOf: active)
+        XCTAssertNotNil(r.stopRecording())
+        try mirror.write(to: active)
+        let next = FlightRecorder(directory: root)
+        XCTAssertNotNil(next.recoveredPendingSave)
+        XCTAssertNil(next.recoveryProblem)
+        XCTAssertFalse(fm.fileExists(atPath: active.path))
+        XCTAssertEqual(asides("flight_recorder_active_v1"), [])
+    }
+
     /// data-11: a stop the aircraft had left keeps its own time when the flight is resumed somewhere else.
     func testResumingAwayFromTheLastStopDoesNotReopenIt() throws {
         let left = try stopsAfterResuming(stoppedFor: 125)
