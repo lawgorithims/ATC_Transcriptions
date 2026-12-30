@@ -964,8 +964,8 @@ struct MapObjectView: View {
                 }
             case .traffic:
                 if let ac = model.aircraft.first(where: { ($0.label ?? $0.callsign) == o.ident }) {
-                    if let alt = ac.altBaroFt { KV("Altitude", "\(alt) ft") }
-                    if let gs = ac.gsKt { KV("Ground speed", "\(Int(gs)) kt") }
+                    KV("Altitude", ac.altBaroFt.map { "\($0) ft" } ?? (ac.onGround ? "On the ground" : "Not known"))
+                    if let gs = ac.gsKt { KV("Ground speed", String(format: "%.0f kt", gs)) }
                     if let t = ac.trackDeg { KV("Track", String(format: "%03.0f°T", t)) }
                 }
                 KV("Position", coordText(o.coord))
@@ -1183,7 +1183,7 @@ struct MapObjectView: View {
     @ViewBuilder private func convectiveVerdict(_ c: ConvectiveCell) -> some View {
         let p = model.palette
         let threat = model.convectiveThreat(for: c)
-        let dismissed = model.isConvectiveDismissed(c)
+        let dismissed = model.convectiveDismissal(of: c, threat: threat)
         Section("Warning") {
             if let t = threat {
                 Text(ConvectiveAlertText.headline(t))
@@ -1215,8 +1215,8 @@ struct MapObjectView: View {
                     .font(.dsLabel).foregroundStyle(p.textDim)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if dismissed {
-                Text("Dismissed — you silenced the banner for this bulletin, so nothing above is on screen anywhere else. The next issuance of the same series is a different storm and alerts again.")
+            if let dismissed {
+                Text(ConvectiveAlertText.dismissedNote(dismissed))
                     .font(.dsLabel).foregroundStyle(p.textDim)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("storm-card-dismissed")

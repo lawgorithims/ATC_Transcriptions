@@ -35,8 +35,8 @@ final class ADSBServiceTests: XCTestCase {
 
         let blankFlight = acs.first { $0.hex == "def456" }!
         XCTAssertNil(blankFlight.callsign)           // all-spaces flight → nil, not ""
-        XCTAssertNil(blankFlight.altBaroFt)          // unknown alt_baro tolerated (→ ground, no feet)
-        XCTAssertTrue(blankFlight.onGround)
+        XCTAssertNil(blankFlight.altBaroFt)          // unreadable alt_baro tolerated: no feet
+        XCTAssertFalse(blankFlight.onGround)         // and not called parked, which it may not be
     }
 
     /// A verbatim adsb.lol `/v2/point` body, captured live the day the provider was changed.

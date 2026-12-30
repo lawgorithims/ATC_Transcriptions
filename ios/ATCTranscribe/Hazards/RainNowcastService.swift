@@ -238,7 +238,7 @@ actor RainNowcastService {
         for thr in trackingThresholds {                                  // bounded: three thresholds (rule 2)
             if let m = RadarCellFinder.fieldMotion(current: current, currentAt: at,
                                                    previous: previous, previousAt: previousAt,
-                                                   config: config, isEcho: { $0 >= thr }) {
+                                                   config: config, isEcho: { RainNowcast.isReading($0) && $0 >= thr }) {
                 return m
             }
         }

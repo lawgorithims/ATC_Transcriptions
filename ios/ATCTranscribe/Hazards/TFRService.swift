@@ -139,6 +139,10 @@ actor TFRService {
     /// Single edge-triggered entry point — redundant calls are no-ops (no start/stop race).
     func sync(enabled: Bool) { enabled ? start() : stop() }
 
+    /// Publish the saved set without polling. Reading a small file makes no heat, so a device too hot to
+    /// poll still shows what it had, with its real age.
+    func showSaved() { loadCacheOnce() }
+
     private func start() {
         guard pollTask == nil else { return }
         loadCacheOnce()

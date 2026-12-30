@@ -191,14 +191,14 @@ enum ConvectiveCellDraw {
     /// Printing a confident number there, or hiding the cell for want of one, would both say the
     /// opposite of what the alert concluded.
     static func topsText(_ cell: ConvectiveCell) -> String {
-        AirspaceLabelAnnotation.altText(cell.topsFtMSL.map { Int($0) })
+        AirspaceLabelAnnotation.altText(ConvectiveFeed.plausibleFt(cell.topsFtMSL).map { Int($0) })
     }
 
     /// The cell's base, for the block's lower line. `nil` means the hazard reaches the ground — see
     /// `ConvectiveCell.baseFtMSL` — so it prints SFC, not a dash: that is a stated fact about the cell,
     /// not a gap in the product.
     static func baseText(_ cell: ConvectiveCell) -> String {
-        AirspaceLabelAnnotation.altText(cell.baseFtMSL.map { Int($0) } ?? 0)
+        AirspaceLabelAnnotation.altText(ConvectiveFeed.plausibleFt(cell.baseFtMSL).map { Int($0) } ?? 0)
     }
 
     /// Two lines, tops over base — the chart's own altitude block.

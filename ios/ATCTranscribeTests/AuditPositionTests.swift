@@ -15,11 +15,15 @@ final class AuditPositionTests: XCTestCase {
     override func setUp() {
         super.setUp()
         FlightPlan.clear()
+        // An empty folder: a paused model shows what was saved, and the app itself saves real reports.
+        AppModel.hazardCacheDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-position-\(UUID().uuidString)")
         for k in Self.touchedKeys { savedDefaults[k] = UserDefaults.standard.object(forKey: k) }
         for k in Self.touchedKeys { UserDefaults.standard.set(false, forKey: k) }    // keep off the network
     }
 
     override func tearDown() {
+        AppModel.hazardCacheDirectory = nil
         for (k, v) in savedDefaults {
             if let v { UserDefaults.standard.set(v, forKey: k) } else { UserDefaults.standard.removeObject(forKey: k) }
         }

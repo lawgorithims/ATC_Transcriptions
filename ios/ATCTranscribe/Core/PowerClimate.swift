@@ -210,7 +210,10 @@ enum ClimateMath {
                let p = ps[key], p > 40, p < 110 {
                 let da = densityAltitudeFt(psKPa: p, t2mC: t, gridElevM: gridElevM,
                                            fieldElevFt: Double(elev))
-                bump(&acc.daCounts, daIndex(month: month, tod: tod, bin: daBin(da)))
+                // The grid elevation comes with the download too, and a wild one would crash `daBin`.
+                if FeedNumber.within(da, -99_999...99_999) != nil {
+                    bump(&acc.daCounts, daIndex(month: month, tod: tod, bin: daBin(da)))
+                }
             }
             accepted += 1
         }

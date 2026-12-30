@@ -236,7 +236,7 @@ enum CIFP {
         sqlite3_column_type(st, col) == SQLITE_NULL ? nil : Int(sqlite3_column_int(st, col))
     }
     private static func doubleOrNil(_ st: OpaquePointer?, _ col: Int32) -> Double? {
-        sqlite3_column_type(st, col) == SQLITE_NULL ? nil : sqlite3_column_double(st, col)
+        sqlite3_column_type(st, col) == SQLITE_NULL ? nil : FeedNumber.stored(sqlite3_column_double(st, col))
     }
 
     /// Distinct navigation-fix idents referenced by an airport's coded procedures — the on-approach /
@@ -369,7 +369,7 @@ enum CIFP {
               airport) { st in
             CIFPRunway(designator: text(st, 0),
                        coord: Coord(lat: sqlite3_column_double(st, 1), lon: sqlite3_column_double(st, 2)),
-                       bearingMag: sqlite3_column_type(st, 3) != SQLITE_NULL ? sqlite3_column_double(st, 3) : nil,
+                       bearingMag: doubleOrNil(st, 3),
                        lengthFt: sqlite3_column_type(st, 4) != SQLITE_NULL ? Int(sqlite3_column_int64(st, 4)) : nil)
         }
     }

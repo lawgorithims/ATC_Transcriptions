@@ -35,7 +35,7 @@ enum HazardFeedState: Sendable, Equatable {
     static func ageText(_ since: Date, now: Date) -> String {
         let raw = now.timeIntervalSince(since) / 60
         guard raw.isFinite, raw < 1_000_000 else { return "unknown time" }
-        let minutes = max(0, Int(raw))
+        let minutes = Int(max(0, raw))
         if minutes < 60 { return "\(minutes) min" }
         let rest = minutes % 60
         return rest == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(rest) min"

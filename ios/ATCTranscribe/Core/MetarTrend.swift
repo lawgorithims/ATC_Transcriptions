@@ -65,6 +65,12 @@ enum MetarTrend {
         }
     }
 
+    /// A report's ceiling on the scale the fit uses. A layer above "unlimited" is held to it: left at
+    /// 25,000 ft, it clearing away would look like a fall to 12,000.
+    private static func ceilingFt(_ m: Metar) -> Double {
+        min(max(m.ceilingFt.map { Double($0) } ?? unlimitedCeilingFt, 0), unlimitedCeilingFt)
+    }
+
     private static func rank(_ c: Metar.Category) -> Int {
         switch c { case .vfr: return 0; case .mvfr: return 1; case .ifr: return 2
                    case .lifr: return 3; case .unknown: return -1 }
@@ -97,14 +103,14 @@ enum MetarTrend {
         }
 
         let hours = obs.map { (Double($0.obsEpoch ?? 0) - t0) / 3600.0 }
-        let ceils = obs.map { Double($0.ceilingFt ?? Int(unlimitedCeilingFt)) }
+        let ceils = obs.map(ceilingFt)
         let viss  = obs.map { min($0.visSm ?? maxVisSm, maxVisSm) }
 
         let ceilRate = slope(x: hours, y: ceils)
         let visRate  = slope(x: hours, y: viss)
 
         // Project from the LATEST observation, not the fitted line, so the starting point is real.
-        let ceilNow = Double(latest.ceilingFt ?? Int(unlimitedCeilingFt))
+        let ceilNow = ceilingFt(latest)
         let visNow  = min(latest.visSm ?? maxVisSm, maxVisSm)
         func project(_ h: Double) -> Metar.Category {
             let c = max(0, min(unlimitedCeilingFt, ceilNow + (ceilRate ?? 0) * h))

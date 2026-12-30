@@ -23,7 +23,7 @@ struct NavaidMeta: Equatable {
     /// e.g. "112.70 MHz" or "385 kHz".
     var frequencyText: String? {
         guard let f = frequency else { return nil }
-        return isNDB ? "\(Int(f.rounded())) kHz" : String(format: "%.2f MHz", f)
+        return isNDB ? String(format: "%.0f kHz", f) : String(format: "%.2f MHz", f)
     }
 }
 

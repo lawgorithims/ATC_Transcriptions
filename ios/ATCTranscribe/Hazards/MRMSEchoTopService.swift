@@ -78,7 +78,9 @@ actor MRMSEchoTopService {
     /// The frame motion is measured against. Replaced only once it is old enough that the NEXT frame
     /// will be a usable baseline, so the gap never collapses to the refresh interval.
     private var reference: (window: Grib2Decoder.Window, at: Date)?
-    private var lastMotion: RadarCellFinder.FieldMotion?
+    /// The last vector measured, and the frame it was measured on. Kept because every other refresh is too
+    /// close to its reference to measure one.
+    private var lastMotion: (motion: RadarCellFinder.FieldMotion, at: Date)?
 
     init(config: Config = Config(),
          onUpdate: @escaping @Sendable ([ConvectiveCell], Date) -> Void,
@@ -99,8 +101,8 @@ actor MRMSEchoTopService {
         guard let coord else { return }
         guard let was = fetchedFor else { return }          // nothing fetched yet; the loop will
         if Geo.nmBetween(was, coord) >= config.recentreNm {
-            // Drop the reference: a window centred somewhere else is not the same grid, and
-            // `fieldMotion` would (correctly) refuse to correlate it anyway.
+            // A move this big between two refreshes is a gap in the feed or in the position, so the storms
+            // here are measured afresh.
             reference = nil
             lastMotion = nil
             fetchedFor = nil
@@ -172,29 +174,7 @@ actor MRMSEchoTopService {
             }.value
         guard let decoded else { throw URLError(.cannotParseResponse) }
 
-        // Motion against the reference frame, if there is a usable baseline.
-        var motion: RadarCellFinder.FieldMotion?
-        if let ref = reference {
-            motion = RadarCellFinder.fieldMotion(current: decoded.window, currentAt: newest.at,
-                                                 previous: ref.window, previousAt: ref.at,
-                                                 config: cellCfg)
-            // A refusal is not a failure — it means this baseline cannot support a vector. Keep the last
-            // good one only while it is still describing roughly this weather.
-            if motion == nil, let last = lastMotion,
-               newest.at.timeIntervalSince(ref.at) <= cellCfg.maxFrameGapSeconds {
-                motion = last
-            }
-        }
-        if motion != nil { lastMotion = motion }
-
-        // Replace the reference only once it is old enough that the NEXT frame will still clear
-        // `minFrameGapSeconds` against this one. Otherwise the baseline would shrink to the refresh
-        // interval and every correlation would be refused.
-        let refAge = reference.map { newest.at.timeIntervalSince($0.at) } ?? .greatestFiniteMagnitude
-        if reference == nil || refAge >= cellCfg.minFrameGapSeconds {
-            reference = (decoded.window, newest.at)
-        }
-
+        let motion = fieldMotion(of: decoded.window, at: newest.at)
         let cells = RadarCellFinder.withMotion(decoded.cells, motion)
         fetchedFor = here
         // ⚠️ AN EMPTY RESULT IS PUBLISHED, for the same reason `ConvectiveSigmetService` publishes one:
@@ -202,6 +182,30 @@ actor MRMSEchoTopService {
         // THROW keeps the previous set.
         onUpdate(cells, newest.at)
         onStatus?(.ok(cells: cells.count, frameAt: newest.at))
+    }
+
+    /// The storms' motion for a new frame: measured against the reference frame, or the last one measured
+    /// while it is recent. nil = unknown, which the alert answers with a wider margin.
+    private func fieldMotion(of window: Grib2Decoder.Window, at: Date) -> RadarCellFinder.FieldMotion? {
+        let cfg = config.cellConfig
+        let measured = reference.flatMap {
+            RadarCellFinder.fieldMotion(current: window, currentAt: at,
+                                        previous: $0.window, previousAt: $0.at, config: cfg)
+        }
+        if let measured { lastMotion = (measured, at) }
+
+        // Replace the reference only once it is old enough that the NEXT frame will still clear
+        // `minFrameGapSeconds` against this one. Otherwise the baseline would shrink to the refresh
+        // interval and every correlation would be refused.
+        let refAge = reference.map { at.timeIntervalSince($0.at) } ?? .greatestFiniteMagnitude
+        if refAge >= cfg.minFrameGapSeconds { reference = (window, at) }
+
+        // A refusal is not a failure — it means this baseline cannot support a vector. The last good one
+        // stands in only while its OWN age is one a baseline may have: a vector from early in the flight
+        // would move these storms the way different ones went.
+        guard measured == nil else { return measured }
+        guard let last = lastMotion, at.timeIntervalSince(last.at) <= cfg.maxFrameGapSeconds else { return nil }
+        return last.motion
     }
 }
 

@@ -405,6 +405,6 @@ enum AirportData {
         return String(cString: c)
     }
     private static func dbl(_ st: OpaquePointer?, _ col: Int32) -> Double? {
-        sqlite3_column_type(st, col) == SQLITE_NULL ? nil : sqlite3_column_double(st, col)
+        sqlite3_column_type(st, col) == SQLITE_NULL ? nil : FeedNumber.stored(sqlite3_column_double(st, col))
     }
 }

@@ -215,7 +215,9 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
 
     func locationManager(_ m: CLLocationManager, didUpdateLocations locs: [CLLocation]) {
         guard !isSimulating else { return }        // a late real fix must not overwrite the simulation
-        guard let l = locs.last, l.horizontalAccuracy >= 0 else { return }   // negative accuracy = invalid
+        // Negative accuracy = invalid. An external receiver feeds CoreLocation too, so the size is checked as well.
+        guard let l = locs.last, FeedNumber.within(l.horizontalAccuracy, 0...1e7) != nil,
+              FeedNumber.coordinate(lat: l.coordinate.latitude, lon: l.coordinate.longitude) != nil else { return }
         guard Date().timeIntervalSince(l.timestamp) <= Self.maxArrivalAgeS else { return }   // cached, not live
         let c = Coord(lat: l.coordinate.latitude, lon: l.coordinate.longitude)
         let f = Self.widen(l, coord: c)
@@ -241,8 +243,8 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
     private static func widen(_ l: CLLocation, coord c: Coord) -> DeviceFix {
         assert(l.horizontalAccuracy >= 0, "caller must reject invalid fixes")
         var f = DeviceFix(coord: c,
-                          altitudeMSLm: l.verticalAccuracy > 0 ? l.altitude : nil,
-                          groundSpeedMps: l.speed >= 0 ? l.speed : nil,
+                          altitudeMSLm: l.verticalAccuracy > 0 ? FeedNumber.within(l.altitude, -1e5...1e5) : nil,
+                          groundSpeedMps: FeedNumber.within(l.speed, 0...1e4),
                           courseDeg: l.course >= 0 ? l.course : nil,
                           horizontalAccuracyM: l.horizontalAccuracy)
         f.timestamp = l.timestamp

@@ -26,12 +26,20 @@ enum Haptics {
     private static let lightGen  = UIImpactFeedbackGenerator(style: .light)
     private static let mediumGen = UIImpactFeedbackGenerator(style: .medium)
     private static let rigidGen  = UIImpactFeedbackGenerator(style: .rigid)
+    private static let noticeGen = UINotificationFeedbackGenerator()
     #endif
 
     /// Warm the engine ahead of the first tap (call at launch / on foreground). Cheap; no-op on iPad.
     static func prepare() {
         #if canImport(UIKit)
         lightGen.prepare(); mediumGen.prepare(); rigidGen.prepare()
+        #endif
+    }
+
+    /// The system's "warning" pattern. For an alert the pilot did not ask for, never for a tap.
+    static func warning() {
+        #if canImport(UIKit)
+        noticeGen.notificationOccurred(.warning)
         #endif
     }
 
