@@ -501,7 +501,13 @@ final class AppModel: ObservableObject {
         gpsAlert = nil
     }
 
-    func silenceGPSAlerts() { gpsAlertsSilenced = true }
+    func silenceGPSAlerts() {
+        gpsAlertPolicy.noteSilenced()
+        gpsAlertsSilenced = true
+    }
+
+    /// The device position stepped away from the flight path and has not come back, and it is the one in use.
+    var isGPSDisplaced: Bool { !stratuxOwnshipTrusted && gpsIntegrity.displacedM != nil }
 
     func turnGPSAlertsOn() { gpsAlertsEnabled = true }
 
@@ -519,9 +525,11 @@ final class AppModel: ObservableObject {
         if deviceLocation.isSimulating || (gpsIntegrity.isApproximate && !stratuxOwnshipTrusted) {
             gpsAlertPolicy.forgetFlight()      // a desk tool, or a position iOS blurs on purpose
         } else {
-            let displaced = !stratuxOwnshipTrusted && gpsIntegrity.state == .suspect && gpsIntegrity.displacedM != nil
+            let displaced = isGPSDisplaced && gpsIntegrity.state == .suspect
             gpsAlertPolicy.update(live: gpsAlertSource(), goodSky: gpsGoodSky, displaced: displaced,
-                                  unproven: !stratuxOwnshipTrusted && gpsIntegrity.isJumpUnproven, now: now)
+                                  unproven: !stratuxOwnshipTrusted && gpsIntegrity.isJumpUnproven,
+                                  unresolved: isGPSDisplaced, now: now)
+            if gpsAlertPolicy.hasLanded(unresolved: isGPSDisplaced) { endGPSFlight() }
         }
         #if DEBUG
         let shown = Self.forcedGPSAlert ?? gpsAlertPolicy.current
@@ -529,6 +537,13 @@ final class AppModel: ObservableObject {
         let shown = gpsAlertPolicy.current
         #endif
         if gpsAlert != shown { gpsAlert = shown }
+    }
+
+    /// Silence, and a position that stepped away, were for the flight that is now over.
+    private func endGPSFlight() {
+        if gpsAlertsSilenced { gpsAlertsSilenced = false }
+        gpsAlertPolicy.startAfresh()
+        deviceLocation.forgetDisplacement()
     }
 
     private func gpsAlertSource() -> GPSAlertPolicy.Live? {
@@ -5600,7 +5615,9 @@ final class AppModel: ObservableObject {
         guard let here = presentPosition else { return nil }
         // When GPS drops out short of a storm, or a fix comes without a track, the last known one is still the
         // best guess at what is ahead. Dropping it would end the warning. The storm banner says an old position is.
+        // Not one from hours ago: the storms answer before GPS does, and would warn about yesterday's place.
         let r = gpsReadout
+        if r.isLastKnown, let at = r.at, gpsClock().timeIntervalSince(at) > gpsAlertPolicy.config.lossMaxS { return nil }
         return ConvectiveOwnship(position: here, altitudeFtMSL: r.altitudeFtMSL,
                                  trackDeg: r.trackDeg, groundSpeedKt: r.groundSpeedKt)
     }
@@ -5976,8 +5993,7 @@ final class AppModel: ObservableObject {
         gpsAwaySince = nil
         let away = gpsClock().timeIntervalSince(since)
         if away >= Self.gpsSilenceEndsAwayS {
-            gpsAlertsSilenced = false
-            gpsAlertPolicy.startAfresh()
+            endGPSFlight()
         } else if away >= Self.gpsFlightEndsAwayS || away < 0 {
             gpsAlertPolicy.forgetFlight()
         } else {

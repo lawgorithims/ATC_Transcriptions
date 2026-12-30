@@ -72,7 +72,7 @@ struct GPSBottomBar: View {
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(GPSStatusText.word(r, state: model.gpsIntegrity.state,
-                                        isApproximate: model.gpsIntegrity.isApproximate, now: model.gpsClock()))
+                                        isApproximate: model.gpsIntegrity.isApproximate, isDisplaced: model.isGPSDisplaced, now: model.gpsClock()))
                     .font(.dsLabelBold).foregroundStyle(p.text)
                     .accessibilityIdentifier("gps-signal-word")
                 Text(sourceBadge(r.source)).font(.system(size: 9, weight: .semibold)).foregroundStyle(p.textDim).tracking(0.5)

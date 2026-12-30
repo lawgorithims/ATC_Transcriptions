@@ -9,8 +9,18 @@ struct PlateTraffic { let coord: Coord; let track: Double? }
 /// How far to believe the airplane on the plate.
 enum PlateOwnshipMark: Equatable {
     case good
-    case poor(radiusM: Double)      // amber, in a circle as wide as the fix is uncertain
+    case poor(radiusM: Double, isRed: Bool)      // in a circle as wide as the fix is uncertain
+    case doubtful(isRed: Bool)      // the fix claims to be good and disagrees with the path. Its own figure is not
+                                    // repeated: "±5 m" beside a place two miles off says the opposite of the truth.
     case old                        // the fixes stopped: a grey outline where the last one was
+
+    /// For a fix that is not good, in the colour the map gives it.
+    static func of(_ a: GPSIntegrityAssessment) -> PlateOwnshipMark {
+        let isRed = a.state >= .unreliable
+        guard let m = a.horizontalAccuracyM, m > GPSIntegrityMonitor.Config().degradedAccuracyM,
+              a.state != .suspect, a.displacedM == nil else { return .doubtful(isRed: isRed) }
+        return .poor(radiusM: m, isRed: isRed)
+    }
 }
 
 final class PlateMarkerAnnotation: PDFAnnotation {
@@ -64,7 +74,11 @@ final class PlateMarkerAnnotation: PDFAnnotation {
             context.strokeEllipse(in: dot)
             return
         }
-        let color: UIColor = mark == .good ? .systemBlue : .systemOrange
+        let color: UIColor
+        switch mark {
+        case .poor(_, let isRed), .doubtful(let isRed): color = isRed ? .systemRed : .systemOrange
+        case .good, .old: color = .systemBlue
+        }
         if ringPt > r {
             let ring = CGRect(x: c.x - ringPt, y: c.y - ringPt, width: 2 * ringPt, height: 2 * ringPt)
             context.setFillColor(color.withAlphaComponent(0.12).cgColor); context.fillEllipse(in: ring)
@@ -151,7 +165,7 @@ struct PDFKitView: UIViewRepresentable {
         let size = page.bounds(for: .mediaBox).size
         if let own = ownship, let pt = g.pagePoint(lat: own.lat, lon: own.lon, pageSize: size) {
             var ring: CGFloat = 0
-            if case .poor(let m) = ownshipMark, m.isFinite, g.widthMeters > 0 {
+            if case .poor(let m, _) = ownshipMark, m.isFinite, g.widthMeters > 0 {
                 ring = min(CGFloat(max(m, 0) / g.widthMeters) * size.width, size.width)
             }
             let a = PlateMarkerAnnotation(pagePoint: pt, kind: .ownship, heading: nil, mark: ownshipMark, ringPt: ring)
@@ -332,7 +346,7 @@ struct PlateViewer: View {
     private var ownshipMark: PlateOwnshipMark {
         if model.presentPositionIsOld { return .old }
         if model.stratuxOwnshipTrusted || model.gpsIntegrity.isTrustedForGuidance { return .good }
-        return .poor(radiusM: model.gpsIntegrity.horizontalAccuracyM ?? 0)
+        return .of(model.gpsIntegrity)
     }
 
     /// The page with its markers. On a clock because a Stratux fix goes stale by age alone: a dropped
@@ -532,9 +546,11 @@ struct PlateViewer: View {
         HStack(spacing: 12) {
             switch ownshipMark {
             case .good: Label("You", systemImage: "circle.fill").foregroundStyle(.blue)
-            case .poor(let m):
+            case .doubtful(let isRed):
+                Label("You, GPS doubtful", systemImage: "circle.fill").foregroundStyle(isRed ? .red : .orange)
+            case .poor(let m, let isRed):
                 Label("You, GPS poor ±\(Int(min(max(m, 0), 1e6).rounded())) m", systemImage: "circle.fill")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(isRed ? .red : .orange)
             case .old:
                 Label("Last GPS \(model.gpsLastKnownAge ?? "") ago", systemImage: "circle").foregroundStyle(palette.text)
             }

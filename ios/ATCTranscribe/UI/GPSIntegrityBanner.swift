@@ -107,10 +107,11 @@ struct GPSStatusPopover: View {
         let r = model.gpsReadout
         VStack(alignment: .leading, spacing: 10) {
             Text(GPSStatusText.word(r, state: model.gpsIntegrity.state,
-                                    isApproximate: model.gpsIntegrity.isApproximate, now: model.gpsClock()))
+                                    isApproximate: model.gpsIntegrity.isApproximate, isDisplaced: model.isGPSDisplaced, now: model.gpsClock()))
                 .font(.headline).foregroundStyle(p.text)
             Text(GPSStatusText.meaning(r, state: model.gpsIntegrity.state,
-                                       isApproximate: model.gpsIntegrity.isApproximate))
+                                       isApproximate: model.gpsIntegrity.isApproximate,
+                                       isDisplaced: model.isGPSDisplaced))
                 .font(.callout).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
             Divider()
             Text(alertLine).font(.caption).foregroundStyle(p.textDim).fixedSize(horizontal: false, vertical: true)

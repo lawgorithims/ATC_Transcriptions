@@ -47,6 +47,8 @@ struct GPSAlertPolicy: Equatable, Sendable {
         var unknownS = 1800.0
         /// For this long, so that one wild reading on the ramp is not a flight.
         var flyingForS = 10.0
+        /// On the ground this long after flying, the flight is over. A touch and go or a taxi back is not that long.
+        var landedS = 600.0
         /// A fix coarser than this came from a phone mast or Wi-Fi, not from satellites.
         var noGPSAccuracyM = 1000.0
     }
@@ -82,6 +84,7 @@ struct GPSAlertPolicy: Equatable, Sendable {
     private var notFlyingForS = 0.0
     private var unknownForS = 0.0
     private var wasFlying = false
+    private var lastFlyingAt: Date?
     private var ownReceiver = false
 
     init(config: Config = .init()) { self.config = config }
@@ -91,9 +94,11 @@ struct GPSAlertPolicy: Equatable, Sendable {
 
     /// `live` is nil when no source gives a GPS position. `goodSky`: the predicted satellites are good.
     /// `displaced`: the integrity monitor has confirmed a position that stepped away and stayed away. `unproven`:
-    /// it is watching one that may. The speed and height of a false position are false too, and the best known
+    /// it is watching one that may. `unresolved`: it stepped away earlier and never came back, so an alert already
+    /// open about it does not close by itself. The speed and height of a false position are false too, and the best known
     /// kind puts the aircraft at an airport, standing still. So neither may say the flight has ended.
-    mutating func update(live: Live?, goodSky: Bool, displaced: Bool, unproven: Bool = false, now: Date) {
+    mutating func update(live: Live?, goodSky: Bool, displaced: Bool, unproven: Bool = false,
+                         unresolved: Bool = false, now: Date) {
         let dt = lastAt.map { min(max(now.timeIntervalSince($0), 0), config.maxStepS) } ?? 0
         assert(dt >= 0 && dt <= config.maxStepS, "a step is bounded")
         lastAt = max(now, lastAt ?? now)
@@ -114,14 +119,25 @@ struct GPSAlertPolicy: Equatable, Sendable {
 
         if let found = candidate(goodSky: goodSky, displaced: displaced) {
             if spoken.map({ found > $0 }) ?? true { current = found; spoken = found }
-        } else if goodForS >= config.recoveredS || !wasFlying {
+        } else if !(unresolved && current == .falsePosition), goodForS >= config.recoveredS || !wasFlying {
             current = nil
         }
+        if wasFlying, flyingForS > 0 { lastFlyingAt = lastAt }
         assert(current == nil || spoken != nil, "an open alert has spoken")
     }
 
     /// X on the banner. The same alert, or a lesser one, stays shut until GPS has been steady again.
     mutating func close() { current = nil }
+
+    /// The aircraft flew, and has been seen on the ground long enough since. A false position may be what says so,
+    /// so while one is unresolved it takes longer.
+    func hasLanded(unresolved: Bool) -> Bool {
+        guard let last = lastFlyingAt, let now = lastAt, notFlyingForS >= config.flyingForS else { return false }
+        return now.timeIntervalSince(last) >= (unresolved ? config.unknownS : config.landedS)
+    }
+
+    /// Silenced on the ground, it is for the flight to come, not the one before.
+    mutating func noteSilenced() { if !wasFlying { lastFlyingAt = nil } }
 
     /// A new flight: anything may speak again.
     mutating func startAfresh() { self = GPSAlertPolicy(config: config) }
@@ -199,12 +215,13 @@ struct GPSAlertPolicy: Equatable, Sendable {
 enum GPSStatusText {
 
     /// The word beside the signal bars.
-    static func word(_ r: GPSReadout, state: GPSIntegrityState, isApproximate: Bool, now: Date) -> String {
+    static func word(_ r: GPSReadout, state: GPSIntegrityState, isApproximate: Bool,
+                     isDisplaced: Bool = false, now: Date) -> String {
         if r.source == .none { return "No GPS" }
         if r.isLastKnown { return r.at.map { "No GPS " + age(since: $0, now: now) } ?? "No GPS" }
         if r.source == .stratux { return "Good" }
         if isApproximate { return "GPS approx." }
-        if state == .suspect { return "GPS doubtful" }
+        if state == .suspect || isDisplaced { return "GPS doubtful" }
         if state == .unreliable { return "GPS poor" }
         switch quality(r, state: state) {
         case .none, .poor:      return "GPS poor"
@@ -223,15 +240,16 @@ enum GPSStatusText {
     }
 
     /// One plain sentence for whoever taps the word.
-    static func meaning(_ r: GPSReadout, state: GPSIntegrityState, isApproximate: Bool) -> String {
+    static func meaning(_ r: GPSReadout, state: GPSIntegrityState, isApproximate: Bool,
+                        isDisplaced: Bool = false) -> String {
         if r.source == .none { return "No position yet. It appears as soon as GPS answers." }
         if r.isLastKnown {
             return "No GPS fix is coming in. The map and the numbers show the last one, marked as old."
         }
         if r.source == .stratux { return "Position from your Stratux receiver." }
         if isApproximate { return GPSThreatClassifier.preciseLocationOffAdvisory }
-        if state == .suspect {
-            return "The position moved away from your flight path. It is still shown. Check it against navaids or landmarks."
+        if state == .suspect || isDisplaced {
+            return "The position moved away from your flight path and has not come back. It is still shown. Check it against navaids or landmarks."
         }
         if state == .degraded, (r.horizontalAccuracyM ?? .infinity) <= 30 { return "The last few readings did not quite agree." }
         let within = r.horizontalAccuracyM.map { "Your position is good to about \(Int(min($0, 1e6).rounded())) m." }

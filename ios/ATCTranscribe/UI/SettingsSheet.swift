@@ -8,6 +8,7 @@ import SwiftUI
 struct SettingsSheet: View {
     @State private var probingCockpit = false
     @EnvironmentObject var model: AppModel
+    @ObservedObject private var updates = AppUpdateChecker.shared
     @EnvironmentObject var downloads: ModelDownloadManager
     @EnvironmentObject var account: AccountStore
     @Environment(\.dismiss) private var dismiss
@@ -21,6 +22,10 @@ struct SettingsSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
+                    if let offer = updates.offer {
+                        AppUpdateCard(offer: offer, palette: p).padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(p.surface).clipShape(RoundedRectangle(cornerRadius: DS.Radius.r4))
+                    }
                     // Both of these pages are wholly transcription — speech models, correction tuning,
                     // squelch, mic calibration, speaker separation. Gated as whole DOORS rather than by
                     // restructuring the list, because "Charts & downloads" below is one of only three

@@ -46,7 +46,7 @@ struct GPSReadoutCard: View {
             return (model.stratuxGPS?.fixLabel ?? r.fixQuality.label) + sats     // "3D GPS · 11 sat" / "WAAS · …"
         case .device:
             let word = GPSStatusText.word(r, state: model.gpsIntegrity.state,
-                                          isApproximate: model.gpsIntegrity.isApproximate, now: model.gpsClock())
+                                          isApproximate: model.gpsIntegrity.isApproximate, isDisplaced: model.isGPSDisplaced, now: model.gpsClock())
             return r.horizontalAccuracyM.map { "\(word) · ±\(Int($0.rounded())) m" } ?? word
         case .none:
             return "No fix"

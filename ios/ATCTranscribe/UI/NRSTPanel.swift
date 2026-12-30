@@ -52,6 +52,13 @@ struct NRSTPanelView: View {
         .onChange(of: model.presentPosition == nil) { _, lost in
             if !lost { Task { await refreshOnce() } }
         }
+        // The position kept from before a gap is never nil, so its first live fix shows only here. The old rows go
+        // first: their DIRECT buttons were picked from another place.
+        .onChange(of: model.presentPositionIsOld) { _, old in
+            guard !old else { return }
+            model.clearNRSTAssessment()
+            Task { await refreshOnce() }
+        }
         .accessibilityIdentifier("nrst-panel")
     }
 

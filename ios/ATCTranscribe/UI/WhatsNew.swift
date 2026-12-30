@@ -53,7 +53,7 @@ enum WhatsNew {
                 WhatsNewHighlight(
                     icon: "point.topleft.down.to.point.bottomright.curvepath",
                     title: "Procedures corrected",
-                    detail: "Some curved legs were drawn turning the wrong way. They now follow the published turn. At some airports in Alaska, Hawaii and the territories the app said standard alternate minimums apply when it had only failed to find the airport. It now finds them, or says it could not. A clearance ATC takes back is no longer offered, and a SID or arrival with several transitions loads only when your route shows which one."),
+                    detail: "Some curved legs were drawn turning the wrong way. They now follow the published turn. At some airports in Alaska, Hawaii and the territories the app said standard alternate minimums apply when it had only failed to find the airport. It now finds them, or says it could not. A SID or arrival with several transitions loads only when your route shows which one."),
                 WhatsNewHighlight(
                     icon: "arrow.down.circle",
                     title: "Your charts are on the device before you fly",
@@ -69,11 +69,15 @@ enum WhatsNew {
                 WhatsNewHighlight(
                     icon: "map",
                     title: "A faster map, with current overview charts",
-                    detail: "The map opens much sooner. The zoomed-out charts built into the app are from the December 24 cycle, and the map says when one has expired. Changing your route no longer clears the chart you are looking at. The map now always stays north up: the button that let it turn is gone for now, because a turned chart could be drawn wrongly. When you are zoomed out, holds, storm arrows, the marks for gaps in glide range and airway names now sit in their right places. Temporary flight restrictions, airspace, airways and your route are no longer cut off toward the edges of the screen, which was worst in Alaska."),
+                    detail: "The map opens much sooner. The zoomed-out charts built into the app are from the December 24 cycle, and the map says when one has expired. Changing your route no longer clears the chart you are looking at. The main map now stays north up: the button that let it turn is gone for now, because a turned chart could be drawn wrongly. You can still turn the Route map with two fingers. When you are zoomed out, holds, storm arrows, the marks for gaps in glide range and airway names now sit in their right places. Temporary flight restrictions, airspace, airways and your route are no longer cut off toward the edges of the screen, which was worst in Alaska."),
                 WhatsNewHighlight(
                     icon: "book.closed",
                     title: "Safer logbook and notes",
                     detail: "Saved now means the flight is really stored. If a flight cannot be saved, you can keep it and try again. Open notes save themselves as you write."),
+                WhatsNewHighlight(
+                    icon: "exclamationmark.circle",
+                    title: "Obelisk tells you when it is out of date",
+                    detail: "When a newer version is out, a small exclamation mark appears on the logo, or on the Settings gear on an iPhone. Tap it to see what is new and to update. The app checks about once a day and sends nothing about you."),
             ]),
         ReleaseNote(
             build: 120, version: "1.0.1", headline: "Download your plates again, and fixes to the map, the FAR/AIM and the logbook",

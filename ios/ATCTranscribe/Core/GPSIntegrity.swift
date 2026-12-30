@@ -70,7 +70,7 @@ struct GPSIntegrityAssessment: Equatable, Sendable {
     var isJumpUnproven = false
     /// Moving, as far as the fixes can tell, also when they carry no speed. nil: nothing has said.
     var isMoving: Bool?
-    /// How far the position stepped away, in metres, once that is confirmed.
+    /// How far the position stepped away, in metres, once that is confirmed and until it comes back.
     var displacedM: Double?
     /// The fix is coarse because Precise Location is off, not because of the signal.
     var isApproximate = false
@@ -289,6 +289,9 @@ final class GPSIntegrityMonitor {
         assessment = GPSIntegrityAssessment()
     }
 
+    /// The flight in which the position stepped away is over.
+    func forgetDisplacement() { displacement = GPSDisplacement() }
+
     /// The feed was stopped with a position on screen. Whatever comes next is compared with nothing, and until
     /// it comes the position kept is an old one.
     @discardableResult
@@ -393,6 +396,11 @@ final class GPSIntegrityMonitor {
         if displaced || simulated {
             state = .suspect
             if displaced, !reasons.contains(.positionJump) { reasons.append(.positionJump) }
+        } else if displacement.isUnresolved {
+            // Minutes have passed and it has not come back. Nothing says it is right, so it is never "good" again
+            // until it does: amber, and in no colour that means "on path".
+            state = max(state, .degraded)
+            if !reasons.contains(.positionJump) { reasons.append(.positionJump) }
         }
 
         let ordered = Self.ordered(reasons, staleAge: staleAge, config: config)
@@ -400,7 +408,7 @@ final class GPSIntegrityMonitor {
                                           horizontalAccuracyM: accuracy)
         next.isJumpUnproven = jumpHold.isHolding || displacement.isWatching
         next.isMoving = motion.isMoving
-        next.displacedM = displaced ? displacement.displacedM : nil
+        next.displacedM = displacement.displacedM
         next.isApproximate = fix.isApproximate
         // Speed, course and climb go by their own accuracy, not by the state: a wide position fix often comes
         // with a good speed. They stop only when the fixes do, because then they are about the past.

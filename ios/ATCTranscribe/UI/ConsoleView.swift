@@ -391,7 +391,7 @@ struct ConsoleView: View {
                                onDismiss: { model.dismissGPSIntegrityBanner() },
                                onSilence: {
                                    model.silenceGPSAlerts()
-                                   model.say("GPS alerts are silenced for this flight. Tap the GPS signal box to turn them on.",
+                                   model.say("GPS alerts are silenced for this flight. Turn them on in Settings \u{203A} General.",
                                              icon: "bell.slash")
                                })
         }
@@ -985,6 +985,8 @@ struct TopBar: View {
     /// parent — without this subscription the button would stay lit after the panel's own ✕ closes it.
     @EnvironmentObject var widgets: WidgetStore
     @Environment(\.horizontalSizeClass) private var hSize
+    @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var updates = AppUpdateChecker.shared
 
     // Centralized sizing so the whole bar scales together (the "bigger + roomier" ask).
     private let iconSize: CGFloat = 19        // ~+10% over the old 15–17pt icons
@@ -1056,8 +1058,16 @@ struct TopBar: View {
                 iconButton(p, "gearshape.fill", id: "settings-button", label: "Settings") {
                     model.showSettings = true
                 }
+                // No logo to carry the mark here. Drawn over the gear, so the bar grows by nothing.
+                .overlay(alignment: .topTrailing) {
+                    if hSize == .compact, updates.offer != nil {
+                        AppUpdateMark(palette: p, size: 12).offset(x: 1, y: -1).allowsHitTesting(false)
+                    }
+                }
+                .accessibilityValue(updates.offer != nil ? "Update available" : "")
             }
         }
+        .task(id: scenePhase) { if scenePhase == .active { await updates.checkIfDue() } }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .background(p.surface)
     }
@@ -1066,14 +1076,12 @@ struct TopBar: View {
 
     @ViewBuilder private func brand(_ p: Palette) -> some View {
         HStack(spacing: 10) {
-            // The logo is the only element in this bar that does nothing. At compact width the
+            // The logo does nothing until there is an update to tell of. At compact width the
             // wordmark beside it is already hidden, and the 40pt the mark occupies is the cheapest
             // 40pt available — it buys the data-activity control its place without costing a
             // control, a readout or a tap target. The emergency arm stays: it is not decoration.
             if hSize == .regular {
-                Image("BrandMark").resizable().scaledToFit()
-                    .frame(width: 30, height: 30)
-                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.r2))
+                BrandMarkButton(palette: p)
             }
             // Wordmark + subtitle only where there's room (iPad / regular width). On iPhone the logo
             // stands alone so the larger control icons fit one row.

@@ -71,6 +71,7 @@ struct FlightPackRows: View {
                                                                                           : "exclamationmark.triangle.fill")
             .font(.dsHeadline).foregroundStyle(ready ? palette.good : palette.warn)
             .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .ignore).accessibilityLabel(Self.headline(s))   // else the icon is read first: "Warning"
             .accessibilityIdentifier("flightbag-status")
     }
 

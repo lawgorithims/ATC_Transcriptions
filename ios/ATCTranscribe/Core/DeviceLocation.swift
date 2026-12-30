@@ -171,6 +171,9 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
         integrity = forced(monitor.pause(now: now))
     }
 
+    /// The flight is over: a position that stepped away in it has nothing left to come back to.
+    func forgetDisplacement() { monitor.forgetDisplacement() }
+
     /// Forget the position AND the verdict. Clearing the verdict alone left the old point with nothing
     /// against it: `.unknown` passes every gate, and an empty monitor can never call it stale.
     private func clearPosition() {
