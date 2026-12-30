@@ -15,6 +15,41 @@ struct TFRArea: Sendable, Equatable, Codable {
 
     /// The northernmost vertex — where the per-area altitude block is drawn (chart convention).
     var labelCoord: Coord? { ring.max(by: { $0.lat < $1.lat }) }
+
+    /// The FAA gives most drawn boundaries twice in one group: as drawn, then as merged. Read in one go that is one ring
+    /// that runs around twice, and by the even-odd rule nothing is inside it: the map cancels it out (the Washington FRZ
+    /// was not drawn) and `contains` says no. So a ring is cut wherever it comes back to its start. A loop that covers the
+    /// same ground as an earlier one is dropped; any other is kept as an area of its own.
+    var singleLoops: [TFRArea] {
+        var loops: [[Coord]] = [], loop: [Coord] = []
+        for c in ring {                                                  // bounded by the ring
+            loop.append(c)
+            if loop.count >= 4, Self.same(c, loop[0], 1e-6) { loops.append(loop); loop = [] }
+        }
+        if loop.count >= 3 || loops.isEmpty { loops.append(loop) }
+        guard loops.count > 1 else { return loops[0].count == ring.count ? [self] : [with(loops[0])] }
+        var kept: [[Coord]] = []
+        for l in loops where !kept.contains(where: { Self.sameGround($0, l) }) { kept.append(l) }
+        return kept.map(with)
+    }
+    private func with(_ r: [Coord]) -> TFRArea {
+        TFRArea(ring: r, floorFt: floorFt, ceilingFt: ceilingFt, floorAGL: floorAGL, ceilingAGL: ceilingAGL)
+    }
+    private static func same(_ a: Coord, _ b: Coord, _ tol: Double) -> Bool { abs(a.lat - b.lat) <= tol && abs(a.lon - b.lon) <= tol }
+    /// Every corner of each loop lies on the other loop's line, give or take 0.1 NM or 1% of its height: the two may cut
+    /// an arc into different pieces.
+    private static func sameGround(_ a: [Coord], _ b: [Coord]) -> Bool {
+        let lats = a.map(\.lat), tol = max(0.1, ((lats.max() ?? 0) - (lats.min() ?? 0)) * 60 * 0.01)
+        func near(_ p: Coord, _ r: [Coord]) -> Bool {
+            let k = max(cos(p.lat * .pi / 180), 0.01)
+            return zip(r, r.dropFirst()).contains { u, v in
+                let ux = (u.lon - p.lon) * k, uy = u.lat - p.lat, dx = (v.lon - u.lon) * k, dy = v.lat - u.lat
+                let len = dx * dx + dy * dy, t = len > 0 ? min(max(-(ux * dx + uy * dy) / len, 0), 1) : 0
+                return hypot(ux + t * dx, uy + t * dy) * 60 < tol
+            }
+        }
+        return a.allSatisfy { near($0, b) } && b.allSatisfy { near($0, a) }
+    }
 }
 
 /// A Temporary Flight Restriction — the live/dynamic counterpart to the bundled Special Use Airspace.
@@ -64,7 +99,7 @@ struct TFR: Identifiable, Sendable, Equatable, Codable {
          effective: Date? = nil, expires: Date? = nil,
          floorAGL: Bool? = nil, ceilingAGL: Bool? = nil) {
         self.floorAGL = floorAGL; self.ceilingAGL = ceilingAGL
-        self.id = id; self.type = type; self.title = title; self.areas = areas
+        self.id = id; self.type = type; self.title = title; self.areas = areas.flatMap(\.singleLoops)
         self.floorFt = floorFt; self.ceilingFt = ceilingFt; self.reason = reason
         self.facility = facility; self.state = state; self.effective = effective; self.expires = expires
     }
@@ -85,7 +120,7 @@ struct TFR: Identifiable, Sendable, Equatable, Codable {
         floorFt = try c.decodeIfPresent(Int.self, forKey: .floorFt)
         ceilingFt = try c.decodeIfPresent(Int.self, forKey: .ceilingFt)
         if let a = try c.decodeIfPresent([TFRArea].self, forKey: .areas), !a.isEmpty {
-            areas = a
+            areas = a.flatMap(\.singleLoops)                               // a snapshot saved before the split
         } else {   // pre-areas snapshot: its single polygon becomes the one area, TFR-level altitudes
             let poly = try c.decodeIfPresent([Coord].self, forKey: .polygon) ?? []
             areas = [TFRArea(ring: poly, floorFt: floorFt, ceilingFt: ceilingFt)]

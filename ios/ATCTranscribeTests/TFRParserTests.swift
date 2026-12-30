@@ -241,6 +241,43 @@ final class TFRParserTests: XCTestCase {
         XCTAssertFalse(tfr.contains(Coord(lat: 35.0, lon: -78.0)), "midway between the areas is OUTSIDE")
     }
 
+    /// Concord, CA (6/1677) as the FAA sent it on 2026-12-30: the boundary as drawn, then the same boundary as merged.
+    /// Read as one ring it runs around twice, and by the even-odd rule nothing is inside: the map drew no area and a tap
+    /// in the middle found no TFR. The Washington FRZ came the same way.
+    private let twiceAround = [(38.0619, -122.0533), (38.0628, -121.9831), (38.0361, -121.9825), (38.0353, -122.0528), (38.0619, -122.0533)]
+
+    func testBoundarySentTwiceIsOneRing() throws {
+        let avx = (twiceAround + twiceAround).map {
+            "<Avx><codeType>GRC</codeType><geoLat>\($0.0)N</geoLat><geoLong>\(-$0.1)W</geoLong></Avx>"
+        }.joined()
+        let xml = "<TFR><TFRAreaGroup><valDistVerUpper>1499</valDistVerUpper><uomDistVerUpper>FT</uomDistVerUpper>\(avx)</TFRAreaGroup></TFR>"
+        let tfr = try XCTUnwrap(TFRParser.detail(xml, stub: .init(id: "6/1677", type: "SECURITY", title: "Concord")))
+        XCTAssertEqual(tfr.areas.map(\.ring.count), [5])
+        XCTAssertEqual(tfr.areas[0].ceilingFt, 1499)
+        XCTAssertTrue(tfr.contains(Coord(lat: 38.049, lon: -122.018)))
+        XCTAssertFalse(tfr.contains(Coord(lat: 38.049, lon: -121.95)))
+    }
+
+    /// A snapshot saved by an earlier build holds the doubled ring; it must not stay hidden until the next download.
+    func testSavedDoubledRingIsRepairedWhenRead() throws {
+        func json(_ pts: [(Double, Double)]) -> String { pts.map { "{\"lat\":\($0.0),\"lon\":\($0.1)}" }.joined(separator: ",") }
+        let type = String(decoding: try JSONEncoder().encode([TFRType(raw: "SECURITY")]), as: UTF8.self).dropFirst().dropLast()
+        let saved = "{\"id\":\"6/1677\",\"type\":\(type),\"title\":\"Concord\",\"areas\":[{\"ring\":[\(json(twiceAround + twiceAround))]}]}"
+        let tfr = try JSONDecoder().decode(TFR.self, from: Data(saved.utf8))
+        XCTAssertEqual(tfr.areas.count, 1)
+        XCTAssertTrue(tfr.contains(Coord(lat: 38.049, lon: -122.018)))
+    }
+
+    /// Nothing is lost: a second loop over other ground is an area of its own, and an open ring stays as it came.
+    func testOtherLoopsAreKept() {
+        let far = twiceAround.map { ($0.0 + 1, $0.1) }
+        func area(_ p: [(Double, Double)]) -> TFRArea { TFRArea(ring: p.map { Coord(lat: $0.0, lon: $0.1) }, floorFt: 0, ceilingFt: 400) }
+        XCTAssertEqual(area(twiceAround + far).singleLoops, [area(twiceAround), area(far)])
+        XCTAssertEqual(area(Array(twiceAround.dropLast())).singleLoops, [area(Array(twiceAround.dropLast()))])
+        XCTAssertEqual(area(twiceAround).singleLoops, [area(twiceAround)])
+        XCTAssertEqual(area([]).singleLoops, [area([])])
+    }
+
     /// The dominant live-feed shape (62 of 126 NOTAMs on 2026-07-27): the boundary carries the SAME
     /// circle twice — a tessellated vertex ring AND a trailing symbolic CIR. The duplicate must be
     /// dropped, not appended (appending doubled the ring and, when the circle differed, drew a spike).
