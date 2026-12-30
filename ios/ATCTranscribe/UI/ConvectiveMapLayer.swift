@@ -186,7 +186,7 @@ enum ConvectiveCellDraw {
 
     /// The cell's tops in the compact chart form, for the altitude block's upper line.
     ///
-    /// An unstated top reads "—", and that dash is doing real work: `VerticalRelation.topsUnknown` is a
+    /// An unstated top reads "--", and that dash is doing real work: `VerticalRelation.topsUnknown` is a
     /// *threatening* case, because a product that did not measure a top is not evidence of a low one.
     /// Printing a confident number there, or hiding the cell for want of one, would both say the
     /// opposite of what the alert concluded.

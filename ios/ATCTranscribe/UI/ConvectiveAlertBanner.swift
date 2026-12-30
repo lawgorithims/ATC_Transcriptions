@@ -78,3 +78,17 @@ struct ConvectiveAlertBanner: View {
         }
     }
 }
+
+/// The storm banner for a screen that is not the Map, which carries its own in the top bars. A storm ahead
+/// has a time on it, and the pilot it matters to most is reading a plate.
+struct ConvectiveAlertStrip: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        if !model.convectiveThreats.isEmpty {
+            ConvectiveAlertBanner(threats: model.convectiveThreats, palette: model.palette) {
+                model.dismissConvectiveAlert()
+            }
+        }
+    }
+}

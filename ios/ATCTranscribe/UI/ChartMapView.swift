@@ -1716,11 +1716,34 @@ struct ChartMapView: UIViewRepresentable {
             emitRulerSegments()
         }
 
+        /// The chart rotation the aircraft symbols were last turned for.
+        private var turnedForHeading = 0.0
+
         /// Fires continuously DURING a pan/zoom — keeps the plate's corner controls glued to the plate.
         func mapViewDidChangeVisibleRegion(_ mv: MKMapView) {
             emitPlateAnchors(mv)
             emitSearchPoint(mv)
             emitRulerSegments()
+            turnAircraft(mv, heading: mv.camera.heading)
+        }
+
+        /// How an aircraft symbol is turned. The artwork points east, and an annotation view stays square to
+        /// the screen, so the chart's own rotation comes off the track. Below zero is no course: the dot.
+        static func symbolTransform(track: Double, heading: Double) -> CGAffineTransform {
+            guard track >= 0, heading.isFinite else { return .identity }
+            return CGAffineTransform(rotationAngle: CGFloat((track - 90 - heading) * .pi / 180))
+        }
+
+        /// Turn the aircraft on screen with the chart. Only when it has rotated: this runs every frame of a pan.
+        func turnAircraft(_ mv: MKMapView, heading: Double) {
+            guard abs(heading - turnedForHeading) > 0.1 else { return }
+            turnedForHeading = heading
+            for a in trafficByKey.values {                         // bounded: 128 aircraft at most
+                mv.view(for: a)?.transform = Self.symbolTransform(track: a.track, heading: heading)
+            }
+            if let o = ownshipAnn {
+                mv.view(for: o)?.transform = Self.symbolTransform(track: o.course, heading: heading)
+            }
         }
 
         /// Recompute the in-view context layers (airspace outlines [Class B/C/D + special use] + nearby navaids/airports)
@@ -2112,7 +2135,7 @@ struct ChartMapView: UIViewRepresentable {
             case let t as TrafficAnnotation:
                 let v = mv.dequeueReusableAnnotationView(withIdentifier: "tfc") ?? MKAnnotationView(annotation: annotation, reuseIdentifier: "tfc")
                 v.annotation = annotation; v.image = Self.traffic
-                v.transform = CGAffineTransform(rotationAngle: CGFloat((t.track - 90) * .pi / 180))
+                v.transform = Self.symbolTransform(track: t.track, heading: mv.camera.heading)
                 return v
             case let h as HazardAnnotation:
                 let v = mv.dequeueReusableAnnotationView(withIdentifier: "haz") as? MKMarkerAnnotationView
@@ -2127,7 +2150,7 @@ struct ChartMapView: UIViewRepresentable {
                 o.iconStyle = .current
                 v.annotation = annotation
                 v.image = Self.ownPlane(for: o.integrity, style: o.iconStyle, directional: o.course >= 0)
-                v.transform = o.course < 0 ? .identity : CGAffineTransform(rotationAngle: CGFloat((o.course - 90) * .pi / 180))
+                v.transform = Self.symbolTransform(track: o.course, heading: mv.camera.heading)
                 return v
             default: return nil
             }
@@ -2160,7 +2183,7 @@ struct ChartMapView: UIViewRepresentable {
                     a.track = newTrack
                     // On-screen view: rotate now. Off-screen: viewFor applies a fresh transform on reuse.
                     if let v = mv.view(for: a) {
-                        v.transform = CGAffineTransform(rotationAngle: CGFloat((newTrack - 90) * .pi / 180))
+                        v.transform = Self.symbolTransform(track: newTrack, heading: mv.camera.heading)
                     }
                 }
             }
@@ -2183,7 +2206,7 @@ struct ChartMapView: UIViewRepresentable {
                 if a.course != course {                            // rotate only when the course actually changes
                     a.course = course
                     if let v = mv.view(for: a) {
-                        v.transform = course < 0 ? .identity : CGAffineTransform(rotationAngle: CGFloat((course - 90) * .pi / 180))
+                        v.transform = Self.symbolTransform(track: course, heading: mv.camera.heading)
                     }
                 }
                 let style = OwnshipIconStyle.current               // re-draw only on an actual change of
@@ -2388,8 +2411,9 @@ final class AirspaceLabelAnnotation: NSObject, MKAnnotation {
         self.coordinate = coord; self.ceiling = ceiling; self.floor = floor; self.color = color
     }
     /// Feet → the compact chart form: SFC / UNL / hundreds of feet / FLxxx, marked when above ground.
+    /// An unstated altitude is two hyphens, not a dash: the map's font has no dash.
     static func altText(_ ft: Int?, agl: Bool = false) -> String {
-        guard let ft else { return "—" }
+        guard let ft else { return "--" }
         if ft >= 99_999 { return "UNL" }
         if ft <= 0 { return "SFC" }
         if agl { return "\(ft / 100) AGL" }

@@ -59,6 +59,8 @@ struct RootTabView: View {
             // The live GPS bar (when toggled) rides in the SAME bottom inset as the tab bar, just above it —
             // guaranteeing it reserves space and never overlaps the map's bottom widgets or the tab bar.
             VStack(spacing: 0) {
+                // First, so nothing below it pushes it off. The Map shows its own (see ConsoleView).
+                if model.selectedTab != .map { ConvectiveAlertStrip() }
                 // Expired navigation data that looks authoritative is the failure this whole app is
                 // designed against, so the notice rides in the same always-visible inset as the tab bar
                 // rather than waiting to be found in Settings. It renders nothing when all is current.

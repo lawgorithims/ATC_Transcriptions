@@ -32,7 +32,9 @@ final class GPSThreatTests: XCTestCase {
     /// An integrity verdict as the monitor would have published it.
     private func integrity(_ state: GPSIntegrityState, _ reasons: [GPSIntegrityReason],
                            accuracy: Double?) -> GPSIntegrityAssessment {
-        GPSIntegrityAssessment(state: state, reasons: reasons, at: t0, horizontalAccuracyM: accuracy)
+        // Lost in flight: without that no loss is called jamming (see GPSJammingFalseAlarmTests).
+        GPSIntegrityAssessment(state: state, reasons: reasons, at: t0, horizontalAccuracyM: accuracy,
+                               isLossInFlight: true)
     }
 
     /// A device fix, for the end-to-end cases that drive a real `GPSIntegrityMonitor`.
@@ -91,7 +93,7 @@ final class GPSThreatTests: XCTestCase {
     /// Jamming does not have to blow the accuracy out — the commonest presentation on iOS is that the
     /// receiver simply stops delivering. A lost lock under a clean constellation is the same accusation.
     func testGoodGeometryWithStaleFixIsJamming() {
-        let a = classify(integrity(.degraded, [.fixStale], accuracy: 6), pdop: 1.8, hdop: 1.0, sats: 11)
+        let a = classify(integrity(.unreliable, [.fixStale], accuracy: 6), pdop: 1.8, hdop: 1.0, sats: 11)
         XCTAssertEqual(a.threat, .jamming)
         XCTAssertEqual(a.reasons, [.fixLostUnexplainedByGeometry])
         XCTAssertFalse(a.advisory.isEmpty)
@@ -397,9 +399,9 @@ final class GPSThreatTests: XCTestCase {
         // Sustained, not momentary: the monitor now wants `confirmUnreliableCount` agreeing readings
         // before it will call a fix unusable, and jamming is sustained by nature. A single blown
         // estimate is a re-acquisition, and classifying that as jamming is how you cry wolf.
-        m.ingest(fix(dt: 0, accuracy: 250, speedMps: 60))
-        m.ingest(fix(dt: 1, accuracy: 250, speedMps: 60))
-        let integrity = m.ingest(fix(dt: 2, accuracy: 250, speedMps: 60))
+        m.ingest(fix(dt: -1, speedMps: 60))                              // flying, with a good fix
+        for s in 0..<30 { m.ingest(fix(dt: Double(s), accuracy: 250, speedMps: 60)) }
+        let integrity = m.ingest(fix(dt: 30, accuracy: 250, speedMps: 60))
         XCTAssertEqual(integrity.state, .unreliable)
         let a = GPSThreatClassifier.classify(integrity: integrity, predictedDOP: sky(pdop: 1.8, hdop: 1.0),
                                              satellitesAboveMask: 11, now: t0)
@@ -451,6 +453,7 @@ final class GPSThreatFalsePositiveTests: XCTestCase {
         a.reasons = reasons
         a.horizontalAccuracyM = accuracy
         a.at = now
+        a.isLossInFlight = true          // the case most likely to be called jamming
         return a
     }
 
@@ -565,7 +568,7 @@ final class GPSThreatStaleGeometryTests: XCTestCase {
 
     private func blownAccuracyGoodSky(dop: PredictedDOP?, sats: Int?) -> GPSThreatAssessment {
         let integ = GPSIntegrityAssessment(state: .unreliable, reasons: [.accuracyUnusable],
-                                           at: now, horizontalAccuracyM: 200)
+                                           at: now, horizontalAccuracyM: 200, isLossInFlight: true)
         return GPSThreatClassifier.classify(integrity: integ, predictedDOP: dop,
                                             satellitesAboveMask: sats, now: now)
     }

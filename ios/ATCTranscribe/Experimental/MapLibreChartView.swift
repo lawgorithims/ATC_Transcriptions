@@ -1369,6 +1369,9 @@ struct MapLibreChartView: UIViewRepresentable {
             // both and the existing signature gate already covers the fix.
             let holdLabel = MLNSymbolStyleLayer(identifier: "hold-label", source: holdSrc)
             holdLabel.text = NSExpression(forKeyPath: "ident")
+            // The only bundled font. Unnamed, the request fails, and a tile waiting for its letters draws
+            // nothing at all: the racetrack on the same source went missing with the name.
+            holdLabel.textFontNames = NSExpression(forConstantValue: ["Arial Bold"])
             holdLabel.textFontSize = NSExpression(forConstantValue: 10)
             holdLabel.textColor = NSExpression(forConstantValue: UIColor(red: 0.95, green: 0.24, blue: 0.62, alpha: 1))
             holdLabel.textHaloColor = NSExpression(forConstantValue: UIColor.black.withAlphaComponent(0.85))

@@ -48,7 +48,8 @@ struct WxTrendPin: Equatable {
     let ident: String
     let coord: Coord
     let severity: WxTrendMarker.Severity
-    /// Short caption drawn under the marker, e.g. "KBOS ↓400" — enough to know WHICH field without tapping.
+    /// Short caption drawn under the marker, e.g. "KBOS -400" — enough to know WHICH field without tapping.
+    /// Plain characters only: the map's font has no arrows, and it draws nothing for one it lacks.
     let caption: String
 
     /// Resolve a set of trend results to map pins. Stations we can't place are dropped, not guessed.
@@ -58,8 +59,8 @@ struct WxTrendPin: Equatable {
         for r in results.prefix(limit) {                            // bounded (rule 2)
             guard let c = NavDatabase.resolve(r.ident, near: nil) else { continue }
             var cap = r.ident
-            if let ft = r.ceilingRateFtPerHr, ft <= -50 { cap += " ↓\(Int(abs(ft).rounded()))" }
-            else if let v = r.visRateSmPerHr, v <= -0.5 { cap += String(format: " ↓%.1fSM", abs(v)) }
+            if let ft = r.ceilingRateFtPerHr, ft <= -50 { cap += " -\(Int(abs(ft).rounded()))" }
+            else if let v = r.visRateSmPerHr, v <= -0.5 { cap += String(format: " -%.1fSM", abs(v)) }
             out.append(WxTrendPin(ident: r.ident, coord: c,
                                   severity: r.projectsCategoryDrop ? .dropping : .falling,
                                   caption: cap))

@@ -32,10 +32,16 @@ struct WindAltitudeSlider: View {
     /// feed. Without this the chip went on naming a GFS cycle and its age for a layer that had stopped
     /// drawing, which reads as "the wind really is calm here".
     let thermalWarm: Bool
+    /// The height there is to draw in, `topInset` included.
+    let maxHeight: CGFloat
 
-    /// Track geometry. The track is tall enough for ten legible detents on an iPad and still fits an
-    /// iPhone in landscape.
-    private static let trackHeight: CGFloat = 300
+    /// Track geometry. Ten legible detents need 300 pt, which an iPad and an upright phone have.
+    static let fullTrack: CGFloat = 300
+    /// Below this the ten labels run into each other.
+    static let shortestTrack: CGFloat = 120
+    /// The status chip at its tallest (level, status, color key), and the gap above it.
+    static let chipHeight: CGFloat = 78
+    private static let gap: CGFloat = 10
     private static let trackWidth: CGFloat = 4
     private static let thumbSize: CGFloat = 26
     /// Clear of the system left-edge back-swipe band.
@@ -46,8 +52,26 @@ struct WindAltitudeSlider: View {
     private var levels: [WindLevel] { WindLevel.allCases }
     private var level: WindLevel { WindLevel.at(index: levelIndex) }
 
+    /// The track that fits, and whether the chip has to go beside it. A phone on its side has about 230 pt
+    /// under the bars: the fixed 300 pt track grew the console past the window, and the top bar and the tab
+    /// bar went off the two ends of the screen.
+    static func fit(maxHeight: CGFloat, topInset: CGFloat) -> (track: CGFloat, chipBeside: Bool) {
+        // 24 is the panel's own padding. The labels stand one row taller than the track.
+        let rows = CGFloat(max(WindLevel.allCases.count - 1, 1))
+        func track(in room: CGFloat) -> CGFloat { (room - 24) * rows / (rows + 1) }
+        let room = maxHeight - topInset - gap
+        let below = track(in: room - gap - chipHeight)
+        if below >= 200 { return (min(below, fullTrack), false) }
+        return (min(max(track(in: room), shortestTrack), fullTrack), true)
+    }
+
+    private var trackHeight: CGFloat { Self.fit(maxHeight: maxHeight, topInset: topInset).track }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let beside = Self.fit(maxHeight: maxHeight, topInset: topInset).chipBeside
+        let layout = beside ? AnyLayout(HStackLayout(alignment: .top, spacing: Self.gap))
+                            : AnyLayout(VStackLayout(alignment: .leading, spacing: Self.gap))
+        layout {
             track
             statusChip
         }
@@ -63,14 +87,14 @@ struct WindAltitudeSlider: View {
             ZStack(alignment: .top) {
                 Capsule()
                     .fill(palette.border)
-                    .frame(width: Self.trackWidth, height: Self.trackHeight)
+                    .frame(width: Self.trackWidth, height: trackHeight)
                 Capsule()
                     .fill(palette.accent.opacity(0.85))       // filled from the ground up to the selection
-                    .frame(width: Self.trackWidth, height: max(Self.trackHeight - offset(for: levelIndex), 2))
+                    .frame(width: Self.trackWidth, height: max(trackHeight - offset(for: levelIndex), 2))
                     .offset(y: offset(for: levelIndex))
                 thumb
             }
-            .frame(width: Self.thumbSize, height: Self.trackHeight)
+            .frame(width: Self.thumbSize, height: trackHeight)
             .contentShape(Rectangle())
             .gesture(drag)
             // ORDER MATTERS: promote to a single element, THEN name it. An identifier applied before the
@@ -113,7 +137,7 @@ struct WindAltitudeSlider: View {
                 Text(lvl.shortLabel)
                     .font(.dsLabelS.weight(lvl == level ? .bold : .regular))
                     .foregroundStyle(lvl == level ? palette.accent : palette.textDim)
-                    .frame(height: Self.trackHeight / CGFloat(max(levels.count - 1, 1)),
+                    .frame(height: trackHeight / CGFloat(max(levels.count - 1, 1)),
                            alignment: .center)
                     .onTapGesture {
                         guard lvl != level else { return }
@@ -122,14 +146,14 @@ struct WindAltitudeSlider: View {
                     }
             }
         }
-        .frame(height: Self.trackHeight + Self.trackHeight / CGFloat(max(levels.count - 1, 1)))
+        .frame(height: trackHeight + trackHeight / CGFloat(max(levels.count - 1, 1)))
     }
 
     /// Points from the top of the track to a detent.
     private func offset(for index: Int) -> CGFloat {
         let span = max(levels.count - 1, 1)
         let clamped = min(max(index, 0), span)
-        return Self.trackHeight * CGFloat(span - clamped) / CGFloat(span)
+        return trackHeight * CGFloat(span - clamped) / CGFloat(span)
     }
 
     /// Snap to the nearest detent, with a haptic on each crossing — the tick is what makes ten discrete
@@ -139,7 +163,7 @@ struct WindAltitudeSlider: View {
             .onChanged { value in
                 dragging = true
                 let span = max(levels.count - 1, 1)
-                let fraction = 1 - min(max(value.location.y / Self.trackHeight, 0), 1)
+                let fraction = 1 - min(max(value.location.y / trackHeight, 0), 1)
                 let snapped = Int((fraction * CGFloat(span)).rounded())
                 guard snapped != levelIndex else { return }
                 Haptics.impact(.light)

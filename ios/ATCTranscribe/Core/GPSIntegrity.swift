@@ -61,6 +61,13 @@ struct GPSIntegrityAssessment: Equatable, Sendable {
     /// with no baro. nil until two fixes span the baseline with usable altitudes.
     var verticalSpeedFpm: Double?
 
+    /// The last good fix came from this device's own receiver at flying speed, and it was long enough ago
+    /// that this is not a dip. Without it nothing shows the device ever had an open sky: coarse accuracy
+    /// alone is what an iPad on a kitchen table reports.
+    var isLossInFlight = false
+    /// The fix is coarse because Precise Location is off, not because of the signal.
+    var isApproximate = false
+
     /// This verdict was PINNED by `--force-gps-integrity`, not measured. Always false in a release
     /// build, because the only thing that can set it does not exist in one.
     ///
@@ -185,6 +192,13 @@ final class GPSIntegrityMonitor {
         /// rather than one reading, it latches for `suspectHoldS` on purpose, and softening it would
         /// weaken the one detector here that is actually about spoofing.
         var confirmUnreliableCount = 3
+        /// Ground speed that means flying (60 kt). Slower is a taxi, and a taxi can end in a hangar.
+        var flyingSpeedMps = 30.9
+        /// How long the good fixes must have been gone before it counts as a loss in flight. A device
+        /// turned over in the cockpit, or shaded in a turn, is back well within this.
+        var lossInFlightS = 30.0
+        /// Past this the aircraft may have landed, and the last good fix says nothing about now.
+        var lossInFlightMaxS = 1800.0
         /// Pairwise checks are skipped across gaps longer than this — a backgrounded app resuming is a
         /// gap, not a teleport, and must never be reported as one.
         var maxPairGapS = 30.0
@@ -204,7 +218,8 @@ final class GPSIntegrityMonitor {
     private var suspectReasons: [GPSIntegrityReason] = []
     /// Consecutive observations that wanted `.unreliable` — see `Config.confirmUnreliableCount`.
     private var unreliableRun = 0
-
+    /// When the last usable fix was taken, if it had the aircraft flying; nil if it did not.
+    private var lastFlyingFixAt: Date?
 
     init(config: Config = .init()) {
         self.config = config
@@ -225,6 +240,7 @@ final class GPSIntegrityMonitor {
         if fix.isSimulated { reasons.append(.simulatedSource) }
         if let prev = history.last { reasons.append(contentsOf: pairReasons(prev: prev, fix: fix)) }
 
+        noteFlying(fix)
         history.append(fix)
         if history.count > Self.maxHistory { history.removeFirst(history.count - Self.maxHistory) }
 
@@ -258,6 +274,7 @@ final class GPSIntegrityMonitor {
         suspectUntil = nil
         suspectReasons = []
         unreliableRun = 0
+        lastFlyingFixAt = nil
         assessment = GPSIntegrityAssessment()
     }
 
@@ -270,6 +287,21 @@ final class GPSIntegrityMonitor {
         return []
     }
 
+    /// Remember whether the latest usable fix had the aircraft flying. A coarse fix says nothing either
+    /// way; a usable one that is slow, has no speed, or came from an external receiver says no.
+    private func noteFlying(_ fix: DeviceFix) {
+        guard fix.horizontalAccuracyM <= config.unusableAccuracyM else { return }
+        let speedKnown = (fix.speedAccuracyMps ?? 0) <= config.speedAccuracyLimitMps
+        let flying = !fix.isFromAccessory && speedKnown && (fix.groundSpeedMps ?? 0) >= config.flyingSpeedMps
+        lastFlyingFixAt = flying ? fix.timestamp : nil
+    }
+
+    private func isLossInFlight(now: Date) -> Bool {
+        guard let last = lastFlyingFixAt else { return false }
+        let gone = now.timeIntervalSince(last)
+        return gone >= config.lossInFlightS && gone <= config.lossInFlightMaxS
+    }
+
     /// Consistency between two consecutive fixes: does the distance travelled agree with the velocity
     /// the receiver independently reported, and is the motion physically possible?
     private func pairReasons(prev: DeviceFix, fix: DeviceFix) -> [GPSIntegrityReason] {
@@ -279,7 +311,10 @@ final class GPSIntegrityMonitor {
         assert(metres >= 0, "distance must be non-negative")
         var out: [GPSIntegrityReason] = []
 
-        if (metres / dt) * 1.943844492 > config.maxGroundSpeedKt { out.append(.impossibleSpeed) }
+        // Less both accuracy radii: a fix good to a mile, then one good to 5 m, moves the symbol a mile
+        // in a second without anything having moved.
+        let atLeast = max(metres - prev.horizontalAccuracyM - fix.horizontalAccuracyM, 0)
+        if (atLeast / dt) * 1.943844492 > config.maxGroundSpeedKt { out.append(.impossibleSpeed) }
 
         // The spoofing tell: position discontinuity while the velocity solution stays smooth. Both
         // accuracy radii are subtracted out so ordinary noise at the edge of a poor fix never trips it.
@@ -324,7 +359,9 @@ final class GPSIntegrityMonitor {
         // until `confirmUnreliableCount` of them agree — see that field for why one is not evidence.
         // Counted, not timed, so it behaves the same at any fix rate. Age is exempt: it is measured, not
         // a noisy reading, and waiting for three more ticks only kept a dead fix usable for longer.
-        if reasons.contains(.fixStale), staleAge >= config.staleUnusableS {
+        // So is an approximate fix: iOS blurred it, and the next one will be just as coarse.
+        if (reasons.contains(.fixStale) && staleAge >= config.staleUnusableS)
+            || (fix.isApproximate && state == .unreliable) {
             unreliableRun = config.confirmUnreliableCount
         } else if state == .unreliable {
             unreliableRun = min(unreliableRun + 1, config.confirmUnreliableCount)
@@ -348,6 +385,8 @@ final class GPSIntegrityMonitor {
         let ordered = Self.ordered(reasons, staleAge: staleAge, config: config)
         var next = GPSIntegrityAssessment(state: state, reasons: ordered, at: now,
                                           horizontalAccuracyM: accuracy)
+        next.isLossInFlight = isLossInFlight(now: now)
+        next.isApproximate = fix.isApproximate
         next.courseUsable = courseUsable(fix, state: state)
         next.speedUsable = speedUsable(fix, state: state)
         next.verticalSpeedFpm = state >= .unreliable ? nil : verticalSpeedFpm()

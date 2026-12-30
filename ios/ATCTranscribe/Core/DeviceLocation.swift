@@ -43,6 +43,8 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
     private let manager = CLLocationManager()
     private let monitor = GPSIntegrityMonitor()
     private var running = false
+    /// False while iOS gives this app only an approximate location (Settings, Precise Location off).
+    private(set) var isPrecise = true
     /// Someone asked for GPS. Outlives a refusal, so granting Location later starts the feed.
     private var wanted = false
 
@@ -126,6 +128,7 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
         wanted = true
         guard !running else { return }
         running = true
+        precisionChanged(to: manager.accuracyAuthorization)
         switch manager.authorizationStatus {
         case .notDetermined:                       manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse, .authorizedAlways: startFeed()
@@ -220,7 +223,8 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
               FeedNumber.coordinate(lat: l.coordinate.latitude, lon: l.coordinate.longitude) != nil else { return }
         guard Date().timeIntervalSince(l.timestamp) <= Self.maxArrivalAgeS else { return }   // cached, not live
         let c = Coord(lat: l.coordinate.latitude, lon: l.coordinate.longitude)
-        let f = Self.widen(l, coord: c)
+        var f = Self.widen(l, coord: c)
+        f.isApproximate = !isPrecise
         // A replay of the fix that went quiet is not GPS coming back.
         if integrity.isFixStale, let last = monitor.lastFix, f.timestamp <= last.timestamp { return }
         let verdict = monitor.ingest(f)
@@ -262,12 +266,23 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
             #else
             f.isSimulated = l.sourceInformation?.isSimulatedBySoftware ?? false
             #endif
+            f.isFromAccessory = l.sourceInformation?.isProducedByAccessory ?? false
         }
         return f
     }
 
     func locationManagerDidChangeAuthorization(_ m: CLLocationManager) {
+        precisionChanged(to: m.accuracyAuthorization)
         authorizationChanged(to: m.authorizationStatus)
+    }
+
+    /// Internal so a test can supply the setting. The jump between an exact and a blurred position is not
+    /// motion, so the two are never compared: the old position goes, and the next fix starts afresh.
+    func precisionChanged(to accuracy: CLAccuracyAuthorization) {
+        let precise = accuracy != .reducedAccuracy
+        guard precise != isPrecise else { return }
+        isPrecise = precise
+        if !isSimulating { clearPosition() }
     }
 
     /// Internal so a test can supply the status. Keyed on `wanted`, not `running`: a refusal stops the

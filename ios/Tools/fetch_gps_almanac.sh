@@ -30,19 +30,24 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEST_DIR="$SCRIPT_DIR/../ATCTranscribe/Resources/gps"
 DEST="$DEST_DIR/almanac.yuma.txt"
 YEAR="$(date -u +%Y)"
-INDEX="https://celestrak.org/GPS/almanac/Yuma/$YEAR/"
 
 log() { printf '\033[1;36m== %s\033[0m\n' "$*"; }
 die() { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 
 mkdir -p "$DEST_DIR"
 
-log "listing $INDEX"
-# The index lists almanac.yuma.week<WWWW>.<SSSSSS>.txt; the last one sorted is the newest.
-NEWEST="$(curl -fsS --max-time 60 "$INDEX" \
-          | grep -oE 'almanac\.yuma\.week[0-9]+\.[0-9]+\.txt' \
-          | sort -u | tail -1)" || die "could not list the almanac index (network?)"
-[ -n "$NEWEST" ] || die "no almanac files found at $INDEX"
+# Each year has its own folder, and in the first days of January this year's is empty or not there yet.
+NEWEST=""
+for Y in "$YEAR" "$((YEAR - 1))"; do
+    INDEX="https://celestrak.org/GPS/almanac/Yuma/$Y/"
+    log "listing $INDEX"
+    # The index lists almanac.yuma.week<WWWW>.<SSSSSS>.txt; the last one sorted is the newest.
+    NEWEST="$(curl -fsS --max-time 60 "$INDEX" \
+              | grep -oE 'almanac\.yuma\.week[0-9]+\.[0-9]+\.txt' \
+              | sort -u | tail -1)" || NEWEST=""
+    [ -z "$NEWEST" ] || break
+done
+[ -n "$NEWEST" ] || die "no almanac files found for $YEAR or the year before (network?)"
 
 log "downloading $NEWEST"
 TMP="$(mktemp)"

@@ -64,6 +64,7 @@ struct RouteMapSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom) { legend(p) }
+            .safeAreaInset(edge: .bottom, spacing: 0) { ConvectiveAlertStrip() }   // this map covers the one on the console
             .navigationTitle("Route map")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -448,7 +448,7 @@ final class AppModel: ObservableObject {
         didSet {
             // An improvement clears the acknowledgement, so the next degradation announces itself
             // again rather than inheriting a dismissal from a condition that has since passed.
-            if gpsIntegrity.state < .degraded { gpsIntegrityAckedUpTo = nil }
+            if gpsIntegrity.state < .degraded { gpsIntegrityAckedUpTo = nil; gpsThreatAcked = nil }
         }
     }
     /// The worst integrity state the pilot has acknowledged, or nil for none.
@@ -459,29 +459,35 @@ final class AppModel: ObservableObject {
     /// reason: an X that mutes a whole category is an X that switches a safety advisory off for the
     /// flight, and nobody intends that when they tap it.
     @Published private(set) var gpsIntegrityAckedUpTo: GPSIntegrityState?
+    /// The worst cause the pilot has acknowledged. Kept apart from the state: closing "accuracy degraded"
+    /// is not an answer to "GPS spoofing suspected", which can arrive while the state stays the same.
+    /// Cleared only with the state above, so a verdict that comes and goes does not reopen the banner.
+    @Published private(set) var gpsThreatAcked: GPSThreat?
 
     /// True when the integrity banner has something to say that the pilot has not already waved away.
     var showsGPSIntegrityBanner: Bool {
-        Self.showsIntegrityBanner(state: gpsIntegrity.state,
-                                  interference: gpsThreat.threat.isInterference,
-                                  ackedUpTo: gpsIntegrityAckedUpTo)
+        Self.showsIntegrityBanner(state: gpsIntegrity.state, threat: gpsThreat.threat,
+                                  ackedUpTo: gpsIntegrityAckedUpTo, ackedThreat: gpsThreatAcked)
     }
 
     /// The acknowledgement rule, pure so it can be pinned by a test: show from `.degraded` up, or for
     /// any interference verdict, unless the pilot has already acknowledged a state at least this bad.
-    /// A WORSE state always re-announces — see `gpsIntegrityAckedUpTo`.
-    /// `nonisolated` because it touches no actor state — it is a decision table over three values, and
+    /// A WORSE state always re-announces — see `gpsIntegrityAckedUpTo` — and so does interference worse
+    /// than any acknowledged: jamming waved away does not cover spoofing.
+    /// `nonisolated` because it touches no actor state — it is a decision table over four values, and
     /// a test should be able to ask it a question without hopping to the main actor to do so.
-    nonisolated static func showsIntegrityBanner(state: GPSIntegrityState, interference: Bool,
-                                                 ackedUpTo: GPSIntegrityState?) -> Bool {
-        if interference { return ackedUpTo == nil }
+    nonisolated static func showsIntegrityBanner(state: GPSIntegrityState, threat: GPSThreat,
+                                                 ackedUpTo: GPSIntegrityState?,
+                                                 ackedThreat: GPSThreat?) -> Bool {
+        if threat.isInterference, threat > (ackedThreat ?? .none) { return true }
         guard state >= .degraded else { return false }
         guard let acked = ackedUpTo else { return true }
         return state > acked
     }
 
-    /// X on the GPS integrity banner — acknowledge the CURRENT state and nothing worse.
+    /// X on the GPS integrity banner — acknowledge the CURRENT state and cause, and nothing worse.
     func dismissGPSIntegrityBanner() {
+        gpsThreatAcked = max(gpsThreat.threat, gpsThreatAcked ?? .none)
         gpsIntegrityAckedUpTo = max(gpsIntegrity.state, gpsIntegrityAckedUpTo ?? .unknown)
     }
     /// The widened last fix behind `gpsIntegrity` (altitudes, velocity uncertainties, geoid undulation).
@@ -615,7 +621,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var nrstBlocked: NRSTBlocked?
     /// Serializes refreshes: one detached compute at a time, so the background terrain instance is
     /// never faulted from two threads (see `nrstTerrain`).
-    private var nrstRefreshInFlight = false
+    private(set) var nrstRefreshInFlight = false
+    /// Counts the times the ranking was dropped, so a pass that began before one cannot put it back.
+    private var nrstEpoch = 0
+    /// A refresh was asked for while a pass was running; it runs next if that pass was thrown away.
+    private var nrstWaitingWeather: [String: NRSTWeather]?
     /// Last altitude the merged GPS actually reported, for the carry-forward in `resolveNRSTAltitude`.
     /// Deliberately NOT persisted: an altitude from a previous session is not a fallback, it is fiction.
     private var lastKnownAltitude: (ftMSL: Double, at: Date)?
@@ -3852,7 +3862,8 @@ final class AppModel: ObservableObject {
                     : nil
         gpsThreat = GPSThreatClassifier.classify(integrity: verdict,
                                                  predictedDOP: geometryTrusted ? predictedDOP : nil,
-                                                 satellitesAboveMask: visible, now: now)
+                                                 satellitesAboveMask: visible,
+                                                 otherReceiverHasFix: stratuxOwnshipTrusted, now: now)
     }
 
     /// Past this almanac age the predicted geometry is too drifted to base an interference accusation on,
@@ -4059,10 +4070,45 @@ final class AppModel: ObservableObject {
     /// rendering that as "no landable airports within 87 NM" would be a confident falsehood on the
     /// emergency path.
     func refreshNRST(weather: [String: NRSTWeather]) async {
-        guard !nrstRefreshInFlight else { return }
-        guard let coord = presentPosition else {
-            nrstAssessment = nil; nrstBlocked = .noPosition; return
+        guard scenePhaseActive else { return }      // the list is dropped in the background; keep it so
+        guard !nrstRefreshInFlight else { nrstWaitingWeather = weather; return }
+        nrstRefreshInFlight = true
+        defer { nrstRefreshInFlight = false; nrstWaitingWeather = nil }
+        var weather = weather
+        for _ in 0..<4 {                            // bounded (rule 2)
+            nrstWaitingWeather = nil
+            guard let situation = nrstSituation() else { nrstAssessment = nil; return }
+            let epoch = nrstEpoch
+            let (assessment, queryable) = await Self.rankNRST(situation, weather: weather)
+            if epoch == nrstEpoch {
+                nrstAssessment = assessment
+                nrstDatabaseAvailable = queryable
+                return
+            }
+            // Dropped while it ran: these ranges are from before the pilot looked away. Whoever came back
+            // since is waiting on this pass, so rank again for them now, from here.
+            guard let next = nrstWaitingWeather else { return }
+            weather = next
         }
+    }
+
+    /// One ranking, off the main actor. Only `refreshNRST` calls it, one at a time (see `nrstTerrain`).
+    private nonisolated static func rankNRST(_ situation: GlideSituation,
+                                             weather: [String: NRSTWeather]) async -> (NRSTAssessment, Bool) {
+        await Task.detached(priority: .userInitiated) {
+            let radius = NearestAirports.searchRadiusNm(for: situation)
+            let airports = AirportData.airportsNear(situation.coord, radiusNm: radius, limit: 256)
+            let assessment = NearestAirports.assess(situation: situation, airports: airports,
+                                                    runwaysFor: { AirportData.runways(airport: $0) },
+                                                    weather: weather, terrain: nrstTerrain,
+                                                    now: Date())
+            return (assessment, AirportData.isQueryable)
+        }.value
+    }
+
+    /// What the ranking is computed from, or nil with the reason in `nrstBlocked`.
+    private func nrstSituation() -> GlideSituation? {
+        guard let coord = presentPosition else { nrstBlocked = .noPosition; return nil }
         let readout = GPSReadout.merge(stratux: freshStratuxGPS, device: deviceLocation.fix)
         let ratio = selectedAircraft?.glideRatio
         let glideRatio = ratio ?? NearestAirports.defaultGlideRatio
@@ -4074,7 +4120,7 @@ final class AppModel: ObservableObject {
         let liveSigmaM = (readout.source == .device) ? deviceLocation.fix?.verticalAccuracyM : nil
         guard let altitude = resolveNRSTAltitude(readout: readout, glideRatio: glideRatio,
                                                  liveSigmaM: liveSigmaM) else {
-            nrstAssessment = nil; nrstBlocked = .noAltitude; return
+            nrstBlocked = .noAltitude; return nil
         }
         nrstBlocked = nil
         var situation = GlideSituation(coord: coord, altitudeFtMSL: altitude.ftMSL,
@@ -4099,19 +4145,7 @@ final class AppModel: ObservableObject {
             situation.windFromDeg = w.fromDeg
             situation.windKts = w.kts
         }
-        nrstRefreshInFlight = true
-        let result = await Task.detached(priority: .userInitiated) { () -> (NRSTAssessment, Bool) in
-            let radius = NearestAirports.searchRadiusNm(for: situation)
-            let airports = AirportData.airportsNear(coord, radiusNm: radius, limit: 256)
-            let assessment = NearestAirports.assess(situation: situation, airports: airports,
-                                                    runwaysFor: { AirportData.runways(airport: $0) },
-                                                    weather: weather, terrain: Self.nrstTerrain,
-                                                    now: Date())
-            return (assessment, AirportData.isQueryable)
-        }.value
-        nrstRefreshInFlight = false
-        nrstAssessment = result.0
-        nrstDatabaseAvailable = result.1
+        return situation
     }
 
     /// Drop the ranking when nobody can see it.
@@ -4122,7 +4156,10 @@ final class AppModel: ObservableObject {
     /// from a position ten minutes behind the aircraft, under live DIRECT buttons. A field listed as in
     /// glide could be well out of it by then. Clearing costs one recompute on return (sub-second) and
     /// replaces a confident wrong answer with "Computing glide ranking…", which is true.
-    func clearNRSTAssessment() { nrstAssessment = nil }
+    func clearNRSTAssessment() {
+        nrstEpoch += 1
+        nrstAssessment = nil
+    }
 
     /// The altitude the glide is computed from: the live GPS altitude, else the last known one carried
     /// forward. nil = neither is usable, and the ranking refuses rather than guessing.
@@ -4611,10 +4648,8 @@ final class AppModel: ObservableObject {
 
     func refreshDataCurrency(now: Date = Date()) {
         var sources: [(name: String, provenance: DataProvenance)] = [("Procedures", CIFP.provenance)]
-        if let eff = Procedures.effectiveDate, let exp = Procedures.expiryDate {
-            sources.append(("Plates", DataProvenance(source: "FAA d-TPP", cycle: Procedures.cycle,
-                                                     effective: eff, expires: exp, ingestedAt: nil)))
-        }
+        let plates = Procedures.provenance
+        if plates.effective != nil, plates.expires != nil { sources.append(("Plates", plates)) }
         sources.append(("Airports", AirportData.provenance))
         sources.append(("Charts", ChartLibrary.shared.servedProvenance))
         // Airspace was absent from this sweep entirely until it gained a cycle — 2,829 Class B/C/D
@@ -5654,6 +5689,7 @@ final class AppModel: ObservableObject {
             syncRadar()                             // stop the weather-radar fetch in the background
             syncWind()                              // and the wind fetch
             clearTraffic()
+            clearNRSTAssessment()                   // ranked from here; the return may be from anywhere
             // Stop capture so the feed isn't streamed/played in the background, and release the audio
             // session so the `audio` background mode can't keep the app awake (the battery drain + the
             // "I still hear ATC on the home screen" report).

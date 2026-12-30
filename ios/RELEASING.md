@@ -91,6 +91,18 @@ sqlite3 <new>.sqlite "select count(*) from airport;"   # vs the same query on th
 `BundledNavDataTests` enforces the rest — dateable provenance, nothing effective in the future,
 nothing more than one extra cycle stale, and the same corpus checks a download must pass.
 
+### The GPS almanac, every build
+
+```bash
+bash ios/Tools/fetch_gps_almanac.sh       # newest almanac -> Resources/gps/almanac.yuma.txt, then commit it
+```
+
+The app stops trusting the almanac 90 days after its date, and from then on it cannot tell jamming from an
+ordinary loss of signal: real jamming shows only as "GPS position unusable". Nothing downloads a newer one, so
+a build is good for 90 days less the almanac's age when it shipped. One went stale this way on 2026-10-24 and
+nobody noticed. `BundledAlmanacTests` fails when the bundled file is more than 30 days old. It fails on an old
+checkout too, and the answer there is the same: run the script.
+
 ## 2. Bundle the cycle IN FORCE, never the next one
 
 The FAA posts each cycle weeks early, so "grab the newest file on the server" is the natural mistake
