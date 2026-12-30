@@ -267,6 +267,10 @@ actor ConvectiveSigmetService {
     /// Single edge-triggered entry point — redundant calls are no-ops (no start/stop race).
     func sync(enabled: Bool) { enabled ? start() : stop() }
 
+    /// Publish the saved set without polling. Reading a small file makes no heat, so a device too hot to
+    /// poll still shows what it had, with its real age.
+    func showSaved() { loadCacheOnce() }
+
     private func start() {
         guard pollTask == nil else { return }
         loadCacheOnce()
@@ -387,8 +391,9 @@ actor ConvectiveSigmetService {
                 source = c.source; dismissOverride = c.dismissOverride
             }
             var cell: ConvectiveCell {
-                ConvectiveCell(id: id, label: label, polygon: polygon, topsFtMSL: topsFtMSL,
-                               baseFtMSL: baseFtMSL, observedAt: observedAt, validUntil: validUntil,
+                ConvectiveCell(id: id, label: label, polygon: polygon,
+                               topsFtMSL: ConvectiveFeed.plausibleFt(topsFtMSL),
+                               baseFtMSL: ConvectiveFeed.plausibleFt(baseFtMSL), observedAt: observedAt, validUntil: validUntil,
                                severity: severity, movingFromDeg: movingFromDeg, motionKt: motionKt,
                                source: source ?? .sigmet, dismissOverride: dismissOverride)
             }

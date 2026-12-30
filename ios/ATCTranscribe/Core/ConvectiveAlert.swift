@@ -113,7 +113,10 @@ struct ConvectiveCell: Identifiable, Equatable, Sendable {
     /// one o'clock. Keyed on `id` alone, a pilot tapping away today's 1C would silently mute every future
     /// 1C for the rest of the session — a safety alert switched off for the flight by one dismissal of
     /// something unrelated.
-    var dismissKey: String { dismissOverride ?? "\(id)@\(Int(observedAt.timeIntervalSince1970))" }
+    var dismissKey: String {
+        // `%.0f`, because `Int(_:)` crashes on an issue time a damaged feed got absurdly wrong.
+        dismissOverride ?? "\(id)@" + String(format: "%.0f", observedAt.timeIntervalSince1970.rounded(.down))
+    }
 
     /// The mean of the polygon's vertices — the matching and dedupe anchor.
     ///
@@ -457,12 +460,32 @@ enum ConvectiveAlert {
     static func threats(cells: [ConvectiveCell],
                         ownship: ConvectiveOwnship,
                         now: Date,
+                        dismissed: [String: ConvectiveThreat.Kind] = [:],
                         topWindKt: (ConvectiveCell) -> Double? = { _ in nil }) -> [ConvectiveThreat] {
+        forBanner(ranked(cells: cells, ownship: ownship, now: now, dismissed: dismissed, topWindKt: topWindKt))
+    }
+
+    /// Whether a warning the pilot closed covers one of `kind` for the same report.
+    ///
+    /// Closing amber accepts passing close by. It says nothing about flying in, so red still shows.
+    /// Closing red covers amber too: the pilot has been told the worse of the two.
+    static func isSilenced(_ kind: ConvectiveThreat.Kind, by dismissed: ConvectiveThreat.Kind?) -> Bool {
+        dismissed == .penetration || dismissed == kind
+    }
+
+    /// Every warning, worst first, without the banner's cap. A closed one is left out here, before the cap,
+    /// so that four closed warnings cannot use up the banner's four places.
+    static func ranked(cells: [ConvectiveCell],
+                       ownship: ConvectiveOwnship,
+                       now: Date,
+                       dismissed: [String: ConvectiveThreat.Kind] = [:],
+                       topWindKt: (ConvectiveCell) -> Double? = { _ in nil }) -> [ConvectiveThreat] {
         assert(cells.count <= maxCells, "cell snapshot bounded by the service")
         assert((-90...90).contains(ownship.position.lat), "ownship latitude in range")
         var out: [ConvectiveThreat] = []
         for cell in cells.prefix(maxCells) {
-            if let t = threat(cell: cell, ownship: ownship, now: now, topWindKt: topWindKt(cell)) {
+            if let t = threat(cell: cell, ownship: ownship, now: now, topWindKt: topWindKt(cell)),
+               !isSilenced(t.kind, by: dismissed[cell.dismissKey]) {
                 out.append(t)
             }
         }
@@ -473,6 +496,12 @@ enum ConvectiveAlert {
             if a.cell.isTornadoWarning != b.cell.isTornadoWarning { return a.cell.isTornadoWarning }
             return a.closestApproachNm < b.closestApproachNm
         }
+        return out
+    }
+
+    /// The warnings the banner carries, out of `ranked`.
+    static func forBanner(_ ranked: [ConvectiveThreat]) -> [ConvectiveThreat] {
+        var out = ranked
         // The banner's cap must not be what hides a tornado warning, so the first one keeps a place.
         if let i = out.firstIndex(where: { $0.cell.isTornadoWarning }), i >= maxThreats {
             out.insert(out.remove(at: i), at: maxThreats - 1)
@@ -609,6 +638,19 @@ enum ConvectiveAlertText {
             return when == "now"
                 ? "\(nm) NM from \(t.cell.label)"
                 : "Within \(nm) NM of \(t.cell.label) in \(when)"
+        }
+    }
+
+    /// What VoiceOver says when a warning first appears.
+    static func spoken(_ t: ConvectiveThreat) -> String { "Storm warning. \(headline(t))" }
+
+    /// Under a storm whose warning the pilot closed.
+    static func dismissedNote(_ kind: ConvectiveThreat.Kind) -> String {
+        switch kind {
+        case .proximity:
+            return "You closed this warning. It comes back if your track goes into the storm, or when a new report is issued."
+        case .penetration:
+            return "You closed this warning. It stays closed until a new report is issued."
         }
     }
 

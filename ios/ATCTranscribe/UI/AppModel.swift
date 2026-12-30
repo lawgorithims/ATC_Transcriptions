@@ -1404,9 +1404,14 @@ final class AppModel: ObservableObject {
             refreshConvectiveAlert()           // off → clears the banner; on → recomputes
         }
     }
-    /// Bulletins the pilot dismissed, keyed by `ConvectiveCell.dismissKey` — id AND issue time, so a
-    /// reissued series number alerts again. See the warning on that property.
-    private var convectiveDismissedKeys: Set<String> = []
+    /// Warnings the pilot dismissed, keyed by `ConvectiveCell.dismissKey` — id AND issue time, so a
+    /// reissued series number alerts again. See the warning on that property. The value is the worst
+    /// warning dismissed for it: see `ConvectiveAlert.isSilenced`.
+    private var convectiveDismissed: [String: ConvectiveThreat.Kind] = [:]
+    /// Which storms the pilot has already been signalled about.
+    private var stormAnnouncer = StormAnnouncer()
+    /// The sound, haptic and VoiceOver line for a new storm warning. A test listens here instead.
+    var stormSignal: @MainActor (String) -> Void = { StormSignal.play($0) }
     private var convectiveEpoch = 0
     /// Ownship position at the last recompute — the movement dedup anchor.
     private var lastConvectiveCenter: Coord?
@@ -1414,6 +1419,9 @@ final class AppModel: ObservableObject {
     /// recomputed roughly every 24 s at jet speeds rather than every minute.
     private static let convectiveRecomputeNm: Double = 2
     private var convectiveService: ConvectiveSigmetService!
+    /// Where the saved TFRs and storm reports are kept. nil = Application Support; a test sets a folder of its
+    /// own, or what the app last downloaded would replace what the test hands over.
+    nonisolated(unsafe) static var hazardCacheDirectory: URL?
 
     // MRMS radar-derived storm cells — the source that finds a thunderstorm nobody issued a bulletin
     // about, and the only one that supplies a MEASURED top. See `MRMSEchoTopService` for why it is a
@@ -1727,6 +1735,7 @@ final class AppModel: ObservableObject {
             })
         // Live FAA TFR layer: same publish-hops-to-main shape.
         tfrService = TFRService(
+            config: .init(cacheDirectory: Self.hazardCacheDirectory),
             onUpdate: { [weak self] tfrs, at in
                 Task { @MainActor in self?.tfrs = tfrs; self?.tfrsUpdatedAt = at }
             },
@@ -1735,6 +1744,7 @@ final class AppModel: ObservableObject {
             })
 
         convectiveService = ConvectiveSigmetService(
+            config: .init(cacheDirectory: Self.hazardCacheDirectory),
             onUpdate: { [weak self] cells, at in
                 Task { @MainActor in self?.applyConvective(cells, snapshotAt: at) }
             },
@@ -4035,8 +4045,7 @@ final class AppModel: ObservableObject {
     func nrstWeather(from store: MetarStore, now: Date = Date()) -> [String: NRSTWeather] {
         var out: [String: NRSTWeather] = [:]
         for (ident, metar) in store.metars {
-            let age = metar.obsEpoch.map { max(0, Int(now.timeIntervalSince1970 - Double($0)) / 60) }
-            out[ident.uppercased()] = NRSTWeather(category: metar.category, ageMinutes: age)
+            out[ident.uppercased()] = NRSTWeather(category: metar.category, ageMinutes: metar.ageMinutes(at: now))
         }
         return out
     }
@@ -4950,8 +4959,13 @@ final class AppModel: ObservableObject {
 
     func syncConvective() {
         let active = convectiveActive
+        let show = convectiveAlertsEnabled && !demoStormMode
         let service = convectiveService
-        Task { await service?.sync(enabled: active) }
+        Task {
+            // A hot device does not poll, but the reports it saved still warn until they expire.
+            if show { await service?.showSaved() }
+            await service?.sync(enabled: active)
+        }
     }
 
     /// Foreground-only and thermally gated like the rest. Unlike them it also needs a POSITION to do
@@ -5102,10 +5116,10 @@ final class AppModel: ObservableObject {
     /// the pilot had just cleared — and vice versa. Pruning still fails the safe way: a cell that
     /// leaves the feed and comes back alerts again rather than staying silently muted.
     private func pruneConvectiveDismissals() {
-        guard !convectiveDismissedKeys.isEmpty else { return }
+        guard !convectiveDismissed.isEmpty else { return }
         var live = Set(convectiveCells.map(\.dismissKey))
         live.formUnion(radarCells.map(\.dismissKey))
-        convectiveDismissedKeys.formIntersection(live)
+        convectiveDismissed = convectiveDismissed.filter { live.contains($0.key) }
     }
 
     /// Recompute the storm-penetration banner OFF the main actor, epoch-guarded like
@@ -5133,7 +5147,7 @@ final class AppModel: ObservableObject {
         guard !bulletins.isEmpty || !radar.isEmpty else {
             convectiveThreats = []; convectiveDrawCells = []; convectiveCut = 0; return
         }
-        let dismissed = convectiveDismissedKeys
+        let dismissed = convectiveDismissed
         let now = Date()
         // Sendable snapshot, or nil. Read on the main actor BEFORE the hop, like every other input here;
         // nil (no run, or one too far from now to describe this flight) means the clearance rule falls
@@ -5147,12 +5161,13 @@ final class AppModel: ObservableObject {
             // Reports and radar compete for the same places by distance, so a radar storm overhead is kept.
             let picked = ConvectiveFeed.nearest(bulletins + radar, to: own?.position)
             let merged = ConvectiveCellMerge.merge(picked.kept, now: now) { Self.topWindKt($0, winds: winds) }
-            let live = merged.filter { !dismissed.contains($0.dismissKey) }
             // No position means nothing to warn against. The storms are still there, so they stay drawn.
             let threats = own.map { o in
-                ConvectiveAlert.threats(cells: live, ownship: o, now: now) { Self.topWindKt($0, winds: winds) }
+                ConvectiveAlert.ranked(cells: merged, ownship: o, now: now, dismissed: dismissed) {
+                    Self.topWindKt($0, winds: winds)
+                }
             } ?? []
-            // `merged`, not `live`: the map keeps drawing a dismissed cell. See `convectiveDrawCells`.
+            // All of `merged`: the map keeps drawing a dismissed cell. See `convectiveDrawCells`.
             let drawn = Self.heldAfterExpiry(merged, now: now)
             Task { @MainActor in
                 self?.applyConvectiveThreats(threats, cells: drawn, cut: picked.cut, at: now, epoch: epoch)
@@ -5243,13 +5258,25 @@ final class AppModel: ObservableObject {
     /// One assignment for all three, on purpose: the banner, the outlines and the instant the outlines
     /// are advanced to come out of a single pass and land together, so no render can catch the map
     /// emphasising one storm while the banner names another.
-    private func applyConvectiveThreats(_ threats: [ConvectiveThreat], cells: [ConvectiveCell],
+    ///
+    /// `threats` is every warning, not only the four the banner carries, so that one which moves up into the
+    /// banner later was already part of the first signal.
+    @MainActor private func applyConvectiveThreats(_ threats: [ConvectiveThreat], cells: [ConvectiveCell],
                                         cut: Int, at: Date, epoch: Int) {
         guard convectiveEpoch == epoch else { return }   // a newer recompute/clear won
-        convectiveThreats = threats
+        convectiveThreats = ConvectiveAlert.forBanner(threats)
         convectiveDrawCells = cells
         convectiveDrawAt = at
         if convectiveCut != cut { convectiveCut = cut }
+        announceNewStorm(threats, now: at)
+    }
+
+    /// Signal a warning the pilot has not been told about. Only with the app on screen: behind another app
+    /// there is no banner to look at, and the signal would be spent on nobody.
+    @MainActor private func announceNewStorm(_ threats: [ConvectiveThreat], now: Date) {
+        guard scenePhaseActive,
+              let new = stormAnnouncer.newWarning(in: threats, live: convectiveCells + radarCells, now: now) else { return }
+        stormSignal(ConvectiveAlertText.spoken(new))
     }
 
     /// The projection is a function of time as well as position, so it rides the ownship movement edge
@@ -5262,16 +5289,16 @@ final class AppModel: ObservableObject {
         refreshConvectiveAlert()
     }
 
-    /// X on the storm banner: silence exactly these bulletins, by id AND issue time, so the next
-    /// issuance of the same series number still alerts. Bumps the epoch so an in-flight recompute that
-    /// captured the pre-dismiss set cannot land and republish what was just cleared.
+    /// X on the storm banner: silence the one warning the banner named, by id AND issue time, so the next
+    /// issuance of the same series number still alerts. The others were only "+2 more", so the next of them
+    /// takes the banner. The recompute bumps the epoch, so one in flight that captured the pre-dismiss set
+    /// cannot land and republish what was just cleared.
     func dismissConvectiveAlert() {
-        guard !convectiveThreats.isEmpty else { return }
-        for t in convectiveThreats.prefix(ConvectiveAlert.maxThreats) {
-            convectiveDismissedKeys.insert(t.cell.dismissKey)
-        }
-        convectiveEpoch += 1
-        convectiveThreats = []
+        guard let named = convectiveThreats.first else { return }
+        let key = named.cell.dismissKey
+        if convectiveDismissed[key] != .penetration { convectiveDismissed[key] = named.kind }
+        convectiveThreats.removeFirst()
+        refreshConvectiveAlert()
     }
 
     /// The ownship state the storm alert reasons from, or nil when there is no position to reason
@@ -5321,13 +5348,16 @@ final class AppModel: ObservableObject {
                                       topWindKt: Self.topWindKt(cell, winds: winds))
     }
 
-    /// True when the pilot has silenced the banner for this exact bulletin.
+    /// The warning the pilot silenced for this exact bulletin, or nil when there is none, or when what the
+    /// storm warns of now (`threat`) is worse and is back on the banner.
     ///
     /// The map keeps drawing a dismissed cell (see `convectiveDrawCells`), so the card has to be able
     /// to tell the pilot which of the two silences they are looking at: a cell the alert raised nothing
     /// about, or one it raised and they switched off.
-    func isConvectiveDismissed(_ cell: ConvectiveCell) -> Bool {
-        convectiveDismissedKeys.contains(cell.dismissKey)
+    func convectiveDismissal(of cell: ConvectiveCell, threat: ConvectiveThreat?) -> ConvectiveThreat.Kind? {
+        guard let closed = convectiveDismissed[cell.dismissKey] else { return nil }
+        guard let threat else { return closed }
+        return ConvectiveAlert.isSilenced(threat.kind, by: closed) ? closed : nil
     }
 
     /// Undo one dismissal, from the tapped-cell card.
@@ -5337,14 +5367,19 @@ final class AppModel: ObservableObject {
     /// issuance for the rest of the flight with nothing anywhere offering it back. The card is where it
     /// can be offered, because the card is reached by tapping the outline the dismissal left behind.
     func restoreConvectiveAlert(_ cell: ConvectiveCell) {
-        guard convectiveDismissedKeys.remove(cell.dismissKey) != nil else { return }
+        guard convectiveDismissed.removeValue(forKey: cell.dismissKey) != nil else { return }
         refreshConvectiveAlert()
     }
 
     func syncTFRs() {
         let active = tfrActive
+        let show = showTFRs
         let service = tfrService
-        Task { await service?.sync(enabled: active) }
+        Task {
+            // A hot device does not poll, but the set it saved is still worth drawing.
+            if show { await service?.showSaved() }
+            await service?.sync(enabled: active)
+        }
     }
 
     /// EONET published a snapshot: mirror it into the UI state. The map hosts observe
