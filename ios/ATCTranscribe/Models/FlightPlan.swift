@@ -146,10 +146,33 @@ struct FlightPlan: Codable, Equatable {
     /// pilot just filed. (An EFB direct-to deliberately KEEPS procedures; only route-field edits
     /// call this.)
     mutating func reconcileProceduresWithEndpoints() {
-        if let sid = departureProcedure, sid.airport.uppercased() != departure.uppercased() { departureProcedure = nil }
-        if let star = arrivalProcedure, star.airport.uppercased() != destination.uppercased() { arrivalProcedure = nil }
-        if let iap = approachProcedure, iap.airport.uppercased() != destination.uppercased() { approachProcedure = nil }
+        if let sid = departureProcedure, !Self.sameAirport(sid.airport, departure) { departureProcedure = nil }
+        if let star = arrivalProcedure, !Self.sameAirport(star.airport, destination) { arrivalProcedure = nil }
+        if let iap = approachProcedure, !Self.sameAirport(iap.airport, destination) { approachProcedure = nil }
     }
+
+    /// The display lines of the loaded procedures a typed route with these endpoints would drop.
+    func proceduresDropped(ifDeparture dep: String, destination dest: String) -> [String] {
+        var after = self
+        after.departure = dep; after.destination = dest
+        after.reconcileProceduresWithEndpoints()
+        return zip([departureProcedure, arrivalProcedure, approachProcedure],
+                   [after.departureProcedure, after.arrivalProcedure, after.approachProcedure])
+            .compactMap { $1 == nil ? $0?.displayLine : nil }
+    }
+
+    /// "00R" and "K00R" are one airport (see `AirportKey`).
+    static func sameAirport(_ a: String, _ b: String) -> Bool {
+        let x = AirportKey.forms(a), y = AirportKey.forms(b)
+        return x.asGiven == y.asGiven || x.alternate == y.asGiven || x.asGiven == y.alternate
+    }
+
+    /// A token with a digit is an airport only if the bundled data says so: airways ("V16") and SIDs carry digits too.
+    static func isChartedAirport(_ s: String) -> Bool {
+        guard (3...4).contains(s.count), s.contains(where: \.isNumber) else { return false }
+        return airportIdents.contains(s) || airportIdents.contains("K" + s) || !Procedures.forAirport(s).isEmpty
+    }
+    private static let airportIdents = NavDatabase.idents(ofKind: 0)
 
     /// Clear the procedure slot for `kind` (or all slots when `kind` is empty).
     mutating func clearProcedure(kind: String) {
@@ -296,12 +319,14 @@ struct FlightPlan: Codable, Equatable {
 
     /// Tolerant parser for a pasted ForeFlight-style route. Handles a plain string
     /// ("KDFW DCT BLECO Q105 LFK KAUS") and a dotted one ("KDFW./.BLECO.Q105.LFK..KAUS"): the
-    /// first and last 4-letter ICAO-shaped tokens are the departure/destination, the tokens
+    /// first and last airport tokens (4 letters, or a charted airport with a digit like "00R", or the
+    /// endpoint the plan already has) are the departure/destination, the tokens
     /// between them are the route. `DCT`/`DIRECT` filler is dropped. A map-dropped user waypoint
     /// ("42.100,-71.300" — see `UserPoint`) is kept VERBATIM: the dotted-route separators would
     /// otherwise shred it, destroying the waypoint on any flight-plan-strip edit. Anything
     /// ambiguous is left for the pilot to fix in the editor.
-    static func parseRoute(_ pasted: String) -> (departure: String?, destination: String?, route: [String]) {
+    static func parseRoute(_ pasted: String, current: FlightPlan? = nil,
+                           isAirport: (String) -> Bool = FlightPlan.isChartedAirport) -> (departure: String?, destination: String?, route: [String]) {
         let separators = CharacterSet(charactersIn: " \t\r\n./\\,;")
         var tokens: [String] = []
         for word in pasted.uppercased().split(whereSeparator: \.isWhitespace).prefix(600) {   // bounded
@@ -313,13 +338,15 @@ struct FlightPlan: Codable, Equatable {
         }
         guard !tokens.isEmpty else { return (nil, nil, []) }
 
-        func isICAO(_ s: String) -> Bool { s.count == 4 && s.allSatisfy(\.isLetter) }
+        func isEndpoint(_ s: String, _ held: String?) -> Bool {
+            (s.count == 4 && s.allSatisfy(\.isLetter)) || s == held?.uppercased() || isAirport(s)
+        }
 
         var body = tokens
         var departure: String?
         var destination: String?
-        if let first = body.first, isICAO(first) { departure = first; body.removeFirst() }
-        if let last = body.last, isICAO(last) { destination = last; body.removeLast() }
+        if let first = body.first, isEndpoint(first, current?.departure) { departure = first; body.removeFirst() }
+        if let last = body.last, isEndpoint(last, current?.destination) { destination = last; body.removeLast() }
         return (departure, destination, body)
     }
 

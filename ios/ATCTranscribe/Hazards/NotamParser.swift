@@ -12,17 +12,39 @@ enum NotamParser {
     /// Cap on records taken from one response (rule 2).
     static let maxRecords = 4_000
 
-    static func parse(_ data: Data, icao: String) -> [Notam] {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+    /// One response. The raw count is kept beside the NOTAMs because paging and "is this all of them" go
+    /// by what the FAA sent, not by what could be read.
+    struct Page: Sendable, Equatable {
+        let notams: [Notam]
+        let rawCount: Int
+        let totalPages: Int?
+        let totalCount: Int?
+        var unreadable: Int { rawCount - notams.count }
+    }
+
+    /// Throws when the reply is not a NOTAM list, or when it has records and none can be read. Either one
+    /// returned as an empty list would be shown as "The FAA reports no NOTAMs".
+    static func parse(_ data: Data, icao: String) throws -> Page {
         // The envelope has been described as both `items` and `data`; accept either rather than
-        // returning nothing because the key was named differently than expected.
-        let records = (root["items"] as? [[String: Any]]) ?? (root["data"] as? [[String: Any]]) ?? []
+        // failing because the key was named differently than expected.
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let records = (root["items"] as? [Any]) ?? (root["data"] as? [Any]) else {
+            throw NotamFetchError.transport("The FAA's reply could not be read.")
+        }
         var out: [Notam] = []
         out.reserveCapacity(min(records.count, maxRecords))
-        for record in records.prefix(maxRecords) {                   // bounded (rule 2)
+        for case let record as [String: Any] in records.prefix(maxRecords) {   // bounded (rule 2)
             if let n = notam(from: record, fallbackICAO: icao) { out.append(n) }
         }
-        return out
+        guard records.isEmpty || !out.isEmpty else {
+            throw NotamFetchError.transport("None of the FAA's \(records.count) NOTAMs could be read.")
+        }
+        return Page(notams: out, rawCount: records.count,
+                    totalPages: count(root["totalPages"]), totalCount: count(root["totalCount"]))
+    }
+
+    private static func count(_ any: Any?) -> Int? {
+        numeric(any).flatMap { Int(exactly: $0) }.flatMap { $0 >= 0 ? $0 : nil }
     }
 
     /// One GeoJSON Feature → a NOTAM, or nil when it carries no usable text.

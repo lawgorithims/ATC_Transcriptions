@@ -98,4 +98,14 @@ enum NotamFeedState: Sendable, Equatable {
 
     /// May a zero count be displayed as "no NOTAMs"? Only from a successful fetch.
     var mayReportEmpty: Bool { if case .ok = self { return true }; return false }
+
+    /// Is the list drawn? After a failed refresh only when there is one to draw, so "no NOTAMs" can never
+    /// appear under a failure.
+    func showsList(held: Int) -> Bool {
+        switch self {
+        case .ok:                       return true
+        case .failed:                   return held > 0
+        case .noCredential, .loading:   return false
+        }
+    }
 }

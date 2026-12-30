@@ -303,6 +303,8 @@ final class NewFeaturesLiveUITests: XCTestCase {
         rec.tap()
         let discard = app.buttons["save-flight-discard"]
         XCTAssertTrue(discard.waitForExistence(timeout: 10)); discard.tap()
+        let sure = app.alerts.buttons["Discard flight"]            // one tap no longer erases a flight
+        XCTAssertTrue(sure.waitForExistence(timeout: 5)); sure.tap()
         XCTAssertTrue(waitUntil(10) { rec.exists && rec.label == "Record flight" }, "discarding did not stop the recording")
         shot("7-04-discarded")
     }
@@ -314,6 +316,8 @@ final class NewFeaturesLiveUITests: XCTestCase {
         if !discard.exists, save.waitForExistence(timeout: 3) { save.tap() }
         guard discard.waitForExistence(timeout: 3) else { return }
         discard.tap()
+        let sure = app.alerts.buttons["Discard flight"]
+        if sure.waitForExistence(timeout: 5) { sure.tap() }
         XCTAssertTrue(discard.waitForNonExistence(timeout: 5))
     }
 

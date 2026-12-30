@@ -686,6 +686,7 @@ final class FARAIMLibrary: ObservableObject {
                 }
             }
             let pages = files.compactMap { f in bodies[f].map { AIMHTML.page(file: f, body: $0) } }
+            guard Self.isSearchable(pages) else { throw FARAIMError.unreadable }
             for (i, p) in pages.enumerated() {
                 let html = AIMHTML.storedPage(body: bodies[p.file] ?? "", previous: i > 0 ? pages[i - 1] : nil,
                                               next: i + 1 < pages.count ? pages[i + 1] : nil)
@@ -732,6 +733,13 @@ final class FARAIMLibrary: ObservableObject {
             try? fm.removeItem(at: staging)
             message = "The AIM’s text pages did not download (\(error.localizedDescription)). The PDF is ready; try again for the text."
         }
+    }
+
+    /// Pages with no paragraphs still open but cannot be searched, which is what a change to the FAA's heading
+    /// markup looks like. Such a download must not replace a good copy. The AIM has about 430 paragraphs.
+    nonisolated static let minAIMParagraphs = 300
+    nonisolated static func isSearchable(_ pages: [AIMTextPage]) -> Bool {
+        pages.reduce(0) { $0 + $1.paragraphs.count } >= minAIMParagraphs
     }
 
     /// The text edition on its own, for a device that has the PDF but not the text, or older text.

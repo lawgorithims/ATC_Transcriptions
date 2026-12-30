@@ -89,8 +89,7 @@ struct LandableGroundPanelView: View {
         guard let here = model.presentPosition else { return }
         let readout = GPSReadout.merge(stratux: model.freshStratuxGPS, device: model.deviceLocation.fix)
         guard let alt = readout.altitudeFtMSL, alt.isFinite else { return }
-        let wind = model.windAloft.wind(at: here.lat, lon: here.lon,
-                                        level: WindLevel.at(index: model.windLevelIndex))
+        let wind = Self.descentWind(model.windAloft, at: here, altitudeFtMSL: alt)
         let others = candidates.filter { $0 != c }
         let plan = LZGlidePlanner.plan(
             from: here, altitudeFtMSL: alt,
@@ -99,10 +98,18 @@ struct LandableGroundPanelView: View {
             candidate: c, alternatives: others,
             glideRatio: model.selectedAircraft?.glideRatio ?? NearestAirports.defaultGlideRatio,
             bestGlideKts: Double(model.selectedAircraft?.bestGlideKts ?? 65),
-            windFromDeg: wind.map { Double($0.fromDeg) },
-            windKts: wind.map { Double($0.kt) })
+            windFromDeg: wind?.fromDeg,
+            windKts: wind?.kts)
         guard let plan else { return }
         rehearsal = Rehearsal(plan: plan, rank: rank)
+    }
+
+    /// The mean wind on the way down, as the glide bands use, never the level the map's wind slider sits on.
+    /// nil (still air) when the held run is too old to describe this flight.
+    static func descentWind(_ winds: WindAloftService, at here: Coord, altitudeFtMSL: Double)
+        -> (fromDeg: Double, kts: Double)? {
+        winds.descentMeanWind(at: here.lat, lon: here.lon, fromFtMSL: altitudeFtMSL,
+                              groundFt: TerrainElevation.shared.sampleElevationFt(at: here) ?? 0)
     }
 
     /// The three things the search needs, as a small discrete token.
@@ -275,13 +282,12 @@ struct LandableGroundPanelView: View {
             return
         }
 
-        let wind = model.windAloft.wind(at: here.lat, lon: here.lon,
-                                        level: WindLevel.at(index: model.windLevelIndex))
+        let wind = Self.descentWind(model.windAloft, at: here, altitudeFtMSL: alt)
         let required = LZSiteFinder.requiredRunMetres(for: model.selectedAircraft)
         let input = LZSiteFinder.Input(coord: here, altitudeFtMSL: alt,
                                        headingDeg: readout.trackDeg,
-                                       windFromDeg: wind.map { Double($0.fromDeg) },
-                                       windKts: wind.map { Double($0.kt) },
+                                       windFromDeg: wind?.fromDeg,
+                                       windKts: wind?.kts,
                                        requiredRunMetres: required)
         // Off the main actor: a few thousand scored samples plus a directional walk per candidate
         // is not render-loop work.

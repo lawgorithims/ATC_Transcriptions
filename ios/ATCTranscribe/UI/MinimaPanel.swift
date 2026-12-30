@@ -158,20 +158,21 @@ struct MinimaPanel: View {
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: 18) {
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(s.altitudeFtMSL.map { "\($0)" } ?? "—")
-                                .font(.dsDisplayXL).foregroundStyle(p.text)
+                            // No figure is a figure to look up, so the space says where, not a dash.
+                            Text(s.altitudeFtMSL.map { "\($0)" } ?? "Use plate")
+                                .font(s.needsPlateForAltitude ? .dsDisplayL : .dsDisplayXL).foregroundStyle(p.text)
                                 .accessibilityIdentifier("minima-altitude")
                             Text("\(s.altitudeKind) ft MSL").font(.dsLabelS).foregroundStyle(p.textDim)
                         }
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(s.visibility?.label ?? "—")
+                            Text(s.visibility?.label ?? "Use plate")
                                 .font(.dsDisplayL).foregroundStyle(p.text)
                                 .accessibilityIdentifier("minima-visibility")
                             Text("visibility").font(.dsLabelS).foregroundStyle(p.textDim)
                         }
                         Spacer(minLength: 0)
                     }
-                    if let hat = s.base.heightAboveFt {
+                    if let hat = s.heightAboveFt {
                         Text("\(hat) ft above \(request.kind == .circling ? "airport" : "touchdown")")
                             .font(.dsLabelS).foregroundStyle(p.textDim)
                     }
@@ -200,7 +201,9 @@ struct MinimaPanel: View {
                             }
                         }
                         if s.steps.isEmpty {
-                            Text("No adjustments applied — this is the published value.")
+                            Text(s.needsPlateForAltitude || s.needsPlateForVisibility
+                                 ? "Not computed. Use the plate."
+                                 : "No adjustments applied — this is the published value.")
                                 .font(.dsLabelS).foregroundStyle(p.textDim)
                         }
                     }
@@ -252,9 +255,9 @@ struct MinimaPanel: View {
             }
 
             // Remote altimeter (item 23) — only offered when the plate publishes the penalty.
-            if let pen = MinimaSolver.altimeterPenalty(minima), let add = pen.addFt {
+            if MinimaSolver.altimeterNote(minima) != nil {
                 toggleRow(title: "Not using the local altimeter setting",
-                          detail: "+\(add) ft, \(pen.source.isEmpty ? "published on this plate" : pen.source + " setting")",
+                          detail: altimeterDetail,
                           isOn: request.remoteAltimeter,
                           id: "minima-altimeter") { request.remoteAltimeter.toggle() }
             }
@@ -264,6 +267,19 @@ struct MinimaPanel: View {
                 temperatureRow(limit)
             }
         }
+    }
+
+    /// What the plate's note does to the line and category selected, before the pilot ticks it.
+    private var altimeterDetail: String {
+        guard let base = MinimaSolver.row(in: minima, kind: request.kind, lineIndex: request.lineIndex,
+                                          conditionals: request.conditionals)?.values[request.category]
+        else { return "Published on this plate" }
+        let change = MinimaSolver.altimeterChange(minima, request: request, base: base)
+        if change.notAuthorised != nil { return "Procedure NA" }
+        var parts = [change.addFt.map { "+\($0) ft" } ?? "Use the plate for altitude"]
+        if change.visibilityUnread { parts.append("visibility on the plate") }
+        if !change.source.isEmpty { parts.append(change.source) }
+        return parts.joined(separator: ", ")
     }
 
     private func toggleRow(title: String, detail: String, isOn: Bool, id: String,

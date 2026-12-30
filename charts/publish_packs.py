@@ -6,8 +6,8 @@ have three defects this script exists to not have:
 
 1. ⚠️ THEY DO NOT DISABLE XET. They set HF_HUB_ENABLE_HF_TRANSFER=1 and nothing else, so every
    pack lands Xet-backed — and the app fetches packs with a plain anonymous GET, which Xet answers
-   with 403. That is what `rehost_classic_lfs.sh` is for: an entire second pass that re-downloads
-   and re-uploads every pack to undo it. `lz/publish.py` learned this and FORCES the flag before
+   with 403. That is what `rehost_classic_lfs.sh` was for (now retired): an entire second pass that
+   re-downloaded and re-uploaded every pack to undo it. `lz/publish.py` learned this and FORCES the flag before
    importing huggingface_hub; the chart scripts never did. Forced here too, for the same reason —
    an inherited HF_HUB_DISABLE_XET=0 would silently re-enable it.
 
@@ -127,7 +127,16 @@ def hosted_manifest():
         return json.loads(r.read().decode("utf-8"))
 
 
-def promote(cycle, today, dry_run=False):
+def in_force(eff, now):
+    """Has the cycle that takes effect on `eff` (a date) started at `now` (UTC)?
+
+    FAA cycles turn at 0901Z, the same moment the app uses. The date alone is not enough: from 00:00Z to
+    09:01Z it is the evening before in the US, and the old charts are still the ones to fly.
+    """
+    return now >= datetime.datetime.combine(eff, datetime.time(9, 1), tzinfo=datetime.timezone.utc)
+
+
+def promote(cycle, now, dry_run=False):
     """Make the staged cycle live.
 
     THIS UPLOADS NOTHING BUT THE MANIFEST, and that is the point of the whole staging design. Packs
@@ -143,9 +152,9 @@ def promote(cycle, today, dry_run=False):
         raise SystemExit(f"REFUSING: staged cycle is {nxt.get('cycle')!r} but CYCLE={cycle!r}. "
                          f"Set CYCLE to the staged one, or re-stage.")
     eff = datetime.datetime.strptime(cycle, "%m-%d-%Y").date()
-    if today < eff:
-        raise SystemExit(f"REFUSING: {cycle} takes effect {eff} — {(eff - today).days} days from now "
-                         f"(today {today}). Promoting early makes every device call these charts "
+    if not in_force(eff, now):
+        raise SystemExit(f"REFUSING: {cycle} takes effect {eff} at 09:01Z — {(eff - now.date()).days} days from "
+                         f"now (it is {now:%Y-%m-%d %H:%M}Z). Promoting early makes every device call these charts "
                          f"current, which is what staging exists to avoid.")
     counts = {k: len(nxt.get(k, [])) for k in EXPECTED}
     if counts != EXPECTED:
@@ -188,6 +197,32 @@ def promote(cycle, today, dry_run=False):
         print(f"\nNote: cycle {stale}'s packs are still hosted under c/{stale}/ and are now "
               f"unreferenced. Delete them when you are satisfied nothing is reading them; this "
               f"script will not remove hosted data on its own.")
+
+
+def check_timing(eff, now, stage_next=False, promoting=False, early=False):
+    """Refuse a live publish before the cycle starts, and a staging run after it has.
+
+    Both sides turn at the same moment, 0901Z, so there is never a time when neither is allowed.
+    `promote` does its own check, once it knows what is staged.
+    """
+    if promoting:
+        return
+    at = f"{now:%Y-%m-%d %H:%M}Z"
+    if stage_next:
+        # Staging is for the FUTURE. A cycle already in force belongs in the live block, and putting it
+        # under `next` would leave devices pre-caching a cycle they should be flying.
+        if in_force(eff, now):
+            raise SystemExit(
+                f"REFUSING: cycle {CYCLE} took effect {eff} at 09:01Z (it is {at}), so it is not a NEXT "
+                f"cycle. Publish it live with --publish.")
+    elif not in_force(eff, now) and not early:
+        raise SystemExit(
+            f"REFUSING: cycle {CYCLE} takes effect {eff} at 09:01Z — {(eff - now.date()).days} days from "
+            f"now (it is {at}).\n"
+            f"  Building ahead is correct; publishing ahead makes every device call these charts "
+            f"current.\n"
+            f"  Pass --stage-next to host it for pre-caching without changing what any device calls "
+            f"current (then --promote from 09:01Z on {eff}), or --publish-early if you have a reason.")
 
 
 def main():
@@ -235,30 +270,15 @@ def main():
     except ValueError:
         raise SystemExit(f"REFUSING: CYCLE {CYCLE!r} is not MM-DD-YYYY, so its effective date cannot "
                          f"be checked.")
-    # UTC, not the runner's local date. FAA cycles turn at 0901Z and a CI runner can be hours
+    # UTC, not the runner's local time. FAA cycles turn at 0901Z and a CI runner can be hours
     # either side of that; a local date makes "is this effective yet" wrong for a whole day around
     # every rollover, in whichever direction the runner happens to sit.
-    today = datetime.datetime.now(datetime.timezone.utc).date()
+    now = datetime.datetime.now(datetime.timezone.utc)
+    check_timing(eff, now, stage_next=a.stage_next, promoting=a.promote, early=a.publish_early)
 
     if a.promote:
-        promote(CYCLE, today, dry_run=a.dry_run)
+        promote(CYCLE, now, dry_run=a.dry_run)
         return
-
-    if a.stage_next:
-        # Staging is for the FUTURE. A cycle already in force belongs in the live block, and putting it
-        # under `next` would leave devices pre-caching a cycle they should be flying.
-        if eff <= today:
-            raise SystemExit(
-                f"REFUSING: cycle {CYCLE} took effect {eff} (today {today}), so it is not a NEXT "
-                f"cycle. Publish it live with --publish.")
-    elif eff > today and not a.publish_early:
-        raise SystemExit(
-            f"REFUSING: cycle {CYCLE} takes effect {eff} — {(eff - today).days} days from now "
-            f"(today {today}).\n"
-            f"  Building ahead is correct; publishing ahead makes every device call these charts "
-            f"current.\n"
-            f"  Pass --stage-next to host it for pre-caching without changing what any device calls "
-            f"current (then --promote on {eff}), or --publish-early if you have a reason.")
 
     # ⚠️ CYCLE-SCOPED REMOTE PATHS, FOR BOTH MODES.
     #
@@ -369,7 +389,7 @@ def main():
         print(f"\nindex.json published — cycle {CYCLE} is STAGED for pre-caching "
               f"({len(n['sectional'])} sectional / {len(n['ifrLow'])} ifrLow / "
               f"{len(n['ifrHigh'])} ifrHigh). Live cycle is still {manifest['cycle']}.\n"
-              f"Run with --promote on or after {eff} to make it live (no re-upload).")
+              f"Run with --promote from 09:01Z on {eff} to make it live (no re-upload).")
     else:
         print(f"\nindex.json published — cycle {CYCLE} is now live "
               f"({len(manifest['sectional'])} sectional / {len(manifest['ifrLow'])} ifrLow / "

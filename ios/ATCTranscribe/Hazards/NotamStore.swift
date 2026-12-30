@@ -18,6 +18,11 @@ final class NotamStore: ObservableObject {
     /// Mirrors the keychain so views can react without touching it on every redraw.
     @Published private(set) var credentialConfigured = NotamCredential.isConfigured
 
+    /// When the held list was read. Unlike `fetchedAt` it is not cleared to force a refetch.
+    @Published private(set) var heldAt: [String: Date] = [:]
+    /// Idents whose list is known to be incomplete, and why, in the pilot's words.
+    @Published private(set) var gaps: [String: String] = [:]
+
     private var fetchedAt: [String: Date] = [:]
     private var inFlight: Set<String> = []
     private let fetcher: NotamFetching
@@ -36,6 +41,8 @@ final class NotamStore: ObservableObject {
     }
 
     func notams(_ ident: String) -> [Notam] { notams[Self.key(ident)] ?? [] }
+    func heldAt(_ ident: String) -> Date? { heldAt[Self.key(ident)] }
+    func gap(_ ident: String) -> String? { gaps[Self.key(ident)] }
 
     /// The feed state for an ident. `.noCredential` outranks everything: without a key nothing was ever
     /// asked, so no other answer would be honest.
@@ -58,6 +65,8 @@ final class NotamStore: ObservableObject {
     func clearCredential() {
         NotamCredential.clear()
         notams.removeAll()
+        heldAt.removeAll()
+        gaps.removeAll()
         states.removeAll()
         fetchedAt.removeAll()
         refreshCredentialState()
@@ -78,14 +87,38 @@ final class NotamStore: ObservableObject {
         }
     }
 
-    private func run(_ key: String) async {
+    /// Drop the oldest list once the cap is reached, with its state: an airport left at `.ok` with no list
+    /// would read as having no NOTAMs.
+    private func makeRoom(for key: String) {
+        guard notams[key] == nil, notams.count >= Self.maxCached,
+              let oldest = notams.keys.min(by: { (heldAt[$0] ?? .distantPast) < (heldAt[$1] ?? .distantPast) })
+        else { return }
+        notams[oldest] = nil; heldAt[oldest] = nil; gaps[oldest] = nil
+        fetchedAt[oldest] = nil; states[oldest] = nil
+    }
+
+    static func gapText(_ f: NotamFetch) -> String? {
+        var parts: [String] = []
+        if f.truncated { parts.append("This list is incomplete: the FAA has more NOTAMs than were read.") }
+        if f.unreadable > 0 {
+            parts.append(f.unreadable == 1 ? "1 NOTAM could not be read and is not shown."
+                                           : "\(f.unreadable) NOTAMs could not be read and are not shown.")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// Internal so the tests can drive one fetch without a stored key; the app goes through `ensure`.
+    func run(_ key: String) async {
         do {
             let fetched = try await fetcher.fetch(icao: key)
             inFlight.remove(key)
-            if notams.count >= Self.maxCached { notams.removeAll(); fetchedAt.removeAll() }
-            notams[key] = fetched
-            fetchedAt[key] = Date()
-            states[key] = .ok(fetchedAt: Date())
+            makeRoom(for: key)
+            let now = Date()
+            notams[key] = fetched.notams
+            gaps[key] = Self.gapText(fetched)
+            heldAt[key] = now
+            fetchedAt[key] = now
+            states[key] = .ok(fetchedAt: now)
         } catch NotamFetchError.noCredential {
             inFlight.remove(key)
             refreshCredentialState()

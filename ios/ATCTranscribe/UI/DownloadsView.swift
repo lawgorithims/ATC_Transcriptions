@@ -510,7 +510,7 @@ struct DownloadsView: View {
                 plateCycleBadge
             }
             if bag.earlierCycleCount > 0 { earlierPlatesRow }
-            if bag.isRunning { plateProgressRow }
+            if bag.isRunning { plateProgressRow } else if bag.job.failed > 0 { plateFailedRow }
             ForEach(Procedures.regionNames, id: \.self) { plateRegionRow($0) }
         } header: { Text("Plates · approach charts (28-day cycle)") }
         footer: { Text("Approach plates download from the FAA on demand. A region covers hundreds of airports — a large download, best done on Wi-Fi.") }
@@ -559,6 +559,18 @@ struct DownloadsView: View {
                 Text("\(bag.job.done)/\(bag.job.total)").font(.caption2.monospacedDigit()).foregroundStyle(p.textDim)
             }
             Button("Cancel", role: .destructive) { bag.cancel() }.font(.dsLabelS)
+        }
+    }
+
+    /// The bar runs to the end whether or not the plates arrived, so what is missing has to be said.
+    private var plateFailedRow: some View {
+        let p = model.palette, n = bag.job.failed
+        return VStack(alignment: .leading, spacing: 6) {
+            Label("\(n) of \(bag.job.total) plates did not download", systemImage: "exclamationmark.triangle.fill")
+                .font(.dsLabelBold).foregroundStyle(p.bad)
+            Text(bag.job.label).font(.dsLabelS).foregroundStyle(p.textDim).lineLimit(1)
+            Button("Try again") { Haptics.impact(.light); bag.retry() }.font(.dsLabelS)
+                .accessibilityIdentifier("downloads-plates-retry")
         }
     }
 

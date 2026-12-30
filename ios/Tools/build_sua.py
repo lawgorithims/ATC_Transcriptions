@@ -9,6 +9,9 @@ existing Class B/C/D rows, replacing any prior SUA rows). Same row shape NavData
 
     {"c":"R","n":"R-2508","lo":0,"hi":40000,"bb":[minLat,minLon,maxLat,maxLon],"r":[[[lat,lon],...],...]}
 
+A limit published in feet above the GROUND also carries that number as "lr" (floor) or "hr" (ceiling).
+"lo" stays 0 for such a floor and "hi" stays the bare number, which is what builds without the keys read.
+
 class codes: B/C/D (class airspace, pre-existing) · R Restricted · P Prohibited · W Warning · A Alert ·
              MOA Military Operations Area · D Danger
 """
@@ -57,6 +60,17 @@ def alt_ft(val, uom, code, is_lower):
     if v < 0:                       # negative sentinel (e.g. -9998) = unlimited
         return UNLIMITED
     return int(v * 100) if (uom or "").upper() == "FL" else int(v)
+
+
+def above_ground_ft(val, uom, code):
+    """The limit in feet above the surface, or None when it is the surface itself or measured from sea level."""
+    if (code or "").upper() != "SFC" or (uom or "FT").upper() != "FT":
+        return None
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return None
+    return int(v) if 0 < v < 1_000_000 else None
 
 
 def fetch_all():
@@ -125,10 +139,15 @@ def main():
         if code == "TFR":                       # standing NDA TFR: surface → unlimited by NOTAM
             lo = 0 if lo is None else lo
             hi = UNLIMITED if hi is None else hi
-        rows.append({"c": code, "n": (a.get("NAME") or "").strip(),
-                     "lo": lo, "hi": hi,
-                     "bb": [round(min(lat), 4), round(min(lon), 4), round(max(lat), 4), round(max(lon), 4)],
-                     "r": rings})
+        row = {"c": code, "n": (a.get("NAME") or "").strip(),
+               "lo": lo, "hi": hi,
+               "bb": [round(min(lat), 4), round(min(lon), 4), round(max(lat), 4), round(max(lon), 4)],
+               "r": rings}
+        for key, side in (("lr", "LOWER"), ("hr", "UPPER")):
+            agl = above_ground_ft(a.get(side + "_VAL"), a.get(side + "_UOM"), a.get(side + "_CODE"))
+            if agl is not None:
+                row[key] = agl
+        rows.append(row)
         kept += 1
 
     # ⚠️ REFUSE AN EMPTY OR COLLAPSED FETCH. THIS ALREADY DESTROYED THE LAYER ONCE.

@@ -708,6 +708,8 @@ struct MapLibreChartView: UIViewRepresentable {
             // drive the host's engine state whichever callback wins the race.
             onRenderStalled = nil
             server.stop()
+            // This map's word on what it is showing goes with it; the next one says its own.
+            Task { @MainActor in ChartLibrary.shared.noteOverview(nil) }
             // Stop the particle display link before the view is released — an MTKView left unpaused keeps
             // drawing (and drawing from a dead camera provider) until it is deallocated.
             windView?.setCameraProvider(nil)
@@ -904,6 +906,11 @@ struct MapLibreChartView: UIViewRepresentable {
                 }
                 self.onVisibleRegion?(rect, SavedMapCamera(center: center, zoom: zoom, visible: rect, now: Date()))
                 self.ensureVisiblePacks(mapView)
+                // Behind the line above, so packs already on the device are mounted before this looks.
+                Task { @MainActor [weak self, weak mapView] in
+                    guard let self, let mapView else { return }
+                    self.noteOverview(on: mapView)
+                }
                 self.refreshOverlays(mapView)
             }
             regionDebounce = work
@@ -1806,7 +1813,8 @@ struct MapLibreChartView: UIViewRepresentable {
                     // national-defense area was two lines of red numbers with nothing saying what they
                     // belonged to — a pilot could see a restriction and not know it was one, let alone
                     // which. Class B/C/D stay altitudes-only; they are ambient and the shape says enough.
-                    let alts = "\(AirspaceLabelAnnotation.altText(a.ceilingFt))\n\(AirspaceLabelAnnotation.altText(a.floorFt))"
+                    let alts = "\(AirspaceLabelAnnotation.altText(a.ceilingLimit.ft, agl: a.ceilingLimit.agl))\n"
+                        + AirspaceLabelAnnotation.altText(a.floorLimit.ft, agl: a.floorLimit.agl)
                     let tag = Coordinator.restrictionTag(cls: a.cls, name: a.name)
                     f.attributes = ["cls": a.cls, "alt": tag.isEmpty ? alts : "\(tag)\n\(alts)"]
                     lbls.append(f)
@@ -2323,6 +2331,7 @@ struct MapLibreChartView: UIViewRepresentable {
             guard serverPort > 0, let style = map.style else { return }
             setupSatelliteLayer(style)                         // globe: opaque satellite bottom layer (once)
             setupChartBaseLayers(style)                        // globe: all 3 bases preloaded, opacity-switched
+            noteOverview(on: map)
             let readers = store.readers                        // faa source = the pilot's DOWNLOADED packs only
             assert(readers.count <= 128, "syncFAASource: unexpectedly many packs mounted")
             let sig = "\(layer.rawValue)#" + readers.map(\.packID).sorted().joined(separator: ",")
@@ -2420,6 +2429,33 @@ struct MapLibreChartView: UIViewRepresentable {
                 style.removeLayer(veil)
                 style.insertLayer(veil, above: faaRaster)
             }
+        }
+
+        /// The bundled overview chart drawn for a chart layer, if it has one.
+        private func overviewBase(_ l: ChartLayer) -> MBTilesReader? {
+            switch l {
+            case .sectional: return bundledVFRBase
+            case .ifrLow:    return bundledIFRLowBase
+            case .ifrHigh:   return bundledIFRHighBase
+            case .satellite, .smartDark: return nil                      // not FAA charts: nothing to expire
+            }
+        }
+
+        /// Tell the pilot when the middle of the map is the bundled overview chart, and how old it is. It is always
+        /// mounted under the packs, so this asks what is actually showing, not what is loaded.
+        @MainActor private func noteOverview(on map: MLNMapView) {
+            guard globeProjection, serverPort > 0, map === self.map, let base = overviewBase(layer) else {
+                ChartLibrary.shared.noteOverview(nil)
+                return
+            }
+            let c = map.centerCoordinate
+            guard c.latitude.isFinite, c.longitude.isFinite else { return }
+            let at = MKMapPoint(CLLocationCoordinate2D(latitude: c.latitude,
+                                                       longitude: c.longitude.remainder(dividingBy: 360)))
+            guard base.bounds.contains(at) else { ChartLibrary.shared.noteOverview(nil); return }
+            let z = Self.rasterTileZ(mapZoom: map.zoomLevel, tileSize: Self.rasterTileSize, maxZoom: 24)
+            let covered = OverviewChart.covered(at, tileZoom: z, packs: store.readers.map { ($0.bounds, $0.minZoom) })
+            ChartLibrary.shared.noteOverview(OverviewChart.notice(metadata: base.metadata, covered: covered))
         }
 
         /// Layer before source — MapLibre throws if a source is removed while a layer still uses it.
@@ -2704,7 +2740,7 @@ struct MapLibreChartView: UIViewRepresentable {
         private var appliedHoldSig: String?
         private var appliedOwnSig: String?
         private var appliedTrafficSig: String?
-        private var appliedTFRSig: String?
+        private var appliedTFRSig: Int?
         static func q(_ v: Double) -> Int { Int((v * 100_000).rounded()) }   // ~1 m quantization, kills float jitter
         // BATTERY: the ownship/traffic change-detection is coarser than the route's (~12 m + 3° dead band). A
         // PARKED aircraft's normal 3-5 m GPS jitter (Stratux streams ~1 Hz with no distanceFilter) otherwise
@@ -2887,18 +2923,7 @@ struct MapLibreChartView: UIViewRepresentable {
             cachedTFRs = tfrs
             tfrByID = Dictionary(tfrs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             guard let style = map.style else { return }                  // style not up yet → didFinishLoading re-applies
-            // The signature must see MOVED geometry, not just counts: a re-issued NOTAM keeps its id
-            // and often its ring count while the boundary shifts, and a count-only signature left the
-            // old shape drawn at the old place. Each ring contributes its first vertex (rounded) as a
-            // cheap digest — any real amendment moves it.
-            let sig = tfrs.map { t in
-                let areas = t.areas.map { a -> String in
-                    let p0 = a.ring.first ?? Coord(lat: 0, lon: 0)
-                    return String(format: "%d.%d.%d.%.4f.%.4f", a.ring.count,
-                                  a.ceilingFt ?? -1, a.floorFt ?? -1, p0.lat, p0.lon)
-                }.joined(separator: "+")
-                return "\(t.id):\(areas)"
-            }.sorted().joined(separator: "|")
+            let sig = Coordinator.tfrSignature(tfrs)
             guard sig != appliedTFRSig else { return }                   // unchanged TFR set → skip rebuild
             appliedTFRSig = sig
             let f = Coordinator.tfrFeatures(tfrs)
@@ -3012,6 +3037,22 @@ struct MapLibreChartView: UIViewRepresentable {
             }
             assert(shapes.count <= ConvectiveCellDraw.maxDrawn, "stormFeatures: cap exceeded")
             return (shapes, arrows, labels)
+        }
+
+        /// Changes whenever anything `tfrFeatures` draws does. EVERY corner counts: a re-issued NOTAM keeps its id
+        /// and often its corner count, and looking only at the first corner left the old boundary on the map while
+        /// a tap already answered for the new one.
+        static func tfrSignature(_ tfrs: [TFR]) -> Int {
+            var h = Hasher()
+            h.combine(tfrs.count)
+            for t in tfrs {                                              // bounded by the TFR list
+                h.combine(t.id); h.combine(t.areas.count)
+                for a in t.areas {
+                    h.combine(a.ceilingFt); h.combine(a.floorFt); h.combine(a.ring.count)
+                    for c in a.ring { h.combine(c.lat); h.combine(c.lon) }
+                }
+            }
+            return h.finalize()
         }
 
         static func tfrFeatures(_ tfrs: [TFR]) -> (polys: [MLNPolygonFeature], labels: [MLNPointFeature]) {

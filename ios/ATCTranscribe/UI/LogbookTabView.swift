@@ -12,8 +12,13 @@ struct LogbookTabView: View {
         return Group {
             if model.selectedTab == .logbook {
                 NavigationStack {
-                    Group {
-                        if logbook.flights.isEmpty { emptyState(p) } else { list(p) }
+                    VStack(spacing: 0) {
+                        StoreProblemBar(problems: [logbook.loadProblem, logbook.saveProblem], palette: p) {
+                            logbook.dismissProblems()
+                        }
+                        if !logbook.flights.isEmpty { list(p) }
+                        // An empty list that was not read is not an empty logbook.
+                        else if logbook.loadProblem == nil { emptyState(p) } else { Spacer() }
                     }
                     .background(p.bg)
                     .navigationTitle("Logbook")
@@ -67,10 +72,35 @@ struct LogbookTabView: View {
     static let day: DateFormatter = { let f = DateFormatter(); f.dateFormat = "MMM d, HH:mm"; return f }()
 }
 
+/// What went wrong reading or saving the pilot's own records. Stays until it is read or put right.
+struct StoreProblemBar: View {
+    let problems: [String?]
+    let palette: Palette
+    let onDismiss: () -> Void
+
+    var body: some View {
+        let text = problems.compactMap { $0 }.joined(separator: "\n")
+        if !text.isEmpty {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(palette.warn)
+                Text(text).foregroundStyle(palette.text).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button("OK", action: onDismiss).buttonStyle(.plainHaptic).foregroundStyle(palette.accent)
+            }
+            .font(.dsLabel)
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(palette.surface)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("store-problem")
+        }
+    }
+}
+
 /// One saved flight: the breadcrumb on a map + metrics + stops + editable aircraft/notes.
 struct LoggedFlightDetailView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var logbook: Logbook
+    @Environment(\.scenePhase) private var scenePhase
     @State private var flight: LoggedFlight
     @State private var notes: String
     @State private var replayIdx: Double = 0        // current breadcrumb index for the replay scrubber
@@ -91,6 +121,7 @@ struct LoggedFlightDetailView: View {
         let p = model.palette
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                StoreProblemBar(problems: [logbook.saveProblem], palette: p) { logbook.dismissProblems() }
                 if let region = flight.mapRegion {
                     trailMap(region, p).frame(height: 220).clipShape(RoundedRectangle(cornerRadius: DS.Radius.r4))
                     replayControl(p)
@@ -138,6 +169,7 @@ struct LoggedFlightDetailView: View {
         .navigationTitle(flight.routeSummary)
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear { playing = false; commitNotes() }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { commitNotes() } }   // iOS may end the app there
         .onReceive(ticker) { _ in advanceReplay() }
     }
 

@@ -76,3 +76,13 @@ The HuggingFace token is **never** committed. It's read from `$HF_TOKEN` or `~/.
 `tileserver.py` runs fine standalone. For a real host, front it with a caching reverse proxy
 (nginx/Caddy) and keep it alive with `launchd` (macOS) or a `systemd` unit (Linux) — the tiles are
 immutable per cycle, so cache aggressively (`Cache-Control: public, max-age=604800`, already set).
+
+## The overview charts bundled in the app
+
+The app ships three zoomed-out charts (`ios/ATCTranscribe/Resources/basemap/{vfr,ifrlow,ifrhigh}_base.mbtiles`,
+zoom 0-7) and draws them wherever no pack is loaded. They expire with the cycle like any chart, so
+rebuild them after `build_all_packs.sh` and before each release (about 6 minutes):
+
+    charts/build_overview_bases.py --cycle MM-DD-YYYY --packs PACKS --clips aviationCharts/clippingShapes --work WORK --out OUT
+
+Compare the result with the bundled files, then copy it over them.

@@ -92,8 +92,12 @@ struct GPSIntegrityAssessment: Equatable, Sendable {
 
     /// Trusted to fly a vertical profile off — an approach glidepath, an AGL-critical figure. The
     /// strictest gate, and the one `shouldSuppressOwnship` used to be: anything coarser than
-    /// `.degraded` is not good enough to put an airplane on a glidepath with.
-    var isTrustedForGuidance: Bool { state < .unreliable }
+    /// `.degraded` is not good enough to put an airplane on a glidepath with, and neither is a position
+    /// that has stopped updating: at 120 kt it is a third of a mile behind after ten seconds.
+    var isTrustedForGuidance: Bool { state < .unreliable && !isFixStale }
+
+    /// The aircraft was moving and its fixes stopped. A parked aircraft is not stale, however long it sits.
+    var isFixStale: Bool { reasons.contains(.fixStale) }
 
     /// The receiver's position is probably WHERE WE ACTUALLY ARE, however coarsely. False only when
     /// the solution is self-inconsistent or software-generated — the spoofing bucket. This is the gate
@@ -149,9 +153,8 @@ final class GPSIntegrityMonitor {
         var unusableAccuracyM = 100.0
         var staleWarnS = 10.0
         var staleUnusableS = 30.0
-        /// Staleness is only meaningful while MOVING. `DeviceLocation` runs a 15 m `distanceFilter` for
-        /// battery, so a parked or slow-taxiing aircraft legitimately produces no deliveries for minutes —
-        /// flagging that as a lost fix would cry wolf on every ramp. Below this ground speed the staleness
+        /// Staleness is only meaningful while MOVING. A parked receiver can legitimately deliver nothing
+        /// for minutes — flagging that as a lost fix would cry wolf on every ramp. Below this ground speed the staleness
         /// detector stays silent (the tradeoff: a jam is not detected while stopped, when it matters least).
         var staleMotionMps = 2.5
         /// Envelope ceiling for the implied-speed check — generous so a fast turbine never trips it.
@@ -231,9 +234,9 @@ final class GPSIntegrityMonitor {
     /// Re-evaluate WITHOUT a new fix — this is what catches a fix that simply stops arriving, which is
     /// how jamming and a lost lock actually present to an iOS app. Call it on a timer.
     ///
-    /// Staleness is gated on MOTION: with the 15 m `distanceFilter` `DeviceLocation` runs for battery, a
-    /// stationary aircraft produces no deliveries at all, and reporting that as a lost fix would fire on
-    /// every ramp. Only a fix that was MOVING and then went quiet is evidence of anything.
+    /// Staleness is gated on MOTION: a stationary receiver may legitimately deliver nothing for minutes
+    /// (an iPad without GPS does), and reporting that as a lost fix would fire on every ramp. Only a fix
+    /// that was MOVING and then went quiet is evidence of anything.
     @discardableResult
     func tick(now: Date) -> GPSIntegrityAssessment {
         guard let last = history.last else { return assessment }
@@ -319,8 +322,11 @@ final class GPSIntegrityMonitor {
 
         // Confirmation before condemnation. A lone fix that wants `.unreliable` is held at `.degraded`
         // until `confirmUnreliableCount` of them agree — see that field for why one is not evidence.
-        // Counted, not timed, so it behaves the same at 1 Hz and at the 15 m distance filter.
-        if state == .unreliable {
+        // Counted, not timed, so it behaves the same at any fix rate. Age is exempt: it is measured, not
+        // a noisy reading, and waiting for three more ticks only kept a dead fix usable for longer.
+        if reasons.contains(.fixStale), staleAge >= config.staleUnusableS {
+            unreliableRun = config.confirmUnreliableCount
+        } else if state == .unreliable {
             unreliableRun = min(unreliableRun + 1, config.confirmUnreliableCount)
             if unreliableRun < config.confirmUnreliableCount { state = .degraded }
         } else if state < .unreliable {

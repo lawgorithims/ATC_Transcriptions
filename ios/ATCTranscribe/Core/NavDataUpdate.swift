@@ -199,8 +199,9 @@ enum NavDataUpdate {
     ///
     /// Idempotent and safe to call on every launch: a staged file that is not due yet is left alone,
     /// and one that is due goes through the FULL `install` — including the effective-date check it was
-    /// staged to avoid, which by then passes honestly. If it is refused for any other reason the file
-    /// is removed rather than retried forever; a staged database that cannot pass verification is not
+    /// staged to avoid, which by then passes honestly. If the device could not write it, it stays for
+    /// the next launch: it is good, and there may be no connection to get it again. Refused for any other
+    /// reason, it is removed rather than retried forever; a staged database that cannot pass verification is not
     /// going to start passing, and keeping it would hold disk and hide the ordinary download path.
     ///
     /// ⚠️ CALL THIS BEFORE ANY READER OPENS. `activeURL` is resolved once per launch per reader
@@ -214,6 +215,7 @@ enum NavDataUpdate {
             guard !isNotYetEffective(staged, asOf: now) else { continue }      // still waiting
             if let bad = install(from: staged, as: d, asOf: now) {
                 NSLog("Obelisk: staged %@ could not be activated — %@", d.rawValue, bad.reason)
+                if bad == .storage { continue }
             } else {
                 activated.append(d)
             }
@@ -314,7 +316,7 @@ enum NavDataUpdate {
 
     /// Why a candidate database was rejected, for the log and the UI.
     enum Rejection: String {
-        case unopenable, noMeta, noCycle, failsInvariants, olderThanBundle, notYetEffective
+        case unopenable, noMeta, noCycle, failsInvariants, olderThanBundle, notYetEffective, storage
         var reason: String {
             switch self {
             case .unopenable:      return "the file is not a readable database"
@@ -323,6 +325,7 @@ enum NavDataUpdate {
             case .failsInvariants: return "its contents failed the integrity checks"
             case .olderThanBundle: return "it is older than the data already built in"
             case .notYetEffective: return "its cycle has not taken effect yet"
+            case .storage:         return "it could not be written to this device. Storage may be full"
             }
         }
     }
@@ -458,6 +461,7 @@ enum NavDataUpdate {
             return bad
         }
         let fm = FileManager.default
+        var written: [URL] = []            // what to clear up if this fails part way; no reader has it open
         do {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
             // A name no reader can be holding: unique per install, even reinstalling the same cycle.
@@ -466,6 +470,7 @@ enum NavDataUpdate {
             assert(isVersionedName(name, of: d), "install: wrote a name the pointer would refuse")
             let dest = directory.appendingPathComponent(name)
             let tmp = dest.appendingPathExtension("incoming")
+            written = [tmp, dest]
             try fm.copyItem(at: staged, to: tmp)
             try fm.moveItem(at: tmp, to: dest)
             var values = URLResourceValues(); values.isExcludedFromBackup = true
@@ -477,7 +482,8 @@ enum NavDataUpdate {
             return nil
         } catch {
             NSLog("Obelisk: nav update FAILED to install %@ — %@", d.rawValue, "\(error)")
-            return .unopenable
+            for f in written { try? fm.removeItem(at: f) }
+            return .storage                // the file itself passed; only the writing failed
         }
     }
 

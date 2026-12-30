@@ -59,7 +59,8 @@ def hosted(live="09-03-2026", staged="10-29-2026", staged_counts=None, with_next
 
 
 def run():
-    today = datetime.date(2026, 10, 29)
+    utc = datetime.timezone.utc
+    today = datetime.datetime(2026, 10, 29, 9, 1, tzinfo=utc)     # the minute the cycle starts
     pp.verify_anonymous = lambda path: (True, "ok")          # the network is not under test here
 
     # --- the refusals ------------------------------------------------------
@@ -72,8 +73,17 @@ def run():
           "staged cycle is")
 
     pp.hosted_manifest = lambda: hosted()
-    check("promoting early", lambda: pp.promote("10-29-2026", datetime.date(2026, 10, 28), dry_run=True),
-          "takes effect")
+    check("promoting early", lambda: pp.promote("10-29-2026", datetime.datetime(2026, 10, 28, 12, tzinfo=utc),
+                                                dry_run=True), "takes effect")
+    # The right date, but before 0901Z: the evening before in the US, with the old charts still in force.
+    eight = datetime.datetime(2026, 10, 29, 8, 0, tzinfo=utc)
+    ten = datetime.datetime(2026, 10, 29, 10, 0, tzinfo=utc)
+    eff = datetime.date(2026, 10, 29)
+    check("promoting at 08:00Z on the day", lambda: pp.promote("10-29-2026", eight, dry_run=True), "takes effect")
+    check("publishing at 08:00Z", lambda: pp.check_timing(eff, eight), "takes effect")
+    check("publishing at 10:00Z", lambda: pp.check_timing(eff, ten), None)
+    check("staging at 08:00Z", lambda: pp.check_timing(eff, eight, stage_next=True), None)
+    check("staging at 10:00Z", lambda: pp.check_timing(eff, ten, stage_next=True), "took effect")
 
     pp.hosted_manifest = lambda: hosted(staged_counts={"sectional": 37, "ifrLow": 36, "ifrHigh": 12})
     check("short family", lambda: pp.promote("10-29-2026", today, dry_run=True),

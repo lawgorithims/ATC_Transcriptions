@@ -131,9 +131,9 @@ final class CWAParserTests: XCTestCase {
 
     func testTheSnapshotIsBoundedForTheAlertsLoops() {
         let one = String(houstonTS.dropFirst().dropLast())
-        let many = "[" + Array(repeating: one, count: ConvectiveAlert.maxCells + 20)
+        let many = "[" + Array(repeating: one, count: ConvectiveFeed.maxRows + 20)
                                 .joined(separator: ",") + "]"
-        XCTAssertEqual(CWAParser.cells(Data(many.utf8)).count, ConvectiveAlert.maxCells)
+        XCTAssertEqual(CWAParser.cells(Data(many.utf8)).count, ConvectiveFeed.maxRows)
     }
 }
 

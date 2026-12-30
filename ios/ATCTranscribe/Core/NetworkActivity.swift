@@ -200,7 +200,10 @@ final class NetworkActivity: ObservableObject {
             if waitingAhead.contains(where: { $0 > .background }) { return false }
         }
         if waitingAhead.contains(where: { $0 > candidate }) { return false }
-        return running.count < max(1, limit)
+        // An equal that asked first has a claim on a free slot, whichever of the two happens to be woken first.
+        // Without this a long run of plates could keep passing a TFR request that was ahead of it.
+        let equalsAhead = waitingAhead.filter { $0 == candidate }.count
+        return running.count + equalsAhead < max(1, limit)
     }
 
     // MARK: Running work
@@ -276,7 +279,12 @@ final class NetworkActivity: ObservableObject {
                 jobs.remove(at: i)        // leave no row behind: nobody is waiting on this any more
                 return false
             }
-            let ahead = jobs.prefix(i).filter { $0.state == .queued || $0.state == .paused }.map(\.priority)
+            // Only rows that could take a turn. One the pilot has switched off holds nobody back: a parked
+            // plate used to keep every TFR and NOTAM request waiting for as long as plates were off.
+            let ahead = jobs.prefix(i).filter {
+                ($0.state == .queued || $0.state == .paused)
+                    && (!pausedCategories.contains($0.category) || $0.overridesPause)
+            }.map(\.priority)
             let running = jobs.filter { $0.state == .running }.map(\.priority)
             if Self.mayStart(candidate: me.priority,
                              categoryPaused: blocked,
@@ -361,6 +369,17 @@ final class NetworkActivity: ObservableObject {
         job.overridesPause = true                  // this ONE row jumps the pause; the pause stands
         jobs.insert(job, at: 0)
         pump()
+    }
+
+    /// Somebody who wants it more has joined the job with this label: treat it as theirs too. A background
+    /// row raised this way is no longer thrown away by a pause.
+    func raise(label: String, to priority: Priority) {
+        var changed = false
+        for i in jobs.indices where jobs[i].label == label && jobs[i].state.isActive && jobs[i].priority < priority {
+            jobs[i].priority = priority
+            changed = true
+        }
+        if changed { pump() }
     }
 
     /// Stop a job. One that has not started simply leaves the queue; a RUNNING one is cancelled at

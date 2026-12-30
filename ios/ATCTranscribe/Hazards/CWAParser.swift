@@ -71,16 +71,18 @@ enum CWAParser {
         init(from decoder: Decoder) throws { record = try? Record(from: decoder) }
     }
 
-    static func cells(_ data: Data) -> [ConvectiveCell] {
-        assert(ConvectiveAlert.maxCells > 0, "CWAParser: cell cap must be positive")
-        guard !data.isEmpty else { return [] }      // the endpoint answers 204 on a quiet day
-        guard let rows = try? JSONDecoder().decode([Failable].self, from: data) else { return [] }
+    /// `decode` for a caller that does not need to tell "unreadable" from "none".
+    static func cells(_ data: Data) -> [ConvectiveCell] { decode(data) ?? [] }
+
+    /// nil = unreadable, as in `ConvectiveSigmetParser.decode`. (A quiet day is a 204, handled upstream.)
+    static func decode(_ data: Data) -> [ConvectiveCell]? {
+        guard let rows = try? JSONDecoder().decode([Failable].self, from: data) else { return nil }
+        if !rows.isEmpty, !rows.contains(where: { $0.record != nil }) { return nil }
         var out: [ConvectiveCell] = []
-        out.reserveCapacity(min(rows.count, ConvectiveAlert.maxCells))
-        for row in rows.prefix(ConvectiveAlert.maxCells) {
+        out.reserveCapacity(min(rows.count, ConvectiveFeed.maxRows))
+        for row in rows.prefix(ConvectiveFeed.maxRows) {        // bounded (rule 2)
             if let c = cell(from: row.record) { out.append(c) }
         }
-        assert(out.count <= ConvectiveAlert.maxCells, "CWAParser: snapshot bounded for the alert")
         return out
     }
 
@@ -117,8 +119,8 @@ enum CWAParser {
             // or hear a controller refer to it and know it is the same thing.
             label: "\(centre) CWA \(series)",
             polygon: open,
-            topsFtMSL: tops,
-            baseFtMSL: base,
+            topsFtMSL: ConvectiveFeed.plausibleFt(tops),
+            baseFtMSL: ConvectiveFeed.plausibleFt(base),
             observedAt: Date(timeIntervalSince1970: Double(from)),
             validUntil: Date(timeIntervalSince1970: Double(to)),
             // The feed publishes no severity for CWAs. A CWA is by definition below SIGMET criteria,

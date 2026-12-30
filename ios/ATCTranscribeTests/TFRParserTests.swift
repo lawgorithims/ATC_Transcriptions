@@ -18,8 +18,8 @@ final class TFRParserTests: XCTestCase {
     ]
     """.data(using: .utf8)!
 
-    func testListParsesStubsAndDropsEmptyID() {
-        let stubs = TFRParser.list(listJSON)
+    func testListParsesStubsAndDropsEmptyID() throws {
+        let stubs = try XCTUnwrap(TFRParser.list(listJSON))
         XCTAssertEqual(stubs.count, 2, "the id-less row is dropped")
         XCTAssertEqual(stubs[0].id, "6/5198")
         XCTAssertEqual(stubs[0].type, "SECURITY")
@@ -28,7 +28,8 @@ final class TFRParserTests: XCTestCase {
     }
 
     func testListRejectsNonArray() {
-        XCTAssertTrue(TFRParser.list(#"{"notam_id":"x"}"#.data(using: .utf8)!).isEmpty)
+        XCTAssertNil(TFRParser.list(#"{"notam_id":"x"}"#.data(using: .utf8)!),
+                     "an unreadable list is not an empty one")
     }
 
     func testDetailFileMapsSlashToUnderscore() {

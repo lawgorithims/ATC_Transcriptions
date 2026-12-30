@@ -35,6 +35,17 @@ struct Airspace: Identifiable {
     let ceilingFt: Int?
     let bb: BBox
     let rings: [[Coord]]
+    /// The limits in feet above the GROUND, when the FAA publishes them that way; nil means sea level.
+    var floorAGLFt: Int? = nil
+    var ceilingAGLFt: Int? = nil
+
+    /// The floor and ceiling as shown to the pilot, with what they are measured from. The FAA's data has a dozen areas
+    /// whose ceiling is "0 above the surface": no ceiling is stated there, so none is claimed.
+    var floorLimit: (ft: Int?, agl: Bool) { (floorAGLFt ?? floorFt, floorAGLFt != nil) }
+    var ceilingLimit: (ft: Int?, agl: Bool) {
+        if let agl = ceilingAGLFt { return (agl, true) }
+        return (ceilingFt.flatMap { $0 > 0 ? $0 : nil }, false)
+    }
 }
 
 /// Resolves a route identifier (VOR, RNAV/GPS fix, or airport) to a coordinate from the bundled
@@ -173,6 +184,7 @@ enum NavDatabase {
     private struct AirspaceDTO: Decodable {
         let c: String; let n: String; let lo: Int?; let hi: Int?
         let bb: [Double]; let r: [[[Double]]]
+        let lr: Int?, hr: Int?                           // feet above ground; absent from older files
     }
 
     /// Where the airspace came from and when it stops being current.
@@ -220,7 +232,7 @@ enum NavDatabase {
             guard !rings.isEmpty else { return nil }
             return Airspace(id: i, cls: d.c, name: d.n, floorFt: d.lo, ceilingFt: d.hi,
                             bb: BBox(minLat: d.bb[0], minLon: d.bb[1], maxLat: d.bb[2], maxLon: d.bb[3]),
-                            rings: rings)
+                            rings: rings, floorAGLFt: d.lr, ceilingAGLFt: d.hr)
         }
     }
 }

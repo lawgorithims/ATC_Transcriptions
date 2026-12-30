@@ -107,11 +107,14 @@ final class AccountStore: ObservableObject {
     private static let snapshotAccount = "account-snapshot"
 
     private let api: AccountAPI
+    /// The one call a sign-out can overtake. Injectable so a test can hold it open without a network.
+    private let fetchAccount: (String) async throws -> AccountSnapshot
 
     private var token: String? { keychain.string(Self.tokenAccount) }
 
-    init(api: AccountAPI = .shared) {
+    init(api: AccountAPI = .shared, fetchAccount: ((String) async throws -> AccountSnapshot)? = nil) {
         self.api = api
+        self.fetchAccount = fetchAccount ?? { try await api.refresh(token: $0) }
 
         // Restore from the Keychain so a signed-in pilot sees their account immediately — offline,
         // and before any network call resolves. Both halves have to be there: the token proves the
@@ -176,13 +179,17 @@ final class AccountStore: ObservableObject {
 
         guard let token else { return }
         do {
-            let snapshot = try await api.refresh(token: token)
+            let snapshot = try await fetchAccount(token)
+            // The pilot may have signed out, or in again, while this was on its way. Then it is about a
+            // session that is no longer the one here, and says nothing about this one.
+            guard self.token == token else { return }
             cache(snapshot)
             state = .signedIn(snapshot)
             // The server honoured the token after all, so withdraw any pending verdict against it.
             sessionEndedPendingLanding = false
         } catch let error as AccountError where error.invalidatesCredential {
             // A definite negative: signed out on another device, or the session aged out.
+            guard self.token == token else { return }      // a late no for an older session
             discardCredentialWhenStopped()
         } catch {
             // Anything else — offline, a 500, a captive portal — leaves the last snapshot alone.

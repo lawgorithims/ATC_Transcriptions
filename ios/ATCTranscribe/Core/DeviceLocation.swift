@@ -20,7 +20,11 @@ import CoreLocation
 final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var coord: Coord?
     @Published private(set) var courseDeg: Double?      // true course when moving (>= 0), else nil
-    @Published private(set) var fix: DeviceFix?         // full snapshot (alt/speed/accuracy) for the GPS readout
+    /// The live snapshot (alt/speed/accuracy) behind every GPS number. nil once a moving aircraft's fixes
+    /// stop: the map keeps drawing `coord`, marked, but a frozen altitude or speed must not read as current.
+    @Published private(set) var fix: DeviceFix?
+    /// The last snapshot received, live or not. Only for uses that say so or that fail safe on an old value.
+    private(set) var lastFix: DeviceFix?
     /// Current integrity verdict — drives the accuracy ring, the ownship colour, the threat banner.
     @Published private(set) var integrity = GPSIntegrityAssessment()
 
@@ -36,6 +40,8 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
     private let manager = CLLocationManager()
     private let monitor = GPSIntegrityMonitor()
     private var running = false
+    /// Someone asked for GPS. Outlives a refusal, so granting Location later starts the feed.
+    private var wanted = false
 
     #if DEBUG
     /// `--force-gps-integrity nominal|degraded|unreliable|suspect` — pin the verdict so the states a
@@ -68,8 +74,8 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
     }
     var isRunning: Bool { running }
     /// A fix that simply STOPS arriving has no callback, so the monitor is re-evaluated on this cadence.
-    /// (The monitor gates staleness on motion — with `distanceFilter` a parked aircraft is legitimately
-    /// silent, so only a moving fix that goes quiet counts.)
+    /// (The monitor gates staleness on motion — a parked receiver may be legitimately silent, so only a
+    /// moving fix that goes quiet counts.)
     private var staleTimer: Timer?
     private static let staleTickS: TimeInterval = 5
 
@@ -98,13 +104,15 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
-        // The 15 m distance filter suppresses sub-metre jitter deliveries so a parked aircraft doesn't
-        // re-render the map every second. NOTE: with `pausesLocationUpdatesAutomatically = false` the GPS
+        // No distance filter here: the 15 m one went silent when a taxiing aircraft braked to a stop, with
+        // a moving speed as its last word, which looks exactly like lost GPS. `isWorthPublishing` does the
+        // thinning instead, so a parked aircraft still doesn't re-render the map every second.
+        // NOTE: with `pausesLocationUpdatesAutomatically = false` the GPS
         // radio itself is NOT duty-cycled — that's a deliberate tradeoff (an EFB must never silently stop
         // tracking on the ramp/run-up), accepting the steady radio draw. `activityType` only tunes iOS's
         // filtering heuristics, it does not pause the radio while auto-pause is off. (This out-of-process
         // `locationd` cost is invisible to the in-app CPU sampler — it is a battery, not a cpu%, contributor.)
-        manager.distanceFilter = 15
+        manager.distanceFilter = kCLDistanceFilterNone
         manager.activityType = .otherNavigation
         manager.pausesLocationUpdatesAutomatically = false
     }
@@ -112,16 +120,18 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
     /// Begin continuous updates if authorized (asks once if undetermined; updates then begin in
     /// `locationManagerDidChangeAuthorization`). Idempotent.
     func start() {
+        wanted = true
         guard !running else { return }
         running = true
         switch manager.authorizationStatus {
         case .notDetermined:                       manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse, .authorizedAlways: startFeed()
-        default:                                   running = false      // denied / restricted — stay silent
+        default:                                   running = false      // denied / restricted — wait for a grant
         }
     }
 
     func stop() {
+        wanted = false
         running = false
         manager.stopUpdatingLocation()
         staleTimer?.invalidate()
@@ -130,7 +140,17 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
         // first would make "is the position real?" depend on call order, and the scene-phase path calls
         // stop() on backgrounding — so an armed simulation would come back with the app.
         stopSimulation()
-        monitor.reset()                     // a resumed session must not diff across the paused gap
+        clearPosition()                     // a resumed session must not start from where this one ended
+    }
+
+    /// Forget the position AND the verdict. Clearing the verdict alone left the old point with nothing
+    /// against it: `.unknown` passes every gate, and an empty monitor can never call it stale.
+    private func clearPosition() {
+        monitor.reset()
+        coord = nil
+        courseDeg = nil
+        fix = nil
+        lastFix = nil
         integrity = GPSIntegrityAssessment()
     }
 
@@ -147,24 +167,52 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
         staleTimer?.invalidate()
         let t = Timer.scheduledTimer(withTimeInterval: Self.staleTickS, repeats: true) { [weak self] _ in
             guard let self, self.running else { return }
-            self.integrity = self.forced(self.monitor.tick(now: Date()))
+            self.checkStaleness(now: Date())
         }
         t.tolerance = 1                     // let the OS coalesce it — not a precision timer
         staleTimer = t
     }
 
+    /// One staleness tick. Internal so a test can supply the clock.
+    func checkStaleness(now: Date) {
+        guard !isSimulating else { return }
+        let verdict = monitor.tick(now: now)
+        if verdict.isFixStale, fix != nil { fix = nil }     // before `integrity`: its observers read `fix`
+        integrity = forced(verdict)
+    }
+
+    /// Older than this on arrival, a location is one CoreLocation kept from before, not where we are.
+    static let maxArrivalAgeS = GPSIntegrityMonitor.Config().staleWarnS
+
+    /// Does this fix change anything a screen shows? A parked receiver reports every second.
+    static func isWorthPublishing(_ new: DeviceFix, after old: DeviceFix?) -> Bool {
+        guard let old else { return true }
+        if Geo.nmBetween(old.coord, new.coord) * 1852 >= 15 { return true }
+        if abs((new.groundSpeedMps ?? 0) - (old.groundSpeedMps ?? 0)) >= 1 { return true }
+        guard let a = old.altitudeMSLm, let b = new.altitudeMSLm else {
+            return (old.altitudeMSLm == nil) != (new.altitudeMSLm == nil)
+        }
+        return abs(b - a) >= 15
+    }
+
     func locationManager(_ m: CLLocationManager, didUpdateLocations locs: [CLLocation]) {
         guard !isSimulating else { return }        // a late real fix must not overwrite the simulation
         guard let l = locs.last, l.horizontalAccuracy >= 0 else { return }   // negative accuracy = invalid
+        guard Date().timeIntervalSince(l.timestamp) <= Self.maxArrivalAgeS else { return }   // cached, not live
         let c = Coord(lat: l.coordinate.latitude, lon: l.coordinate.longitude)
         let f = Self.widen(l, coord: c)
+        // A replay of the fix that went quiet is not GPS coming back.
+        if integrity.isFixStale, let last = monitor.lastFix, f.timestamp <= last.timestamp { return }
         let verdict = monitor.ingest(f)
         assert(f.horizontalAccuracyM >= 0, "a widened fix must carry a valid accuracy")
+        let verdictChanged = verdict.state != integrity.state || verdict.reasons != integrity.reasons
+        guard verdictChanged || Self.isWorthPublishing(f, after: fix) else { return }
         coord = c
         // Course is published only when the monitor trusts it: below taxi speed, or outside its 1-sigma
         // limit, GPS course is noise and must not drive a heading-up rotation or a wind-correction angle.
         courseDeg = verdict.courseUsable ? f.courseDeg : nil
         fix = f
+        lastFix = f
         integrity = forced(verdict)
     }
 
@@ -198,8 +246,15 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
     }
 
     func locationManagerDidChangeAuthorization(_ m: CLLocationManager) {
-        guard running else { return }
-        switch m.authorizationStatus {
+        authorizationChanged(to: m.authorizationStatus)
+    }
+
+    /// Internal so a test can supply the status. Keyed on `wanted`, not `running`: a refusal stops the
+    /// feed, and the grant that follows it from Settings has to be able to start it again.
+    func authorizationChanged(to status: CLAuthorizationStatus) {
+        guard wanted else { return }
+        switch status {
+        case .notDetermined: return                    // the question is still on screen
         // MUST go through startFeed(), not startUpdatingLocation() alone: this is the deferred-grant
         // path taken on a FRESH INSTALL (start() hit `.notDetermined` and only asked for permission).
         // startFeed() is the sole place the staleness timer is scheduled, and that timer is the only
@@ -207,8 +262,15 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
         // the fix stream with no staleness timer, so a GPS that went quiet in flight during the first
         // session would never escalate to unreliable — it would keep drawing the last position as
         // trusted ownship, the exact unsafe-direction failure the timer exists to prevent.
-        case .authorizedWhenInUse, .authorizedAlways: startFeed()
-        default:                                       running = false
+        case .authorizedWhenInUse, .authorizedAlways:
+            running = true
+            startFeed()
+        default:
+            running = false
+            manager.stopUpdatingLocation()
+            staleTimer?.invalidate()
+            staleTimer = nil
+            if !isSimulating { clearPosition() }       // nothing will ever age this point again
         }
     }
 
@@ -291,11 +353,7 @@ extension DeviceLocation {
         sim = nil
         isSimulating = false
         simPaused = false
-        coord = nil
-        courseDeg = nil
-        fix = nil
-        integrity = GPSIntegrityAssessment()   // back to `.unknown` until a real fix arrives
-        monitor.reset()
+        clearPosition()                        // back to `.unknown` until a real fix arrives
         if running { startFeed() }
     }
 
@@ -345,6 +403,7 @@ extension DeviceLocation {
         coord = sample.coord
         courseDeg = a.courseUsable ? sample.courseDegTrue : nil
         fix = f
+        lastFix = f
         integrity = forced(a)
     }
 }

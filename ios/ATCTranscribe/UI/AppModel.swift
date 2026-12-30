@@ -503,6 +503,7 @@ final class AppModel: ObservableObject {
     private var lastSkyComputeCoord: Coord?
     /// Lifetime subscriptions for the integrity mirror — never torn down on a session swap.
     private var gpsCancellables: Set<AnyCancellable> = []
+    private var plateCancellables: Set<AnyCancellable> = []
     /// Shared frame counter the MapLibre map bumps per rendered frame; the battery sampler deltas it into
     /// map fps (to tell an idle map compositing continuously from a paused one). NOT @Published — reading it
     /// per frame must never re-render a view.
@@ -514,7 +515,7 @@ final class AppModel: ObservableObject {
     /// shares one directory with a pilot's in-progress flight — the exact hazard `FlightRecorder.init`
     /// warns about. A test that wants recorder behaviour passes its own temp-directory recorder.
     let flightRecorder: FlightRecorder
-    let logbook = Logbook()
+    let logbook: Logbook                      // injectable for the same reason
     let rainViewer = RainViewerService()      // live precipitation-radar tiles for the weather-radar layer
     let windAloft = WindAloftService()        // GFS winds aloft for the animated wind-particle overlay
     /// A just-finished flight awaiting the save-to-logbook prompt (drives the SaveFlightSheet). Transient.
@@ -560,6 +561,10 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(autoPackFlightBag, forKey: "atc.autoPackBag") }
     }
     private var lastPackedRouteSignature = ""
+    /// The route the running bag job is for, and the last one tried. A failed route is tried again on the
+    /// next foreground, not at once: offline, every job end would start the next.
+    private var packingRouteSignature: String?
+    private var attemptedRouteSignature = ""
     /// QA-arg one-shot: present the Flight Bag when the Plates tab first appears (`--flight-bag`).
     @Published var showFlightBagOnLaunch = false
     /// QA-arg one-shot: a plate PDF to auto-open full-page in the Plates viewer (`--preview-plate-full`).
@@ -687,8 +692,15 @@ final class AppModel: ObservableObject {
     /// `PlateControlBar` — the caption still asks them to verify before use. Rendering page 1 is a
     /// one-time cost on this explicit tap. No-op if the plate has no georeference (schematic
     /// SIDs/STARs/minimums — their send-to-map buttons are hidden) or the PDF is unreadable.
-    func overlayPlate(_ proc: AirportProcedure, airport: String, pdf: URL) {
-        guard let img = PlateImageRenderer.firstPageImage(pdfURL: pdf) else { return }
+    ///
+    /// Returns false, and says why on screen, when nothing was put on the map.
+    @discardableResult
+    func overlayPlate(_ proc: AirportProcedure, airport: String, pdf: URL) -> Bool {
+        guard let img = PlateImageRenderer.firstPageImage(pdfURL: pdf) else {
+            say("This plate file could not be opened. Clear the plate cache and download it again.",
+                icon: "doc.badge.ellipsis", tone: .warn)
+            return false
+        }
         let aspect = Double(img.size.width / max(img.size.height, 1))
         // Georef-only by design: the placement comes from the georeference table and there is no manual
         // move/scale UI. A plate with no georef entry — a SID, STAR or minimums page, which is
@@ -699,7 +711,10 @@ final class AppModel: ObservableObject {
         // Theirs is not the FAA's own embedded transform — the FAA publishes none for diagrams — but a
         // fit to the runways the chart draws, gated on evidence that did not go into the fit, median
         // residual 2.9 m. See the header of `PlateGeoref`.
-        guard let g = PlateGeoref.lookup(pdf: proc.pdf) else { return }
+        guard let g = PlateGeoref.lookup(pdf: proc.pdf) else {
+            say("This plate cannot be placed on the map.", icon: "map", tone: .warn)
+            return false
+        }
         showPlateMenu = false
         plateOverlay = PlateOverlayState(name: proc.name, airport: airport, pdf: proc.pdf, image: img,
                                          imageAspect: aspect,
@@ -717,6 +732,8 @@ final class AppModel: ObservableObject {
                                                           widthMeters: g.widthMeters, imageAspect: aspect),
                                                       rotationDeg: g.rotationDeg)
         selectedTab = .map   // send-to-map may fire from the Airports ⓘ sheet — show the map, not a stranded plate (L14)
+        ensureMinimaForActiveApproach()        // this plate may have just been downloaded
+        return true
     }
     /// Download the filed route's plates into the Flight Bag (departure/destination/alternate + route
     /// airports) when enabled and the route changed. Cheap when everything is cached (PlateBag skips
@@ -727,12 +744,42 @@ final class AppModel: ObservableObject {
         guard !airports.isEmpty else { return }
         let sig = airports.sorted().joined(separator: ",")
         guard sig != lastPackedRouteSignature else { return }   // don't re-pack an unchanged route
-        // Record the signature only once the download actually launches — otherwise a route change
-        // dropped because another job (e.g. a region bundle) is in flight would be marked "packed" and
-        // never retried on the next didSet (C5).
+        guard sig != attemptedRouteSignature else { return }
+        // Record nothing while another job (e.g. a region bundle) is in flight: `plateJobChanged` calls
+        // back here when it ends (C5).
         guard !plateBag.isRunning else { return }
-        lastPackedRouteSignature = sig
+        attemptedRouteSignature = sig
         plateBag.download(airports: airports, label: "Packing flight bag · \(airports.count) airports")
+        packingRouteSignature = plateBag.isRunning ? sig : nil
+    }
+
+    /// Only a job that got everything has packed the route. One the pilot cancelled is left alone.
+    nonisolated static func routeIsSettled(done: Int, total: Int, failed: Int) -> Bool {
+        failed == 0 || done < total
+    }
+
+    /// A bag job moved. When it ends, settle the route it was for and pick up one filed meanwhile.
+    private func plateJobChanged() {
+        guard !plateBag.isRunning else { return }
+        if let sig = packingRouteSignature {
+            packingRouteSignature = nil
+            let job = plateBag.job
+            if Self.routeIsSettled(done: job.done, total: job.total, failed: job.failed) {
+                lastPackedRouteSignature = sig
+            } else {
+                say("\(job.failed) plate\(job.failed == 1 ? "" : "s") for this route did not download. "
+                    + "Obelisk tries again when you next open it.", icon: "wifi.exclamationmark", tone: .warn)
+            }
+        }
+        if !diagnosticActive { autoPackFlightBagIfEnabled() }
+    }
+
+    /// Once per launch and per foreground: a plan restored at launch fires no `didSet`, and a route whose
+    /// plates failed earlier may have a signal now.
+    private func retryFlightBagPacking() {
+        guard !diagnosticActive else { return }
+        attemptedRouteSignature = ""
+        autoPackFlightBagIfEnabled()
     }
 
     func clearPlateOverlay() { plateOverlay = nil; showPlateMenu = false }
@@ -1457,7 +1504,7 @@ final class AppModel: ObservableObject {
 
     /// Ownship position last handed to the MRMS poller. Coarser than the alert's own recompute edge —
     /// the service only needs to know when the aircraft is leaving the window it decoded.
-    private var lastRadarCellCenter: Coord?
+    private(set) var lastRadarCellCenter: Coord?
     private static let radarCellRecentreNm: Double = 15
 
     // Stratux receiver: an on-board ADS-B/GPS box (+ a cockpit-audio sidecar on its Pi) reached over
@@ -1534,18 +1581,19 @@ final class AppModel: ObservableObject {
             maybeRefreshHazardAlertForMovement()   // vicinity hazard check rides the same movement edge
             maybeRefreshConvectiveForMovement()    // and so does the storm-penetration projection
             maybeRecentreRadarCells()             // and the radar window follows the aircraft
+            rearmConstraintWarningIfPassed()
         }
     }
     /// When the last Stratux fix was RECEIVED (device clock). The wire struct carries no timestamp, and
-    /// a failed poll deliberately leaves the last value published (StratuxService: "a failed GPS poll
-    /// just leaves the last value"), so without this a dropped Wi-Fi link freezes the ownship at a stale
+    /// the service withdraws a lost fix only after a poll has failed, which can take a full request
+    /// timeout, so without this a dropped Wi-Fi link freezes the ownship at a stale
     /// position that keeps drawing as live. Stamped only on a fresh, fixed sample.
     private var stratuxGPSAt: Date?
 
     /// A Stratux ownship fix older than this is treated as lost. The receiver reports at ~1 Hz, so a gap
     /// this long means the link, not just a single dropped packet — err toward falling back to the
     /// device GPS rather than trusting a frozen triangle.
-    static let stratuxOwnshipMaxAge: TimeInterval = 4.0
+    static let stratuxOwnshipMaxAge: TimeInterval = StratuxService.gpsMaxAge
 
     /// The Stratux ownship position ONLY when it is both FIXED and FRESH; nil otherwise so callers fall
     /// through to the integrity-gated device fix instead of a stale or no-fix Stratux coordinate. This
@@ -1653,12 +1701,13 @@ final class AppModel: ObservableObject {
     private var modelDirs: [String: String] = [:]   // whisper variant id → on-disk model folder
     private var audioDirPath: String?               // demo clips dir, kept for model re-load on switch
 
-    init(flightRecorder recorder: FlightRecorder? = nil) {
+    init(flightRecorder recorder: FlightRecorder? = nil, logbook book: Logbook? = nil) {
         // Built HERE rather than as a default argument: a default argument expression is evaluated
         // in a nonisolated context and `FlightRecorder` is `@MainActor`, so it will not compile.
         // The internal name differs from the label so it cannot shadow `self.flightRecorder` later
         // in this initialiser, which refers to the property by bare name.
         self.flightRecorder = recorder ?? FlightRecorder()
+        self.logbook = book ?? Logbook()
         // SANITIZER: the Clearance Test Bench's sandbox ownship (N8925T / "Piper Seneca") must never
         // masquerade as the pilot's real aircraft. The crash-leak case is already handled up front by
         // `recoverIfInterrupted()` (breadcrumb restore); this is only a belt-and-suspenders for stale
@@ -2052,8 +2101,10 @@ final class AppModel: ObservableObject {
             .sink { [weak self] _ in
                 Task { @MainActor in
                     self?.recenterADSBIfMoved()
+                    self?.maybeRefreshHazardAlertForMovement()
                     self?.maybeRefreshConvectiveForMovement()
                     self?.maybeRecentreRadarCells()
+                    self?.rearmConstraintWarningIfPassed()
                 }
             }
         // ⚠️ THE ALERT THAT ASKED FOR THE WIND HAS ALREADY FINISHED BY THE TIME IT ARRIVES. A GFS fetch
@@ -2067,6 +2118,7 @@ final class AppModel: ObservableObject {
         windFieldCancellable = windAloft.$fieldSet
             .sink { [weak self] _ in Task { @MainActor in self?.refreshConvectiveAlert() } }
         observeGPSIntegrity()   // mirror the integrity verdict + stamp it onto the transcript log
+        observePlates()
         // Bring the traffic providers in line with the restored state: the Stratux link is decoupled
         // from Start (see `stratuxTrafficActive`), so an enabled link must connect at launch — nothing
         // else fires an edge on a plain foreground launch (`scenePhaseActive` starts true, making the
@@ -3077,6 +3129,7 @@ final class AppModel: ObservableObject {
         // screen and stayed acceptable after activating B, and accepting it laid in A's missed — which
         // ends by clearing the loaded approach, so it silently dropped the approach just activated.
         disarmMissedApproach()
+        dismissedConstraintFix = nil           // a new approach is a new set of crossings to watch
 
         // Legs: the chosen transition first (how we get in), then the approach proper (final + missed).
         var fixes: [String] = []
@@ -3372,31 +3425,46 @@ final class AppModel: ObservableObject {
     /// Parse the ACTIVE approach's own plate, from disk, so the vertical-guidance question is answered
     /// from the chart rather than from its title. One plate, never a fan-out over the airport.
     ///
-    /// Rebuilds the profile when the parse lands, because the answer can flip `hasVerticalGuidance` and
-    /// the strip is already on screen by then. Observing `minima.objectWillChange` is how the store's
-    /// completion becomes visible here — it is a nested ObservableObject, so a change inside it does not
-    /// otherwise redraw or recompute anything owned by AppModel.
+    /// Does nothing while the plate is not on disk, so it is called again whenever one may have landed;
+    /// `observePlates` picks up the finished parse.
     private func ensureMinimaForActiveApproach() {
-        guard let appr = activeApproach else { return }
+        guard let appr = activeApproach, let chart = Self.plate(for: appr),
+              minima.result(for: chart) == nil else { return }
+        minima.ensure(chart, airport: appr.airport)
+    }
+
+    /// The first published plate that names the approach being flown.
+    static func plate(for appr: ActiveApproach) -> AirportProcedure? {
         let want = [(ident: appr.ident, name: appr.name, runway: appr.runway)]
-        for chart in Procedures.forAirport(appr.airport).prefix(64)      // bounded (rule 2)
-        where chart.category == .approach {
-            guard !ApproachActivation.matchPlate(plateName: chart.name, runway: appr.runway,
-                                                 candidates: want).isEmpty else { continue }
-            guard minima.result(for: chart) == nil else { return }       // already known
-            minima.ensure(chart, airport: appr.airport)
-            // The store publishes when the detached parse finishes; re-derive the profile then. Bounded
-            // by a single retry so a plate that yields nothing cannot spin.
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                for _ in 0..<40 {                                        // bounded (rule 2) — ~4 s
-                    try? await Task.sleep(nanoseconds: 100_000_000)
-                    guard self.activeApproach?.id == appr.id else { return }   // approach changed
-                    if self.minima.result(for: chart) != nil { self.rebuildApproachProfile(); return }
+        return Procedures.forAirport(appr.airport).prefix(64).first {    // bounded (rule 2)
+            $0.category == .approach
+                && !ApproachActivation.matchPlate(plateName: $0.name, runway: appr.runway,
+                                                  candidates: want).isEmpty
+        }
+    }
+
+    /// The active approach's profile and brief read its plate, which can arrive long after activation.
+    /// Watch both halves: a plate landing on disk, and its parse finishing. Each hops to the next
+    /// main-actor turn because @Published fires before the value is set.
+    private func observePlates() {
+        plateBag.$job.dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    self?.ensureMinimaForActiveApproach()
+                    self?.plateJobChanged()
                 }
             }
-            return
-        }
+            .store(in: &plateCancellables)
+        minima.$results
+            .sink { [weak self] new in
+                guard let self, let appr = self.activeApproach, let chart = Self.plate(for: appr),
+                      new[MinimaStore.key(chart)] != nil, self.minima.result(for: chart) == nil else { return }
+                Task { @MainActor in
+                    guard self.activeApproach?.id == appr.id else { return }
+                    self.rebuildApproachProfile()
+                }
+            }
+            .store(in: &plateCancellables)
     }
 
     /// Is this minima row the one the named approach is actually flown to?
@@ -3485,7 +3553,8 @@ final class AppModel: ObservableObject {
         guard let profile = approachProfile else { return .noApproach }
         if trustedStratuxOwnship != nil { return .stratuxConnected }
         if flightRecorder.isRecording { return .recording }
-        let merged = GPSReadout.merge(stratux: freshStratuxGPS, device: deviceLocation.fix)
+        // The last speed, live or not: an airplane whose GPS just dropped out is still moving.
+        let merged = GPSReadout.merge(stratux: freshStratuxGPS, device: deviceLocation.lastFix)
         if let gs = merged.groundSpeedKt, gs >= 5 { return .moving }
         let threshold = activeApproach.flatMap { Self.landingThreshold(airport: $0.airport, runway: $0.runway) }
         guard ApproachSimulator(profile: profile, threshold: threshold?.coord) != nil else { return .notFlyable }
@@ -3610,6 +3679,7 @@ final class AppModel: ObservableObject {
     private func applyMissedApproach(_ a: ActiveApproach) {
         guard !a.missedFixes.isEmpty else { return }               // rule 7
         editPlan { $0.flyMissedApproach(fixes: a.missedFixes, from: presentPosition) }
+        dismissedConstraintFix = nil           // the next time down is a new approach
         activeApproach = nil
         pendingMissed = nil
         NSLog("Obelisk: missed approach APPLIED %@ %@ -> %@", a.airport, a.ident,
@@ -3739,7 +3809,7 @@ final class AppModel: ObservableObject {
             .sink { [weak self] verdict in
                 guard let self else { return }
                 self.gpsIntegrity = verdict
-                self.gpsFix = self.deviceLocation.fix
+                self.gpsFix = self.deviceLocation.lastFix      // the predicted sky, which outlives a lost fix
                 self.refreshGPSDerived(verdict: verdict)
                 guard let store = self.transcriptLogStore else { return }
                 let stamp = GPSLogStamp(assessment: verdict, fix: self.deviceLocation.fix)
@@ -3754,13 +3824,16 @@ final class AppModel: ObservableObject {
     /// constellation changes over minutes while fixes arrive every second or two, and propagating 32
     /// orbits per fix would be pure waste on a device that is also transcribing audio.
     private func refreshGPSDerived(verdict: GPSIntegrityAssessment) {
-        guard let fix = deviceLocation.fix else {
+        // The last fix, not only a live one: where the aircraft was is good enough for which satellites
+        // are up, and that is what tells jamming from a bad sky once the fixes stop. AGL needs a live one.
+        guard let fix = deviceLocation.lastFix else {
             aglResult = .unavailable(.noAltitude)
             gpsThreat = GPSThreatClassifier.classify(integrity: verdict, predictedDOP: nil,
                                                      satellitesAboveMask: nil, now: Date())
             return
         }
-        aglResult = TerrainElevation.shared.agl(fix: fix, integrity: verdict)
+        aglResult = deviceLocation.fix.map { TerrainElevation.shared.agl(fix: $0, integrity: verdict) }
+            ?? .unavailable(.noAltitude)
 
         let now = Date()
         let movedNm = lastSkyComputeCoord.map { Geo.nmBetween($0, fix.coord) } ?? .greatestFiniteMagnitude
@@ -3812,6 +3885,8 @@ final class AppModel: ObservableObject {
     /// the map ownship) paired with the merged alt/speed/track so they agree. nil when there's no GPS.
     func currentBreadcrumbFix() -> BreadcrumbFix? {
         guard let coord = presentPosition, coord.lat.isFinite, coord.lon.isFinite else { return nil }
+        // A lost fix is a gap in the track, not an aircraft standing still.
+        guard stratuxOwnshipTrusted || !gpsIntegrity.isFixStale else { return nil }
         let r = GPSReadout.merge(stratux: freshStratuxGPS, device: deviceLocation.fix)
         return BreadcrumbFix(coord: coord, altFt: r.altitudeFtMSL, speedKt: r.groundSpeedKt,
                              track: r.trackDeg, source: r.source)
@@ -3871,26 +3946,39 @@ final class AppModel: ObservableObject {
     /// The save sheet's X: close it and carry on recording, as if REC had never been tapped. Only
     /// offered over a live recording; a recovered or already-stopped flight has nothing to return to.
     func keepRecording() {
-        assert(flightRecorder.isRecording, "keepRecording: no live recording to go back to")
+        // A save that failed has stopped the recorder. Closing then would hide the only way to the flight.
+        guard flightRecorder.isRecording else { return }
         pendingLoggedFlight = nil
     }
 
     /// Log the flight the pilot REVIEWED, with their edits. A live recording keeps running under the
     /// sheet, but what it adds there is not logged: a sheet left open for three hours after landing
     /// would otherwise put three hours, and any drive home, into the logbook unseen.
-    func saveFlight(_ reviewed: LoggedFlight, callsign: String, type: String, notes: String) {
+    ///
+    /// Returns nil when it is saved. Otherwise what to tell the pilot: the sheet stays open, and the
+    /// recorder's copies are kept until a save has worked.
+    @discardableResult
+    func saveFlight(_ reviewed: LoggedFlight, callsign: String, type: String, notes: String) -> String? {
         if flightRecorder.isRecording { _ = flightRecorder.stopRecording() }
         var f = reviewed
         f.aircraftCallsign = callsign.isEmpty ? nil : callsign
         f.aircraftType = type.isEmpty ? nil : type
         f.notes = notes
-        logbook.add(f)
+        guard logbook.add(f) else {
+            let kept = flightRecorder.keepForRetry(f)     // with the pilot's edits, for the next launch
+            pendingLoggedFlight = f
+            let why = logbook.blocked ? "The logbook could not be opened."
+                                      : "Storage may be full. Free some space, then tap Save flight again."
+            return "Not saved. \(why) " + (kept ? "The flight is kept on this device until it is saved."
+                                                : "Keep the app open until it is saved, or it may be lost.")
+        }
         flightRecorder.clearPendingSave()
         pendingLoggedFlight = nil
         assert(!flightRecorder.isRecording, "saveFlight: the recorder must be stopped")
         // The sheet closing is not an answer. "Did my flight save?" was the reported doubt, and a
         // dismissed sheet looks identical whether it saved or discarded — so it says which.
         say("Flight saved to the logbook.", icon: "checkmark.circle", tone: .good)
+        return nil
     }
 
     /// Throw the flight away — stopping the recorder first if it is still running.
@@ -4041,10 +4129,12 @@ final class AppModel: ObservableObject {
                                      liveSigmaM: Double?) -> (ftMSL: Double, sigmaM: Double?, ageS: Double)? {
         let now = Date()
         if let live = readout.altitudeFtMSL, live.isFinite {
-            lastKnownAltitude = (ftMSL: live, at: now)
+            // Stamped with the fix's own time, or the carried age would start late once fixes stop.
+            let taken = readout.source == .device ? deviceLocation.fix?.timestamp : nil
+            lastKnownAltitude = (ftMSL: live, at: min(taken ?? now, now))
             return (live, liveSigmaM, 0)
         }
-        guard let last = lastKnownAltitude else { return nil }
+        guard let last = Self.newerAltitude(lastKnownAltitude, deviceLocation.lastFix) else { return nil }
         let ageS = now.timeIntervalSince(last.at)
         guard ageS >= 0, ageS <= NearestAirports.maxAltitudeAgeS else { return nil }
         // Descend it at the FASTER of "what it was observed doing" and "what a glide costs". A climb is
@@ -4056,6 +4146,15 @@ final class AppModel: ObservableObject {
         let carried = NearestAirports.carriedAltitudeFt(lastFtMSL: last.ftMSL, ageS: ageS, sinkFpm: sinkFpm)
         let allowanceM = (last.ftMSL - carried) / GPSReadout.mToFt
         return (carried, (liveSigmaM ?? NearestAirports.defaultVerticalAccuracyM) + allowanceM, ageS)
+    }
+
+    /// The later of the altitude NRST last used and the one the receiver last gave, so opening the panel
+    /// just after GPS drops out still finds the altitude from seconds ago.
+    nonisolated static func newerAltitude(_ kept: (ftMSL: Double, at: Date)?,
+                                          _ fix: DeviceFix?) -> (ftMSL: Double, at: Date)? {
+        guard let fix, let ft = fix.altitudeMSLft, ft.isFinite else { return kept }
+        if let kept, kept.at >= fix.timestamp { return kept }
+        return (ftMSL: ft, at: fix.timestamp)
     }
 
     /// What `engageNRST` did — the UI must not play success cues for a no-op (the emergency control
@@ -4173,13 +4272,18 @@ final class AppModel: ObservableObject {
     /// procedures) is preserved. Mirrors the old editor's side effect: an empty live-feed airport
     /// context is prefilled from the departure so the corrector grounds immediately.
     func commitRouteString(_ text: String) {
-        let parsed = FlightPlan.parseRoute(text)
+        let parsed = FlightPlan.parseRoute(text, current: flightPlan)
+        let dropped = flightPlan?.proceduresDropped(ifDeparture: parsed.departure ?? "",
+                                                    destination: parsed.destination ?? "") ?? []
         editPlan { p in
             p.departure = parsed.departure ?? ""
             p.destination = parsed.destination ?? ""
             p.route = parsed.route
             p.savedAt = Date()
             p.reconcileProceduresWithEndpoints()   // typed edit re-anchors → stale procedures drop
+        }
+        if !dropped.isEmpty {
+            say("The new route removed: \(dropped.joined(separator: ", ")).", icon: "exclamationmark.triangle", tone: .warn)
         }
         if airport.isEmpty, let dep = parsed.departure, !dep.isEmpty { airport = dep }
     }
@@ -4356,10 +4460,14 @@ final class AppModel: ObservableObject {
         guard let plan = flightPlan, !plan.isEmpty else {
             tripStats = nil; resolvedRoute = []
             constraintRoute = []; dismissedConstraintFix = nil    // else the ALT advisory judges a route that is gone
+            constraintRouteKey = []
             refreshRouteGlideExposure(route: [])
             return
         }
         let epoch = tripStatsEpoch
+        // A different route or procedure is a different leg, even when it reaches the same fix.
+        let routeKey = plan.fullRoute.map(\.ident) + plan.loadedProcedures.map { "\($0.kind) \($0.airport) \($0.ident) \($0.transition)" }
+        if routeKey != constraintRouteKey { constraintRouteKey = routeKey; dismissedConstraintFix = nil }
         let sendable = ForeFlightExport.sendablePlan(plan)
         let kts = selectedAircraft?.cruiseKts
         let gph = selectedAircraft?.burnGPH
@@ -4458,6 +4566,23 @@ final class AppModel: ObservableObject {
     /// Keyed by the leg's IDENT, not its index: a route edit renumbers the indices, and a dismissal
     /// keyed by number would then silence a completely different fix.
     private var dismissedConstraintFix: String?
+    /// The route and procedures that dismissal was made on.
+    private var constraintRouteKey: [String] = []
+
+    /// Is the leg the pilot silenced behind the aircraft? Wants a later leg AND some distance past the
+    /// fix, because the active leg flickers at the turn and would re-raise a warning just dismissed.
+    nonisolated static func constraintLegPassed(dismissed: String, route: [(ident: String, coord: Coord)],
+                                                here: Coord) -> Bool {
+        guard route.count >= 2, let i = route.lastIndex(where: { $0.ident == dismissed }) else { return false }
+        return RouteETAs.activeLeg(route.map(\.coord), present: here).index > i
+            && Geo.nmBetween(here, route[i].coord) >= 1
+    }
+
+    private func rearmConstraintWarningIfPassed() {
+        guard let fix = dismissedConstraintFix, let here = presentPosition else { return }
+        if Self.constraintLegPassed(dismissed: fix, route: constraintRoute.map { ($0.ident, $0.coord) },
+                                    here: here) { dismissedConstraintFix = nil }
+    }
 
     // MARK: Data currency (app-wide staleness sweep)
 
@@ -4467,6 +4592,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var staleDataSummary: StaleDataSummary?
     /// Session-only: a dismissal should not survive a relaunch, because the data is still stale.
     @Published var dataCurrencyBannerDismissed = false
+    /// What had expired at the last sweep. Something joining it is news the pilot has not dismissed.
+    private var expiredDatasets: Set<String> = []
 
     func refreshDataCurrency(now: Date = Date()) {
         var sources: [(name: String, provenance: DataProvenance)] = [("Procedures", CIFP.provenance)]
@@ -4480,6 +4607,12 @@ final class AppModel: ObservableObject {
         // and SUA features that could not be reported stale because nothing dated them.
         NavDatabase.primeAirspaceProvenance()
         sources.append(("Airspace", NavDatabase.airspaceProvenance))
+        var expired: Set<String> = []
+        for s in sources.prefix(32) {
+            if case .expired = s.provenance.currency(asOf: now) { expired.insert(s.name) }
+        }
+        if !expired.isSubset(of: expiredDatasets), dataCurrencyBannerDismissed { dataCurrencyBannerDismissed = false }
+        expiredDatasets = expired
         // Only when it changed: this now runs as chart packs land, and assigning redraws every screen that watches the model.
         let summary = StaleDataSummary.make(sources: sources, asOf: now)
         if summary != staleDataSummary { staleDataSummary = summary }
@@ -4574,6 +4707,7 @@ final class AppModel: ObservableObject {
             // Set the queue depth before any bulk work is scheduled, not after.
             await NetworkActivity.shared.refreshLimitFromPath()
             try? await Task.sleep(nanoseconds: 8_000_000_000)
+            retryFlightBagPacking()
             if await !NetPath.isExpensive() {
                 if let here = await ChartLibrary.shared.nearestFix(preferring: stratux) {
                     await ChartLibrary.shared.prefetchAround(here, layers: layers)
@@ -4819,6 +4953,7 @@ final class AppModel: ObservableObject {
         let active = radarCellsActive
         let service = radarCellService
         let here = active ? presentPosition : nil
+        lastRadarCellCenter = here         // nil too, so the next fix is handed over at once
         Task {
             await service?.setCenter(here)
             await service?.sync(enabled: active)
@@ -4834,8 +4969,8 @@ final class AppModel: ObservableObject {
     }
 
     private var rainTooFast: Bool {
-        Self.isTooFastForRainBanner(
-            groundSpeedKt: GPSReadout.merge(stratux: freshStratuxGPS, device: deviceLocation.fix).groundSpeedKt)
+        Self.isTooFastForRainBanner(         // lastFix: losing GPS in cruise is not slowing down
+            groundSpeedKt: GPSReadout.merge(stratux: freshStratuxGPS, device: deviceLocation.lastFix).groundSpeedKt)
     }
 
     /// A parked receiver often reports no speed, so none counts as slow.
@@ -4927,8 +5062,8 @@ final class AppModel: ObservableObject {
         Task { await service?.setCenter(here) }
     }
 
-    /// A new bulletin snapshot: mirror it and re-run the projection.
-    private func applyConvective(_ cells: [ConvectiveCell], snapshotAt: Date) {
+    /// A new bulletin snapshot: mirror it and re-run the projection. Internal so a test can hand it one.
+    func applyConvective(_ cells: [ConvectiveCell], snapshotAt: Date) {
         convectiveCells = cells
         convectiveUpdatedAt = snapshotAt == .distantPast ? nil : snapshotAt
         // Bound the dismiss set against the live feed (rule 3 — no unbounded growth): once a bulletin
@@ -4980,7 +5115,9 @@ final class AppModel: ObservableObject {
         // in this function, so the field the clearance rule needs is asked for exactly when there is a
         // storm to measure. `setEnabled` is a guarded no-op when nothing actually moved.
         syncWind()
-        guard !bulletins.isEmpty || !radar.isEmpty, let own = convectiveOwnship() else {
+        let own = convectiveOwnship()
+        lastConvectiveCenter = own?.position       // nil too, so the warning comes back with the position
+        guard !bulletins.isEmpty || !radar.isEmpty else {
             convectiveThreats = []; convectiveDrawCells = []; return
         }
         let dismissed = convectiveDismissedKeys
@@ -4996,14 +5133,82 @@ final class AppModel: ObservableObject {
             // "Convective SIGMET 7C" should not have it reappear because a radar cell joined it.
             let merged = ConvectiveCellMerge.merge(bulletins + radar)
             let live = merged.filter { !dismissed.contains($0.dismissKey) }
-            let threats = ConvectiveAlert.threats(cells: live, ownship: own, now: now) {
-                Self.topWindKt($0, winds: winds)
-            }
+            // No position means nothing to warn against. The storms are still there, so they stay drawn.
+            let threats = own.map { o in
+                ConvectiveAlert.threats(cells: live, ownship: o, now: now) { Self.topWindKt($0, winds: winds) }
+            } ?? []
             // `merged`, not `live`: the map keeps drawing a dismissed cell. See `convectiveDrawCells`.
+            let drawn = Self.heldAfterExpiry(merged, now: now)
             Task { @MainActor in
-                self?.applyConvectiveThreats(threats, cells: merged, at: now, epoch: epoch)
+                self?.applyConvectiveThreats(threats, cells: drawn, at: now, epoch: epoch)
             }
         }
+    }
+
+    /// Stop moving a storm once it is too old for the alert to reason about.
+    ///
+    /// It stays on the map, where its last valid motion put it, because taking it off would look like
+    /// clear air. But a vector hours old says nothing about now, and following it drew a 45 kt cell
+    /// 135 NM from anywhere it was ever reported. The feed note on the map gives the age.
+    nonisolated static func heldAfterExpiry(_ cells: [ConvectiveCell], now: Date) -> [ConvectiveCell] {
+        cells.prefix(ConvectiveAlert.maxCells * 2).map { cell in
+            guard isPastAlerting(cell, now: now) else { return cell }
+            var held = cell
+            let limit = cell.validUntil.addingTimeInterval(ConvectiveAlert.expiredGraceMinutes * 60)
+            held.polygon = ConvectiveAlert.advance(
+                Array(cell.polygon.prefix(ConvectiveAlert.maxVertices)), of: cell,
+                byMinutes: max(0, limit.timeIntervalSince(cell.observedAt) / 60))
+            held.movingFromDeg = nil
+            held.motionKt = nil
+            return held
+        }
+    }
+
+    /// Too long expired for `ConvectiveAlert` to warn about.
+    nonisolated static func isPastAlerting(_ cell: ConvectiveCell, now: Date) -> Bool {
+        now.timeIntervalSince(cell.validUntil) > ConvectiveAlert.expiredGraceMinutes * 60
+    }
+
+    // MARK: What the map says about its hazard feeds
+
+    /// One line for a hazard feed the map cannot vouch for, or nil when it is current. An empty layer
+    /// looks the same whether there is nothing out there or nothing arrived; this tells them apart.
+    /// Keyed on the last success as well as on failure: a paused feed reports no error at all.
+    nonisolated static func hazardFeedNote(_ name: String, state: HazardFeedState, updatedAt: Date?,
+                                           refresh: TimeInterval, now: Date) -> String? {
+        switch state {
+        case .failed, .partial:
+            return state.note(name, now: now)
+        case .idle, .ok, .loading:
+            guard let updatedAt else { return state.note(name, now: now) ?? "\(name) not loaded yet" }
+            guard now.timeIntervalSince(updatedAt) >= refresh * 2 else { return nil }
+            return "\(name) from \(HazardFeedState.ageText(updatedAt, now: now)) ago"
+        }
+    }
+
+    /// The notes for every hazard layer that is on, for the map's status pill.
+    func hazardFeedNotes(now: Date = Date()) -> [String] {
+        var out: [String?] = []
+        if showTFRs {
+            out.append(Self.hazardFeedNote("TFRs", state: tfrStatus.state, updatedAt: tfrsUpdatedAt,
+                                           refresh: 30 * 60, now: now))
+        }
+        if convectiveAlertsEnabled {
+            out.append(Self.hazardFeedNote("Storm reports", state: convectiveStatus,
+                                           updatedAt: convectiveUpdatedAt, refresh: 5 * 60, now: now))
+        }
+        if radarStormCellsEnabled { out.append(radarCellNote(now: now)) }
+        return out.compactMap { $0 }
+    }
+
+    private func radarCellNote(now: Date) -> String? {
+        let name = "Radar storm cells"
+        if radarCellStatus == .needsPosition, radarCellsUpdatedAt == nil { return "\(name) need your position" }
+        var state = HazardFeedState.ok
+        if case .error(let why) = radarCellStatus { state = .failed(since: radarCellsUpdatedAt, reason: why) }
+        // Dated by the radar frame, which is already a few minutes old when it is published.
+        return Self.hazardFeedNote(name, state: state, updatedAt: radarCellsUpdatedAt,
+                                   refresh: 7.5 * 60, now: now)
     }
 
     /// One assignment for all three, on purpose: the banner, the outlines and the instant the outlines
@@ -5020,7 +5225,7 @@ final class AppModel: ObservableObject {
     /// The projection is a function of time as well as position, so it rides the ownship movement edge
     /// the same way the hazard corridor does — just at a shorter interval.
     private func maybeRefreshConvectiveForMovement() {
-        guard convectiveAlertsEnabled, let here = presentPosition else { return }
+        guard convectiveAlertsEnabled || radarStormCellsEnabled, let here = presentPosition else { return }
         if let last = lastConvectiveCenter,
            Geo.nmBetween(last, here) < Self.convectiveRecomputeNm { return }
         lastConvectiveCenter = here
@@ -5043,7 +5248,9 @@ final class AppModel: ObservableObject {
     /// about. Two different sources on purpose — `refreshConvectiveAlert` records why.
     private func convectiveOwnship() -> ConvectiveOwnship? {
         guard let here = presentPosition else { return nil }
-        let r = GPSReadout.merge(stratux: freshStratuxGPS, device: deviceLocation.fix)
+        // `lastFix`: when GPS drops out short of a storm, the last known track is still the best guess at
+        // what is ahead. Dropping it would end the warning. The GPS banner says the position is old.
+        let r = GPSReadout.merge(stratux: freshStratuxGPS, device: deviceLocation.lastFix)
         return ConvectiveOwnship(position: here, altitudeFtMSL: r.altitudeFtMSL,
                                  trackDeg: r.trackDeg, groundSpeedKt: r.groundSpeedKt)
     }
@@ -5113,7 +5320,8 @@ final class AppModel: ObservableObject {
     /// EONET published a snapshot: mirror it into the UI state. The map hosts observe
     /// `hazardEvents` and diff their overlays; `hazardsUpdatedAt` drives the staleness note.
     /// Unlike traffic, a late callback is harmless — hazards are context, not corrector input.
-    private func applyHazards(_ events: [EONETEvent], snapshotAt: Date) {
+    /// Internal so a test can hand it a snapshot.
+    func applyHazards(_ events: [EONETEvent], snapshotAt: Date) {
         hazardEvents = events
         hazardsUpdatedAt = snapshotAt == .distantPast ? nil : snapshotAt
         refreshHazardAlert()
@@ -5127,7 +5335,8 @@ final class AppModel: ObservableObject {
         let epoch = hazardAlertEpoch
         guard showHazards, !hazardEvents.isEmpty else { hazardAlert = nil; return }
         let events = hazardEvents
-        let ownship: Coord? = presentPosition   // fresh Stratux, else integrity-gated device — never a stale fix
+        let ownship: Coord? = presentPosition   // fresh Stratux, else integrity-gated device
+        lastHazardAlertCenter = ownship         // nil too, so the check is redone when the position returns
         let dismissed = hazardDismissedIDs
         let planRoute = flightPlan?.fullRoute ?? []
         Task.detached(priority: .utility) { [weak self] in

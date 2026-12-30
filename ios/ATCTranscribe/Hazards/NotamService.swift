@@ -41,7 +41,16 @@ enum NotamCredential {
 
 /// Network seam, so the store's behaviour is testable without the FAA (a fake in tests).
 protocol NotamFetching: Sendable {
-    func fetch(icao: String) async throws -> [Notam]
+    func fetch(icao: String) async throws -> NotamFetch
+}
+
+/// Everything read for one aerodrome, and what is known to be missing from it.
+struct NotamFetch: Sendable, Equatable {
+    var notams: [Notam] = []
+    /// The FAA has more than was read.
+    var truncated = false
+    /// Records that came but carried nothing readable.
+    var unreadable = 0
 }
 
 enum NotamFetchError: Error, Equatable {
@@ -73,19 +82,37 @@ struct LiveNotamFetcher: NotamFetching {
     static let pageSize = 1_000
     static let maxPages = 4
 
-    func fetch(icao: String) async throws -> [Notam] {
+    func fetch(icao: String) async throws -> NotamFetch {
         guard let cred = NotamCredential.current else { throw NotamFetchError.noCredential }
         assert(!icao.isEmpty, "LiveNotamFetcher: empty ICAO")
-        var out: [Notam] = []
-        for pageNum in 1...Self.maxPages {                           // bounded (rule 2)
-            let batch = try await fetchPage(icao: icao, cred: cred, pageNum: pageNum)
-            out.append(contentsOf: batch)
-            if batch.count < Self.pageSize { break }
+        return try await Self.collect { try await fetchPage(icao: icao, cred: cred, pageNum: $0) }
+    }
+
+    /// Read pages until the FAA has no more, or the cap. Counts the records SENT: counting the ones that
+    /// could be read would end the fetch early on the first unreadable one.
+    static func collect(_ page: (Int) async throws -> NotamParser.Page) async throws -> NotamFetch {
+        var out = NotamFetch()
+        var raw = 0, more = false
+        for pageNum in 1...maxPages {                                // bounded (rule 2)
+            let p = try await page(pageNum)
+            out.notams.append(contentsOf: p.notams)
+            out.unreadable += p.unreadable
+            raw += p.rawCount
+            if p.rawCount == 0 { more = (p.totalCount ?? 0) > raw; break }
+            // The FAA's own page or record count when it gives one, since it may send smaller pages than asked.
+            if let pages = p.totalPages { more = pageNum < pages }
+            else if let total = p.totalCount { more = raw < total }
+            else { more = p.rawCount >= pageSize }
+            if !more { break }
         }
+        // Nothing read although the FAA says there are some: a failure, never "none".
+        if more, out.notams.isEmpty { throw NotamFetchError.transport("The FAA's NOTAM list came back empty.") }
+        out.truncated = more
         return out
     }
 
-    private func fetchPage(icao: String, cred: NotamCredential.Pair, pageNum: Int) async throws -> [Notam] {
+    private func fetchPage(icao: String, cred: NotamCredential.Pair,
+                           pageNum: Int) async throws -> NotamParser.Page {
         var comps = URLComponents(string: Self.endpoint)
         comps?.queryItems = [.init(name: "icaoLocation", value: icao),
                              .init(name: "responseFormat", value: "geoJson"),
@@ -101,7 +128,7 @@ struct LiveNotamFetcher: NotamFetching {
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             if code == 401 || code == 403 { throw NotamFetchError.unauthorized }
             guard code == 200 else { throw NotamFetchError.transport("HTTP \(code)") }
-            return NotamParser.parse(data, icao: icao)
+            return try NotamParser.parse(data, icao: icao)
         } catch let e as NotamFetchError {
             throw e
         } catch {

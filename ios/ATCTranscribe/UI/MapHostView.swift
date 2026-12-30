@@ -610,11 +610,25 @@ struct MapHostView: View {
                 chartStatusPill
                 trafficStatusPill
                 lzCoveragePill
+                hazardFeedPill
             }
             // MEASURED chrome, not a guess: with the input strip expanded the chrome is ~280pt, so the
             // old constant 150 buried these pills behind the bars in exactly the states where a "chart
             // feed down" warning matters most.
             .padding(.top, mapTopInset)
+        }
+    }
+
+    /// A TFR or storm layer that is on but missing, incomplete or old. Without it an empty map reads as
+    /// clear air. On a clock of its own, because a feed that has stopped publishes nothing to redraw on.
+    private var hazardFeedPill: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { _ in
+            let notes = model.hazardFeedNotes()
+            if !notes.isEmpty {
+                statusPill(notes.joined(separator: "\n"), "exclamationmark.icloud")
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("hazard-feed-pill")
+            }
         }
     }
 

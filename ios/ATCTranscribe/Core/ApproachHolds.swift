@@ -43,6 +43,7 @@ struct ApproachHold: Equatable, Identifiable {
 /// entered from the aircraft's present position (or the fix preceding it in the transition), while the
 /// missed-approach hold is entered from the preceding missed-approach fix. Getting that backwards
 /// would name a plausible-looking but wrong entry, so each is resolved against its own predecessor.
+/// Where the missed approach publishes the course into the hold fix, that course IS the arrival.
 enum ApproachHolds {
 
     /// The holds on one approach, resolved against `arrivingFrom` (typically the aircraft's present
@@ -55,7 +56,8 @@ enum ApproachHolds {
     /// exercise both the known and unknown cases explicitly. Production passes `MagneticVariation.at`.
     static func resolve(legs: [CIFPLeg], missedSeqs: Set<Int>,
                         arrivingFrom: Coord?, arrivingFromLabel: String = "present position",
-                        variation: (Coord) -> Double?, field: Coord? = nil) -> [ApproachHold] {
+                        variation: (Coord) -> Double?, field: Coord? = nil,
+                        runways: [CIFPRunway] = []) -> [ApproachHold] {
         var out: [ApproachHold] = []
         for (i, leg) in legs.enumerated() {
             assert(i <= 4096, "resolve: leg bound")
@@ -74,25 +76,51 @@ enum ApproachHolds {
                 continue
             }
 
-            // Where this hold is entered FROM: the preceding leg that has a position, else the
-            // caller's origin. A missed-approach hold is reached from the missed approach itself, so
-            // its predecessor is the right answer and the aircraft's pre-approach position is not.
-            var origin = arrivingFrom
-            var label = arrivingFromLabel
-            if let prev = previousFix(before: i, in: legs) {
-                origin = prev.coord
-                label = prev.fix
-            }
-            // Entry needs BOTH an origin and the local variation; missing either yields nil, never 0.
+            // Entry needs an arrival AND the local variation; missing either yields nil, never 0.
             let localVar = variation(pattern.coord)
+            let arrival = isMissed
+                ? missedArrival(at: i, in: legs, missedSeqs: missedSeqs, runways: runways)
+                : previousFix(before: i, in: legs).map { .from($0.coord, $0.fix) }
+                    ?? arrivingFrom.map { .from($0, arrivingFromLabel) }
             var entry: HoldingPattern.Entry?
-            if let origin, let localVar {
-                entry = pattern.entry(arrivingFrom: origin, magneticVariation: localVar)
+            var label = isMissed ? "the missed approach" : arrivingFromLabel
+            switch arrival {
+            case .course(let magnetic)?:                          // both courses magnetic: no variation needed
+                entry = pattern.entry(arrivingOn: magnetic)
+                label = String(format: "published course %03.0f°", magnetic)
+            case .from(let origin, let name)?:
+                if let localVar { entry = pattern.entry(arrivingFrom: origin, magneticVariation: localVar) }
+                label = name
+            case nil: break
             }
             out.append(ApproachHold(pattern: pattern, entry: entry, arrivingFrom: label,
                                     magneticVariation: localVar))
         }
         return out
+    }
+
+    private enum Arrival { case course(Double), from(Coord, String) }
+
+    /// How a missed-approach hold is reached: the published course of the leg that ends at its fix, else the
+    /// last missed-approach fix or the missed-approach point itself. Runway and heading legs carry no position,
+    /// so a plain look back lands on a final-approach fix, on the far side of the runway, and names the wrong
+    /// entry. nil when the record gives none of these.
+    private static func missedArrival(at i: Int, in legs: [CIFPLeg], missedSeqs: Set<Int>,
+                                      runways: [CIFPRunway]) -> Arrival? {
+        guard i > 0 else { return nil }
+        let feeder = legs[i - 1]
+        if feeder.fix == legs[i].fix, missedSeqs.contains(feeder.seq), let course = feeder.course,
+           ["CF", "TF"].contains(feeder.legType.uppercased()) { return .course(course) }
+        for leg in legs[..<i].reversed().prefix(4096) where leg.fix != legs[i].fix && !leg.fix.isEmpty {   // bounded (rule 2)
+            let runway = CIFP.isRunwayPseudoFix(leg.fix)
+            let threshold = runway ? runways.first { $0.designator.uppercased() == leg.fix.uppercased() }?.coord : nil
+            if missedSeqs.contains(leg.seq) || runway || leg.role == .missedApproachPoint {
+                if let c = leg.coord ?? threshold { return .from(c, leg.fix) }
+            }
+            // Nothing before the missed-approach point is part of the missed approach.
+            if !missedSeqs.contains(leg.seq) { return nil }
+        }
+        return nil
     }
 
     /// The nearest earlier leg that carries a usable position and is not the hold fix repeated.

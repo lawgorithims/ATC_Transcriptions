@@ -105,8 +105,9 @@ struct MapObjectView: View {
             PlateViewer(procedure: proc, airport: plateAirport, palette: model.palette, deviceLocation: model.deviceLocation,
                         minimaStore: model.minima,
                         onSendToMap: { url in
-                            model.overlayPlate(proc, airport: plateAirport, pdf: url)
-                            plate = nil; onClose()   // dismiss viewer + panel so the map (with the plate) is visible
+                            let shown = model.overlayPlate(proc, airport: plateAirport, pdf: url)
+                            plate = nil              // the viewer covers the map and any message about it
+                            if shown { onClose() }   // and the panel, so the map (with the plate) is visible
                         },
                         onClose: { plate = nil })
                 .environmentObject(model)
@@ -850,14 +851,19 @@ struct MapObjectView: View {
     private func sendPlateToMap(_ proc: AirportProcedure, ident: String) {
         Haptics.impact(.medium)
         if PlateStore.isCached(proc), let url = PlateStore.localURL(proc) {
-            model.overlayPlate(proc, airport: ident, pdf: url); onClose(); return
+            if model.overlayPlate(proc, airport: ident, pdf: url) { onClose() }
+            return
         }
         sendingToMap.insert(proc.id)
         Task { @MainActor in
             let url = await PlateStore.ensureOnDisk(proc)
             sendingToMap.remove(proc.id)
-            guard let url else { return }              // offline / fetch failed → leave the panel open
-            model.overlayPlate(proc, airport: ident, pdf: url); onClose()
+            guard let url else {                       // offline / fetch failed → leave the panel open
+                model.say("Could not download that plate. Check your connection.",
+                          icon: "wifi.exclamationmark", tone: .warn)
+                return
+            }
+            if model.overlayPlate(proc, airport: ident, pdf: url) { onClose() }
         }
     }
 
@@ -949,8 +955,8 @@ struct MapObjectView: View {
             case .airspace:
                 if let a = o.airspace {
                     KV("Type", Self.airspaceTypeName(a.cls))
-                    KV("Floor", Self.altText(a.floorFt))
-                    KV("Ceiling", Self.altText(a.ceilingFt))
+                    KV("Floor", a.floorLimit.ft == nil ? "See chart" : Self.altText(a.floorLimit.ft, agl: a.floorLimit.agl))
+                    KV("Ceiling", a.ceilingLimit.ft == nil ? "See chart" : Self.altText(a.ceilingLimit.ft, agl: a.ceilingLimit.agl))
                     if let note = Self.airspaceExplanation(a.cls) {
                         Text(note).font(.dsLabel).foregroundStyle(p.textDim)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1148,7 +1154,9 @@ struct MapObjectView: View {
         Section {
         } footer: {
             let stale = model.tfrsUpdatedAt.map { Self.relative.localizedString(for: $0, relativeTo: Date()) }
-            Text("FAA TFR feed\(stale.map { ", updated \($0)" } ?? ""). Boundaries are approximate — confirm against the official NOTAM before flight.")
+            let noShape = model.tfrStatus.unmapped.count
+            let unmapped = noShape == 0 ? "" : " \(noShape) more \(noShape == 1 ? "is" : "are") listed without a boundary and cannot be drawn."
+            Text("FAA TFR feed\(stale.map { ", updated \($0)" } ?? "").\(unmapped) Boundaries are approximate — confirm against the official NOTAM before flight.")
                 .font(.dsLabelS)
                 .foregroundStyle(model.palette.textDim)
         }
@@ -1187,6 +1195,19 @@ struct MapObjectView: View {
                     .font(.dsLabel).foregroundStyle(p.text)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("storm-card-detail")
+            } else if AppModel.isPastAlerting(c, now: Date()) {
+                // The alert ignores a cell this old, so "stays clear of it" would be a claim nobody checked.
+                Text("Out of date").font(.dsHeadline).foregroundStyle(p.warn)
+                    .accessibilityIdentifier("storm-card-expired")
+                Text("This report expired \(HazardFeedState.ageText(c.validUntil, now: Date())) ago and has not been updated. The outline is its last known position. No warnings are given for it.")
+                    .font(.dsLabel).foregroundStyle(p.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if model.presentPosition == nil {
+                Text("Not checked").font(.dsHeadline).foregroundStyle(p.warn)
+                    .accessibilityIdentifier("storm-card-no-position")
+                Text("There is no GPS position, so this storm cannot be compared with your track.")
+                    .font(.dsLabel).foregroundStyle(p.text)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("No warning raised").font(.dsHeadline).foregroundStyle(p.text)
                     .accessibilityIdentifier("storm-card-quiet")
@@ -1222,10 +1243,12 @@ struct MapObjectView: View {
 
     private static let relative = RelativeDateTimeFormatter()
 
-    /// Bearing + distance FROM ownship (Stratux fix) TO the object — omitted when there's no fix.
+    /// Bearing + distance FROM ownship TO the object — omitted when there's no position, and named for
+    /// what it is measured from when that is no longer where the aircraft is.
     @ViewBuilder private func bearingRow(_ c: Coord) -> some View {
-        if let own = model.stratuxGPS?.coordinate {
-            KV("From you", String(format: "%03.0f°T · %.0f nm", Geo.bearing(own, c), Geo.nmBetween(own, c)))
+        if let own = model.presentPosition {
+            let old = !model.stratuxOwnshipTrusted && model.gpsIntegrity.isFixStale
+            KV(old ? "From last GPS position" : "From you", String(format: "%03.0f°T · %.0f nm", Geo.bearing(own, c), Geo.nmBetween(own, c)))
         }
     }
 
@@ -1299,11 +1322,12 @@ struct MapObjectView: View {
         default:    return nil
         }
     }
-    /// Feet → a readable floor/ceiling (Surface / Unlimited / FLxxx / value).
-    static func altText(_ ft: Int?) -> String {
+    /// Feet → a readable floor/ceiling (Surface / Unlimited / FLxxx / value, marked when above ground).
+    static func altText(_ ft: Int?, agl: Bool = false) -> String {
         guard let ft else { return "—" }
         if ft >= 99_999 { return "Unlimited" }
         if ft <= 0 { return "Surface" }
+        if agl { return "\(ft.formatted()) ft AGL" }
         if ft >= 18_000 { return "FL\(ft / 100)" }
         return "\(ft) ft"
     }

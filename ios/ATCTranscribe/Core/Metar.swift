@@ -49,7 +49,8 @@ struct Metar: Decodable, Equatable, Sendable {
         obsEpoch = try? c.decodeIfPresent(Int.self, forKey: .obsTime)
         fltCatRaw = try? c.decodeIfPresent(String.self, forKey: .fltCat)
         // The feed usually carries `temp`; when it does not, the raw observation always does.
-        if let t = try? c.decodeIfPresent(Double.self, forKey: .temp) { tempC = t }
+        // A value no station can report is treated as missing (it would also crash an `Int` conversion).
+        if let t = try? c.decodeIfPresent(Double.self, forKey: .temp), (-100...70).contains(t) { tempC = t }
         else { tempC = Self.temperatureFromRaw(rawOb) }
         altimeterHPa = Self.plausibleHPa((try? c.decodeIfPresent(Double.self, forKey: .altim)) ?? nil)
             ?? Self.altimeterFromRaw(rawOb)
@@ -112,6 +113,21 @@ struct Metar: Decodable, Equatable, Sendable {
         return .vfr
     }
 
+    // MARK: age
+
+    /// Whole minutes since the observation, or nil when the report carries no time.
+    func ageMinutes(at now: Date = Date()) -> Int? {
+        obsEpoch.map { max(0, Int((now.timeIntervalSince1970 - Double($0)) / 60)) }
+    }
+    /// Recent enough to stand for the weather now: the briefing's own limit. A report with no time is not.
+    func isCurrent(at now: Date = Date()) -> Bool {
+        ageMinutes(at: now).map { $0 <= FlightBriefing.maxWeatherAgeMin } ?? false
+    }
+    /// The category for anything that shows no age (a map symbol): an old report is unknown weather.
+    func currentCategory(at now: Date = Date()) -> Category { isCurrent(at: now) ? category : .unknown }
+    /// The temperature for a limit check: nil once the report is old, which reads as "not known".
+    func currentTempC(at now: Date = Date()) -> Double? { isCurrent(at: now) ? tempC : nil }
+
     /// A ForeFlight-style one-line summary: "200° at 6 kts · 10 sm · OVC 10,000′".
     var summary: String {
         var parts: [String] = []
@@ -132,7 +148,8 @@ struct Metar: Decodable, Equatable, Sendable {
 }
 
 private extension Double {
-    var clean: String { self == rounded() ? String(Int(self)) : String(format: "%.1f", self) }
+    /// `Int(exactly:)`, because `Int(_:)` crashes on a corrupt value too large for it.
+    var clean: String { Int(exactly: self).map(String.init) ?? String(format: "%.1f", self) }
 }
 
 /// Thousands-grouped ("4,862") for altitudes/ceilings/frequencies in captions.
@@ -161,6 +178,7 @@ extension Int {
     private var fetchedAt: [String: Date] = [:]
     private var inFlight: Set<String> = []
     private let ttl: TimeInterval = 600
+    private var ageTask: Task<Void, Never>?
     /// The network seam (tests replace it).
     var fetchSeries: @Sendable ([String]) async -> [String: [Metar]]? = { await MetarStore.downloadSeries($0) }
 
@@ -225,10 +243,38 @@ extension Int {
             failed.remove(id); checked.insert(id)      // fetch completed → terminal "reported"/"no report"
         }
         for (id, m) in result { metars[id] = m }
+        watchAges()
         // Kept on disk so the pilot assistant can still say what was last known — and how old it
         // is — after a relaunch with no signal.
         LastKnownWeather.shared.record(Array(result.values), now: now)
     }
+
+    /// When what is shown for the held reports next changes with age alone: a report stops being current,
+    /// or an old one turns another hour. nil when nothing held is less than a day old.
+    nonisolated static func nextAgeChange(_ held: [Metar], now: Date) -> Date? {
+        held.compactMap { m -> Date? in
+            guard let epoch = m.obsEpoch, let age = m.ageMinutes(at: now), age < 24 * 60 else { return nil }
+            let limit = FlightBriefing.maxWeatherAgeMin
+            let next = age <= limit ? limit + 1 : (age / 60 + 1) * 60
+            return Date(timeIntervalSince1970: Double(epoch) + Double(next) * 60)
+        }.min()
+    }
+
+    /// Publish `metars` again at each such moment. Nothing else changes when a station falls silent or the
+    /// signal is lost, so without this the map and the lists would keep its old color.
+    private func watchAges() {
+        ageTask?.cancel()
+        ageTask = Task { [weak self] in
+            while !Task.isCancelled {                              // ends when every report is a day old
+                guard let held = self?.metars.values,
+                      let due = Self.nextAgeChange(Array(held), now: Date()) else { return }
+                let wait = min(max(due.timeIntervalSinceNow, 0), 60)
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1e9) + 1_000_000)
+                if !Task.isCancelled, Date() >= due { self?.republish() }
+            }
+        }
+    }
+    private func republish() { metars = metars }
 
     nonisolated private static func key(_ ident: String) -> String {
         ident.trimmingCharacters(in: .whitespaces).uppercased()

@@ -261,14 +261,38 @@ struct PlateViewer: View {
     private var trafficMarkers: [PlateTraffic] {
         model.aircraft.compactMap { ac in ac.coordinate.map { PlateTraffic(coord: $0, track: ac.trackDeg) } }
     }
-    /// Ownship position: a VALID Stratux fix wins (avoids a stale last-known position, C4), else the
+    /// Ownship position: a fixed AND fresh Stratux fix wins (the gate the map uses), else the
     /// device's own GPS — so a Stratux-less iPad still shows the pilot on a georeferenced plate.
     /// `trustedCoord`, not `coord`: an approach plate is the most dangerous place in the app to draw a
     /// position that can't be trusted, so an unreliable / suspect fix hides ownship rather than plotting
     /// it (the "waiting for GPS" caption below then explains the absence).
     private var ownshipCoord: Coord? {
-        if let g = model.stratuxGPS, g.hasFix { return g.coordinate }
-        return deviceLocation.trustedCoord
+        model.trustedStratuxOwnship ?? deviceLocation.trustedCoord
+    }
+
+    /// The page with its markers. On a clock because a Stratux fix goes stale by age alone: a dropped
+    /// link publishes nothing, and nothing else would take the airplane off the plate.
+    private func platePage(_ url: URL) -> some View {
+        TimelineView(.periodic(from: .now, by: 2)) { _ in
+            PDFKitView(url: url, georef: georef,
+                       ownship: showOverlay ? ownshipCoord : nil,
+                       traffic: showOverlay ? trafficMarkers : [],
+                       showTraffic: showOverlay)
+                .ignoresSafeArea(edges: .bottom)
+                // Night: a non-interactive dark + red scrim tames the white-page blast while
+                // keeping PDFKit's vector zoom (true inversion of a live PDFView isn't cheap).
+                .overlay {
+                    if model.theme == .night {
+                        ZStack {
+                            Color.black.opacity(0.35)
+                            Color.hex(0xFF2E14).opacity(0.08)
+                        }
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                    }
+                }
+                .overlay(alignment: .bottom) { if showOverlay { trafficLegend } }
+        }
     }
 
     var body: some View {
@@ -284,24 +308,7 @@ struct PlateViewer: View {
                                         field: ProcedureRoute.fieldPosition(airport))
                         .ignoresSafeArea(edges: .bottom)
                 } else if let url {
-                    PDFKitView(url: url, georef: georef,
-                               ownship: showOverlay ? ownshipCoord : nil,
-                               traffic: showOverlay ? trafficMarkers : [],
-                               showTraffic: showOverlay)
-                        .ignoresSafeArea(edges: .bottom)
-                        // Night: a non-interactive dark + red scrim tames the white-page blast while
-                        // keeping PDFKit's vector zoom (true inversion of a live PDFView isn't cheap).
-                        .overlay {
-                            if model.theme == .night {
-                                ZStack {
-                                    Color.black.opacity(0.35)
-                                    Color.hex(0xFF2E14).opacity(0.08)
-                                }
-                                .ignoresSafeArea()
-                                .allowsHitTesting(false)
-                            }
-                        }
-                        .overlay(alignment: .bottom) { if showOverlay { trafficLegend } }
+                    platePage(url)
                 } else if loading {
                     ProgressView("Downloading plate…").tint(palette.accent)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

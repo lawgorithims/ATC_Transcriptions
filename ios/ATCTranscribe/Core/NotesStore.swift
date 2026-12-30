@@ -14,9 +14,15 @@ struct Note: Identifiable, Codable, Equatable {
 
 /// The note library: metadata index + per-note drawing/thumbnail files under Documents/Notes. Storage
 /// is format-agnostic (raw `Data` in, raw `Data` out) so this file never imports PencilKit — the Notes
-/// view owns the `PKDrawing` ↔ `Data` conversion. A missing/corrupt store degrades to empty.
+/// view owns the `PKDrawing` ↔ `Data` conversion. A drawing the index does not name is listed again, so a damaged index loses titles, not ink.
 @MainActor final class NotesStore: ObservableObject {
     @Published private(set) var notes: [Note] = []      // newest-updated first
+
+    /// What went wrong reading or writing the library, for the pilot. Same meaning as in `Logbook`.
+    @Published private(set) var loadProblem: String?
+    @Published private(set) var saveProblem: String?
+    /// The index is there but was not read and has no copy, so it may not be written over.
+    private(set) var blocked = false
 
     private let dir: URL
     private let indexURL: URL
@@ -39,7 +45,7 @@ struct Note: Identifiable, Codable, Equatable {
         indexURL = dir.appendingPathComponent("index.json")
         self.ledger = ledger ?? (directory == nil ? .shared : SyncLedger(directory: dir))
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        notes = loadIndex()
+        loadIndex()
     }
 
     #if canImport(UIKit)
@@ -64,12 +70,13 @@ struct Note: Identifiable, Codable, Equatable {
     /// Create-or-update a note: write the drawing + thumbnail, upsert the index (moved to the front by
     /// updatedAt). `title` empty → a date-stamped default so the library never shows a blank tile. The
     /// index is upserted ONLY if the drawing actually persisted — never index a note with no backing ink.
+    /// True only when the ink AND its index row are on disk; when false the caller must keep the drawing.
     @discardableResult
     func save(id: String, title: String, drawing: Data, thumbnail: Data?, createdAt: Date, now: Date) -> Bool {
         assert(!id.isEmpty, "note id must be non-empty")
         assert(now >= createdAt, "updatedAt must not precede createdAt")
-        do { try drawing.write(to: drawingURL(id), options: .atomic) }
-        catch { assertionFailure("note drawing write failed: \(error)"); return false }
+        guard ready() else { return false }
+        guard StoredFile.write(drawing, to: drawingURL(id)) else { return failed("Not saved.") }
         if let thumbnail { try? thumbnail.write(to: thumbURL(id), options: .atomic) }
         #if canImport(UIKit)
         thumbCache[id] = thumbnail.flatMap(UIImage.init(data:))
@@ -78,22 +85,67 @@ struct Note: Identifiable, Codable, Equatable {
         var next = notes.filter { $0.id != id }
         next.insert(Note(id: id, title: name.isEmpty ? Self.defaultTitle(now) : name,
                          createdAt: createdAt, updatedAt: now), at: 0)
+        guard writeIndex(next) else { return failed("Not saved.") }
         notes = next
         ledger.touch(.note, id, at: now)
-        persistIndex()
         return true
     }
 
-    func delete(_ note: Note) {
+    /// Change a title without touching the ink.
+    @discardableResult
+    func rename(_ id: String, title: String, now: Date) -> Bool {
+        guard ready(), let old = notes.first(where: { $0.id == id }) else { return false }
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var next = notes.filter { $0.id != id }
+        next.insert(Note(id: id, title: name.isEmpty ? Self.defaultTitle(now) : name,
+                         createdAt: old.createdAt, updatedAt: now), at: 0)
+        guard writeIndex(next) else { return failed("Not saved.") }
+        notes = next
+        ledger.touch(.note, id, at: now)
+        return true
+    }
+
+    /// Before writing over ink that would not open: keep the original under another name.
+    func keepUnreadableInk(_ id: String) -> Bool {
+        guard FileManager.default.fileExists(atPath: drawingURL(id).path) else { return true }
+        return StoredFile.moveAside(drawingURL(id)) || failed("Not saved.")
+    }
+
+    /// The pilot threw away a note whose ink was written but never listed. Without this it would be
+    /// listed again, as recovered, at the next launch.
+    func discardUnlisted(_ id: String) {
+        guard !notes.contains(where: { $0.id == id }) else { return }
+        try? FileManager.default.removeItem(at: drawingURL(id))
+        try? FileManager.default.removeItem(at: thumbURL(id))
+    }
+
+    /// Open the index again if it would not open before. Called when the app comes to the front.
+    func retry() { _ = ready() }
+
+    /// The pilot has read the notices. A library that still will not open keeps its own.
+    func dismissProblems() {
+        saveProblem = nil
+        guard !blocked, loadProblem != nil else { return }
+        StoredFile.markAsidesSeen(of: indexURL)
+        loadProblem = nil
+    }
+
+    /// False when the change did not reach the disk; the note then stays in the library.
+    @discardableResult
+    func delete(_ note: Note) -> Bool {
+        guard ready() else { return false }
+        let next = notes.filter { $0.id != note.id }
+        guard writeIndex(next) else { return failed("Not deleted.") }
+        notes = next
+        // A tombstone, not a forgetting — see `Logbook.delete`. Before the files go, so ink left behind
+        // by a crash here is not taken for a lost note.
+        ledger.markDeleted(.note, note.id)
         try? FileManager.default.removeItem(at: drawingURL(note.id))
         try? FileManager.default.removeItem(at: thumbURL(note.id))
         #if canImport(UIKit)
         thumbCache[note.id] = nil
         #endif
-        notes.removeAll { $0.id == note.id }
-        // A tombstone, not a forgetting — see `Logbook.delete`.
-        ledger.markDeleted(.note, note.id)
-        persistIndex()
+        return true
     }
 
     /// A fresh note id — the caller creates the drawing, then calls `save`.
@@ -135,6 +187,7 @@ struct Note: Identifiable, Codable, Equatable {
     /// Write merged records in: a tombstone removes the row and both files, anything else writes the
     /// ink first and indexes it second — the same order and the same reason as `save`.
     func applySynced(_ records: [SyncRecord]) {
+        guard ready() else { return }      // no clocks adopted either: these records were not taken in
         // See the same line in `Logbook.applySynced` — a duplicate id in a decoded index must not trap.
         var byID = Dictionary(notes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for r in records {
@@ -160,7 +213,7 @@ struct Note: Identifiable, Codable, Equatable {
         }
         notes = byID.values.sorted { $0.updatedAt > $1.updatedAt }
         ledger.adopt(records)
-        persistIndex()
+        if !writeIndex(notes) { _ = failed("Not saved.") }
     }
 
     /// How the coordinator talks to this store.
@@ -175,14 +228,67 @@ struct Note: Identifiable, Codable, Equatable {
     private func drawingURL(_ id: String) -> URL { dir.appendingPathComponent("\(id).drawing") }
     private func thumbURL(_ id: String) -> URL { dir.appendingPathComponent("\(id).png") }
 
-    private func loadIndex() -> [Note] {
-        guard let data = try? Data(contentsOf: indexURL),
-              let list = try? JSONDecoder().decode([Note].self, from: data) else { return [] }
-        return list.sorted { $0.updatedAt > $1.updatedAt }
+    private func loadIndex() {
+        blocked = false; loadProblem = nil
+        var list: [Note] = [], damaged = false
+        switch StoredFile.read(indexURL) {
+        case .missing:
+            break
+        case .unreadable:                  // may open later (a locked device), so it is left where it is
+            blocked = true
+            loadProblem = "Your notes could not be opened. They have not been changed. "
+                + "Notes cannot be saved until they open. Close the app and open it again."
+            return
+        case .data(let d):
+            let rows = StoredFile.rows(Note.self, from: d)
+            list = rows?.good ?? []
+            damaged = rows?.bad != 0
+        }
+        if damaged, !StoredFile.copyAside(indexURL) {
+            blocked = true
+            loadProblem = "The notes list is damaged and could not be copied. It has not been changed. "
+                + "Free some space, then open the app again."
+        } else if damaged || StoredFile.hasUnseenAside(of: indexURL) {
+            loadProblem = "The notes list was damaged. Notes found again are titled \u{201C}Recovered note\u{201D}. "
+                + "The original list is kept on this device, in the Notes folder."
+        }
+        notes = (list + unlisted(besides: list)).sorted { $0.updatedAt > $1.updatedAt }
     }
 
-    private func persistIndex() {
-        guard let data = try? JSONEncoder().encode(notes) else { return }
-        try? data.write(to: indexURL, options: .atomic)
+    /// Drawings on disk that the index does not name: a row that did not decode, or an index write that
+    /// failed after the ink was written. One the pilot deleted has a tombstone and stays deleted.
+    private func unlisted(besides list: [Note]) -> [Note] {
+        let known = Set(list.map(\.id))
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey])) ?? []
+        return files.compactMap { f in     // bounded by the listing
+            let id = f.deletingPathExtension().lastPathComponent
+            guard f.pathExtension == "drawing", UUID(uuidString: id) != nil, !known.contains(id),
+                  ledger.entry(.note, id)?.deleted != true else { return nil }
+            let v = try? f.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+            let updated = v?.contentModificationDate ?? Date()
+            let day = DateFormatter(); day.dateStyle = .medium; day.timeStyle = .short
+            return Note(id: id, title: "Recovered note · \(day.string(from: updated))",
+                        createdAt: min(v?.creationDate ?? updated, updated), updatedAt: updated)
+        }
+    }
+
+    /// May the index be written? Tries once more to open it if it would not open before.
+    private func ready() -> Bool {
+        if blocked { loadIndex() }
+        return !blocked                    // `loadProblem` says why
+    }
+
+    private func writeIndex(_ list: [Note]) -> Bool {
+        guard !blocked, let data = try? JSONEncoder().encode(list),
+              StoredFile.write(data, to: indexURL) else { return false }
+        saveProblem = nil
+        return true
+    }
+
+    /// Record a failure for the pilot. Always false, so a caller can return it.
+    private func failed(_ what: String) -> Bool {
+        saveProblem = what + " Storage may be full. Free some space and try again."
+        return false
     }
 }

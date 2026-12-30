@@ -42,13 +42,15 @@ final class FAARaster {
         if photometric == 3, spp == 1 {
             let m = try ifd.ints(320)
             guard m.count == 768 else { throw Failure.unsupported("palette") }
-            pal = (0..<256).flatMap { i in [UInt8(m[i] >> 8), UInt8(m[256 + i] >> 8), UInt8(m[512 + i] >> 8)] }
+            pal = (0..<256).flatMap { i in [UInt8(clamping: m[i] >> 8), UInt8(clamping: m[256 + i] >> 8), UInt8(clamping: m[512 + i] >> 8)] }
         } else if photometric != 2 || spp != 3 { throw Failure.unsupported("colour model") }
 
         let tiled = ifd.has(322)
         let bw = tiled ? try ifd.int(322) : w
         let bh = tiled ? try ifd.int(323) : min(h, (try? ifd.int(278)) ?? h)
-        guard bw > 0, bh > 0 else { throw Failure.corrupt }
+        // A tile may overhang the sheet, but not by more than one ordinary tile: the block size is multiplied and
+        // allocated below.
+        guard bw > 0, bh > 0, bw <= w + 4_096, bh <= h + 4_096 else { throw Failure.corrupt }
         let offsets = try ifd.ints(tiled ? 324 : 273), counts = try ifd.ints(tiled ? 325 : 279)
         let across = (w + bw - 1) / bw, down = (h + bh - 1) / bh
         guard offsets.count == across * down, counts.count == offsets.count else { throw Failure.corrupt }

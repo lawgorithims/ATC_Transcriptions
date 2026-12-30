@@ -22,7 +22,8 @@ enum MinimaSolver {
     /// Components whose failure raises the visibility required. Named as the chart names them.
     enum InopComponent: String, CaseIterable, Identifiable, Equatable {
         case approachLights = "Approach lighting (ALSF/MALSR/SSALR)"
-        case shortApproachLights = "Short approach lighting (MALS/SSALS/ODALS)"
+        case shortApproachLights = "Short approach lighting (MALSF/MALS/SSALF/SSALS/SALSF/SALS)"
+        case odals = "ODALS"
         case touchdownZoneAndCenterline = "TDZL / RCLS"
         case rvrReadout = "RVR readout"
         var id: String { rawValue }
@@ -66,6 +67,16 @@ enum MinimaSolver {
         /// Prose from the plate that changes the answer but was not reduced to arithmetic.
         let advisories: [String]
 
+        /// The line may be flown, but the plate's own words have to supply this figure.
+        var needsPlateForAltitude: Bool { notAuthorised == nil && altitudeFtMSL == nil }
+        var needsPlateForVisibility: Bool { notAuthorised == nil && visibility == nil }
+        /// Height above touchdown or airport for the altitude SHOWN: a remote-altimeter increase raises both.
+        var heightAboveFt: Int? {
+            guard let shown = altitudeFtMSL, let published = base.altitudeFtMSL,
+                  let height = base.heightAboveFt else { return nil }
+            return height + (shown - published)
+        }
+
         var isUsable: Bool { notAuthorised == nil && altitudeFtMSL != nil }
         /// `DA` or `MDA` — not interchangeable, and the label is half the meaning of the number.
         var altitudeKind: String { usesDecisionAltitude ? "DA" : "MDA" }
@@ -85,6 +96,13 @@ enum MinimaSolver {
         var visibility = base.visibility
         var notAuthorised: String? = base.isNA ? "Published NA for Category \(request.category.rawValue)." : nil
 
+        // A digit lost in reading the table (`886` read as `86`) shows up here, and nowhere else.
+        if !agreesOnTouchdownElevation(base, kind: request.kind, in: minima) {
+            altitude = nil
+            visibility = nil
+            advisories.append("This line may be misread: its altitude and height do not agree with the rest of the table. Use the plate.")
+        }
+
         // Conditional blocks that were answered yes and DID supply a replacement row.
         for c in minima.conditionals.prefix(8) where request.conditionals.contains(c.heading) {
             if c.rows.contains(where: { $0.kind == request.kind }) {
@@ -102,44 +120,85 @@ enum MinimaSolver {
             }
         }
 
-        // Remote altimeter setting: a published increase in feet, applied to the altitude.
-        if request.remoteAltimeter, let note = altimeterPenalty(minima), let add = note.addFt {
-            if let a = altitude {
-                altitude = a + add
-                steps.append(Step(text: "Not using the local altimeter setting: +\(add) ft",
-                                  source: note.source.isEmpty ? "This plate" : "\(note.source) altimeter setting"))
-            }
-        }
-
-        // Inoperative components raise the visibility, never the altitude.
-        if !request.inoperative.isEmpty {
-            let outcome = InopTable.apply(inoperative: request.inoperative,
-                                          kind: request.kind,
-                                          category: request.category,
-                                          visibility: visibility)
-            if let v = outcome.visibility, v != visibility {
-                steps.append(Step(text: "\(outcome.reason): visibility \(v.label)", source: InopTable.source))
-                visibility = v
-            } else if let r = outcome.uncomputed {
-                advisories.append(r)
-            }
-        }
+        var w = Working(altitude: altitude, visibility: visibility, notAuthorised: notAuthorised,
+                        steps: steps, advisories: advisories)
+        if request.remoteAltimeter { applyAltimeter(to: &w, minima, request: request, base: base) }
+        if !request.inoperative.isEmpty { applyInoperative(to: &w, minima, request: request) }
 
         // Night restrictions and anything else the plate flags for this line.
         for note in minima.notes.prefix(12) {                     // bounded (rule 2)
             if case .nightRestriction(let text) = note.effect, applies(text, to: request.kind) {
-                advisories.append(text)
+                w.advisories.append(text)
             }
         }
 
         return Solution(label: row.label,
                         usesDecisionAltitude: request.kind.usesDecisionAltitude,
-                        altitudeFtMSL: notAuthorised == nil ? altitude : nil,
-                        visibility: notAuthorised == nil ? visibility : nil,
+                        altitudeFtMSL: w.notAuthorised == nil ? w.altitude : nil,
+                        visibility: w.notAuthorised == nil ? w.visibility : nil,
                         base: base,
-                        steps: steps,
-                        notAuthorised: notAuthorised,
-                        advisories: advisories)
+                        steps: w.steps,
+                        notAuthorised: w.notAuthorised,
+                        advisories: w.advisories)
+    }
+
+    /// The answer while the corrections are being applied.
+    private struct Working {
+        var altitude: Int?
+        var visibility: PlateMinima.Visibility?
+        var notAuthorised: String?
+        var steps: [Step]
+        var advisories: [String]
+    }
+
+    /// Remote altimeter setting: a published increase, for the lines its note names.
+    private static func applyAltimeter(to w: inout Working, _ minima: PlateMinima, request: Request,
+                                       base: PlateMinima.Value) {
+        let change = altimeterChange(minima, request: request, base: base)
+        w.notAuthorised = w.notAuthorised ?? change.notAuthorised
+        if let feet = change.addFt, let a = w.altitude {
+            w.altitude = a + feet
+            w.steps.append(Step(text: change.text, source: change.source))
+        }
+        if change.altitudeUnread { w.altitude = nil }
+        if change.visibilityUnread { w.visibility = nil }
+        w.advisories += change.advisories
+    }
+
+    /// Inoperative components raise the visibility, never the altitude.
+    private static func applyInoperative(to w: inout Working, _ minima: PlateMinima, request: Request) {
+        guard w.visibility != nil else { return }
+        if let note = inoperativeNote(minima, request: request) {
+            w.visibility = nil
+            w.advisories.append("This plate has its own note for inoperative components. Use the plate for visibility: \(note)")
+            return
+        }
+        let outcome = InopTable.apply(inoperative: request.inoperative, kind: request.kind,
+                                      category: request.category, visibility: w.visibility)
+        if let v = outcome.visibility, v != w.visibility {
+            w.steps.append(Step(text: "\(outcome.reason): visibility \(v.label)", source: InopTable.source))
+        }
+        w.visibility = outcome.visibility
+        if let r = outcome.uncomputed { w.advisories.append(r) }
+    }
+
+    /// Altitude minus height above touchdown is the touchdown elevation, the same for every straight-in line on
+    /// the plate. A value that disagrees with at least as many lines as agree with it is not shown.
+    static func agreesOnTouchdownElevation(_ v: PlateMinima.Value, kind: PlateMinima.Kind, in minima: PlateMinima) -> Bool {
+        func elevation(_ v: PlateMinima.Value) -> Int? {
+            guard let a = v.altitudeFtMSL, let h = v.heightAboveFt else { return nil }
+            return a - h
+        }
+        guard let mine = elevation(v) else { return true }
+        guard mine > -300 else { return false }                   // no US airport is that far below sea level
+        guard kind != .circling, kind != .sidestep else { return true }
+        var same = 0, other = 0
+        for row in minima.rows.prefix(32) where row.kind != .circling && row.kind != .sidestep {   // bounded (rule 2)
+            let elevations = row.values.values.compactMap(elevation)
+            guard !elevations.isEmpty else { continue }
+            if elevations.contains(where: { abs($0 - mine) <= 5 }) { same += 1 } else { other += 1 }
+        }
+        return other == 0 || same > other
     }
 
     /// The row to read: a conditional block's version when its condition is engaged, otherwise the base.
@@ -168,13 +227,88 @@ enum MinimaSolver {
 
     // MARK: notes
 
-    struct AltimeterPenalty { let addFt: Int?; let source: String }
-
-    static func altimeterPenalty(_ minima: PlateMinima) -> AltimeterPenalty? {
+    /// The plate's remote-altimeter note, when it publishes one.
+    static func altimeterNote(_ minima: PlateMinima) -> (text: String, rule: AltimeterRule)? {
         for n in minima.notes.prefix(12) {                        // bounded (rule 2)
-            if case .altimeterPenalty(let add, let source) = n.effect {
-                return AltimeterPenalty(addFt: add, source: source)
+            switch n.effect {
+            case .altimeterPenalty: break
+            case .advisory where !PlateNoteParser.isInoperativeNote(n) && !PlateNoteParser.isBaroVNAVLimit(n): break
+            default: continue
             }
+            if let rule = AltimeterRule(n.text) { return (n.text, rule) }
+        }
+        return nil
+    }
+
+    struct AltimeterChange: Equatable {
+        var addFt: Int?
+        var text = ""
+        var source = ""
+        var altitudeUnread = false
+        var visibilityUnread = false
+        var notAuthorised: String?
+        var advisories: [String] = []
+    }
+
+    /// What the note does to the line being flown. A figure the note does not plainly give for this line is
+    /// reported as unread: the pilot reads it on the plate, and no number is shown.
+    static func altimeterChange(_ minima: PlateMinima, request: Request, base: PlateMinima.Value) -> AltimeterChange {
+        var out = AltimeterChange()
+        guard let note = altimeterNote(minima), !base.isNA else { return out }
+        if note.rule.procedureNA {
+            out.notAuthorised = "Procedure NA without this altimeter setting."
+            out.advisories = [note.text]
+            return out
+        }
+        out.source = note.rule.source.isEmpty ? "This plate" : "\(note.rule.source) altimeter setting"
+        out.visibilityUnread = note.rule.mayRaiseVisibility(of: request.kind)
+        if let feet = altimeterIncrease(minima, rule: note.rule, request: request, base: base) {
+            out.addFt = feet
+            out.text = "Not using the local altimeter setting: +\(feet) ft"
+        } else {
+            out.altitudeUnread = true
+        }
+        if out.altitudeUnread || out.visibilityUnread {
+            let what = out.altitudeUnread ? (out.visibilityUnread ? "altitude and visibility" : "altitude") : "visibility"
+            out.advisories.append("Use the plate for \(what): \(note.text)")
+        }
+        if request.kind == .baroVNAV,
+           let limit = minima.notes.first(where: PlateNoteParser.isBaroVNAVLimit) {
+            out.advisories.append(limit.text)
+        }
+        return out
+    }
+
+    /// The increase in feet for this line, or nil when the note does not settle it.
+    private static func altimeterIncrease(_ minima: PlateMinima, rule: AltimeterRule, request: Request,
+                                          base: PlateMinima.Value) -> Int? {
+        guard let published = base.altitudeFtMSL, !InopTable.isBelowCategoryI(request.kind, base.visibility),
+              case .change(let amount) = rule.altitude(for: request.kind) else { return nil }
+        switch amount {
+        case .add(let feet):
+            return feet
+        case .to(let altitude):
+            // `DA to 1473 feet` replaces one published figure, so it must have only one line it can mean.
+            let lines = minima.rows.prefix(32).filter { $0.kind == request.kind }
+            let swapped = minima.conditionals.prefix(8).contains { c in
+                request.conditionals.contains(c.heading) && c.rows.contains { $0.kind == request.kind }
+            }
+            let unnamed = rule.changes.contains { $0.covers(request.kind) && $0.lines.isEmpty }
+            let sameSort = Set(minima.rows.prefix(32).filter { $0.kind.usesDecisionAltitude == request.kind.usesDecisionAltitude }
+                .map(\.kind.shortLabel))
+            guard lines.count == 1, !swapped, !unnamed || sameSort.count == 1,
+                  Set(lines[0].values.values.compactMap(\.altitudeFtMSL)).count == 1,
+                  altitude > published, altitude - published <= 1_000 else { return nil }
+            return altitude - published
+        }
+    }
+
+    /// The plate's own note on inoperative components, when it could concern this line. The FAA table is
+    /// `to be used unless amended by notes on the approach chart`.
+    static func inoperativeNote(_ minima: PlateMinima, request: Request) -> String? {
+        guard !request.inoperative.subtracting([.rvrReadout]).isEmpty else { return nil }
+        for n in minima.notes.prefix(12) where PlateNoteParser.isInoperativeNote(n) {    // bounded (rule 2)
+            if PlateNoteParser.inoperativeNote(n.text, mayConcern: request.kind) { return n.text }
         }
         return nil
     }
@@ -219,17 +353,22 @@ enum MinimaSolver {
 }
 
 /// The FAA's INOPERATIVE COMPONENTS OR VISUAL AIDS TABLE, from the front matter of every Terminal
-/// Procedures volume.
+/// Procedures volume (page dated 25051, checked in cycles 2609 to 2701).
 ///
 /// It raises the VISIBILITY required when a component of the approach lighting or the runway's touchdown
-/// aids has failed; it never changes the altitude. The table is organised by the kind of approach, and
-/// the rules differ in a way that matters: on an ILS whose published visibility is RVR 1800 or 2000 the
-/// loss of the approach lights takes it to RVR 4000, while on a localizer or VOR the same failure adds
-/// half a mile to whatever is published.
+/// aids has failed; it never changes the altitude. Its five sections, as printed:
 ///
-/// It does NOT apply to LPV, LNAV/VNAV or LP lines. Those carry their own inoperative notes on the plate
-/// itself, so this returns an `uncomputed` prompt for them and leaves the number alone rather than
-/// applying a rule that was written for a different kind of approach.
+///   (1) ILS, PAR, LPV, GLS                 all ALS types except ODALS          +¼ mile
+///   (2) the same at RVR 1800/2000/2200     ALSF, MALSR, SSALR                  to RVR 4000/4500/4500
+///                                          TDZL or RCLS                        to RVR 2400
+///                                          RVR                                 to ½ mile
+///   (3) every other line                   ALSF, MALSR, SSALR                  +½ mile
+///                                          MALSF, MALS, SSALF, SSALS, SALSF, SALS  +¼ mile
+///   (4) sidestep, Categories C and D       ALSF, MALSR, SSALR (sidestep runway)  +½ mile
+///   (5) all lines                          ODALS                               +¼ mile A-B, +⅛ mile C-D
+///
+/// It covers Categories A to D, not E, and not circling. Notes on the plate override it. Where it does not
+/// answer, `uncomputed` says so and no visibility is returned.
 enum InopTable {
 
     static let source = "Inoperative Components or Visual Aids Table, TPP front matter"
@@ -245,82 +384,100 @@ enum InopTable {
                       category: PlateMinima.Category,
                       visibility: PlateMinima.Visibility?) -> Outcome {
         guard let vis = visibility, !inoperative.isEmpty else { return Outcome(visibility: visibility) }
-
-        switch kind {
-        case .lpv, .baroVNAV, .lp, .rnpAR, .gls:
-            return Outcome(visibility: vis,
-                           uncomputed: "This line is not covered by the inoperative-components table — read the plate's own inoperative note.")
-        case .circling:
-            // Circling minima are not raised by the table; the visibility is the one published.
-            return Outcome(visibility: vis)
-        case .ils:
-            return ilsOutcome(inoperative, vis)
-        default:
-            return groundBasedOutcome(inoperative, category, vis)
+        guard kind != .circling else {
+            return Outcome(visibility: vis, uncomputed: "The inoperative-components table does not apply to circling minimums.")
         }
-    }
+        guard category != .e else { return unread("The inoperative-components table does not cover Category E.") }
+        guard kind != .other, !isBelowCategoryI(kind, vis) else {
+            return unread("The inoperative-components table does not cover this line.")
+        }
 
-    /// ILS: the published visibility decides which rule applies.
-    private static func ilsOutcome(_ inop: Set<MinimaSolver.InopComponent>,
-                                   _ vis: PlateMinima.Visibility) -> Outcome {
-        let lowRVR: Bool
-        if case .rvrFt(let f) = vis { lowRVR = f <= 2_000 } else { lowRVR = false }
+        // Several failures do not add up: `each minimum is raised to the highest minimum required by any
+        // single component`.
         var out = vis
-        var reason = ""
-        if inop.contains(.approachLights) {
-            let target: PlateMinima.Visibility = lowRVR ? .rvrFt(4_000) : .rvrFt(2_400)
-            if target > out { out = target; reason = "Approach lighting inoperative" }
+        var reasons: [String] = []
+        for part in MinimaSolver.InopComponent.allCases where part != .rvrReadout && inoperative.contains(part) {
+            switch minimum(with: part, kind: kind, category: category, published: vis) {
+            case .unknown:
+                return unread("The inoperative-components table does not settle this line.")
+            case .none: continue
+            case .raised(let v, let why):
+                reasons.append(why)
+                if v > out { out = v }
+            }
         }
-        if inop.contains(.touchdownZoneAndCenterline), lowRVR {
-            let target = PlateMinima.Visibility.rvrFt(2_400)
-            if target > out { out = target; reason = reason.isEmpty ? "TDZL/RCLS inoperative" : reason + " and TDZL/RCLS inoperative" }
+        if inoperative.contains(.rvrReadout), case .rvrFt = out {
+            // RVR cannot be reported: the comparable statute-mile figure is flown instead.
+            guard let miles = statuteEquivalent(out) else {
+                return unread("The FAA's RVR table does not convert this value.")
+            }
+            out = miles
+            reasons.append("RVR inoperative")
         }
-        if inop.contains(.rvrReadout) {
-            // RVR unusable: the equivalent statute-mile figure is flown instead.
-            out = statuteEquivalent(out)
-            reason = reason.isEmpty ? "RVR inoperative" : reason + ", RVR inoperative"
-        }
-        return Outcome(visibility: out, reason: reason.isEmpty ? "Inoperative components" : reason)
+        return Outcome(visibility: out, reason: reasons.isEmpty ? "Inoperative components" : reasons.joined(separator: ", "))
     }
 
-    /// LOC, LDA, SDF, VOR, NDB, GPS overlay: a flat increase in statute miles.
-    private static func groundBasedOutcome(_ inop: Set<MinimaSolver.InopComponent>,
-                                           _ category: PlateMinima.Category,
-                                           _ vis: PlateMinima.Visibility) -> Outcome {
-        var addSixteenths = 0
-        var reason = ""
-        if inop.contains(.approachLights) {
-            addSixteenths = max(addSixteenths, 8)                 // ½ mile
-            reason = "Approach lighting inoperative"
-        } else if inop.contains(.shortApproachLights) {
-            addSixteenths = max(addSixteenths, 4)                 // ¼ mile
-            reason = "Short approach lighting inoperative"
-        }
-        guard addSixteenths > 0 else { return Outcome(visibility: vis) }
-        let current = sixteenths(of: vis)
-        return Outcome(visibility: .statuteSixteenths(current + addSixteenths), reason: reason, uncomputed: nil)
+    private static func unread(_ why: String) -> Outcome {
+        Outcome(visibility: nil, uncomputed: why + " Use the plate for visibility.")
     }
 
-    /// The RVR/visibility comparable-values table, used only where RVR is unusable.
-    static func statuteEquivalent(_ v: PlateMinima.Visibility) -> PlateMinima.Visibility {
+    private enum Minimum { case none, unknown, raised(PlateMinima.Visibility, String) }
+
+    /// One component's row of the table for one line.
+    private static func minimum(with part: MinimaSolver.InopComponent, kind: PlateMinima.Kind,
+                                category: PlateMinima.Category, published: PlateMinima.Visibility) -> Minimum {
+        let precision = kind == .ils || kind == .lpv || kind == .gls
+        var lowRVR: Int?
+        if precision, case .rvrFt(let f) = published, f < 2_400 { lowRVR = f }
+        func add(_ sixteenths: Int, _ why: String) -> Minimum {
+            guard let now = Self.sixteenths(of: published) else { return .unknown }
+            return .raised(.statuteSixteenths(now + sixteenths), why)
+        }
+        switch part {
+        case .odals:
+            return add(category == .a || category == .b ? 4 : 2, "ODALS inoperative")
+        case .touchdownZoneAndCenterline:
+            return lowRVR == nil ? .none : .raised(.rvrFt(2_400), "TDZL/RCLS inoperative")
+        case .approachLights, .shortApproachLights:
+            let why = part == .approachLights ? "Approach lighting inoperative" : "Short approach lighting inoperative"
+            // Section (2) names only the long systems. The short ones take the same figure here, which is
+            // never lower than section (1) would give.
+            if let f = lowRVR { return .raised(.rvrFt(f <= 1_800 ? 4_000 : 4_500), why) }
+            if precision { return add(4, why) }
+            if kind == .sidestep {
+                guard part == .approachLights, category == .c || category == .d else { return .unknown }
+                return add(8, "Approach lighting to the sidestep runway inoperative")
+            }
+            return add(part == .approachLights ? 8 : 4, why)
+        case .rvrReadout:
+            return .none
+        }
+    }
+
+    /// Category II and III lines, below RVR 1800. The table has no section for them.
+    static func isBelowCategoryI(_ kind: PlateMinima.Kind, _ v: PlateMinima.Visibility?) -> Bool {
+        guard kind == .ils || kind == .lpv || kind == .gls, case .rvrFt(let f)? = v else { return false }
+        return f < 1_800
+    }
+
+    /// The front matter's comparable values of RVR and visibility. A value between two rows takes the next
+    /// higher RVR; the table ends at RVR 6000.
+    static func statuteEquivalent(_ v: PlateMinima.Visibility) -> PlateMinima.Visibility? {
         guard case .rvrFt(let f) = v else { return v }
         switch f {
         case ...1_600: return .statuteSixteenths(4)               // ¼
-        case ...2_400: return .statuteSixteenths(8)               // ½
-        case ...3_200: return .statuteSixteenths(10)              // ⅝
+        case ...2_600: return .statuteSixteenths(8)               // ½
+        case ...3_500: return .statuteSixteenths(10)              // ⅝
         case ...4_000: return .statuteSixteenths(12)              // ¾
         case ...4_500: return .statuteSixteenths(14)              // ⅞
-        case ...5_000: return .statuteSixteenths(16)              // 1
-        default:       return .statuteSixteenths(20)              // 1¼
+        case ...5_500: return .statuteSixteenths(16)              // 1
+        case ...6_000: return .statuteSixteenths(20)              // 1¼
+        default:       return nil
         }
     }
 
-    static func sixteenths(of v: PlateMinima.Visibility) -> Int {
-        switch v {
-        case .statuteSixteenths(let s): return s
-        case .rvrFt:
-            guard case .statuteSixteenths(let s) = statuteEquivalent(v) else { return 8 }
-            return s
-        }
+    static func sixteenths(of v: PlateMinima.Visibility) -> Int? {
+        guard case .statuteSixteenths(let s)? = statuteEquivalent(v) else { return nil }
+        return s
     }
 }

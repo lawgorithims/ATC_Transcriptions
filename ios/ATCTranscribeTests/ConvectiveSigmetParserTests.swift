@@ -172,9 +172,10 @@ final class ConvectiveSigmetParserTests: XCTestCase {
     // MARK: Bounds
 
     func testTheSnapshotIsBoundedForTheAlertsLoops() {
-        let many = (0..<(ConvectiveAlert.maxCells + 20))
+        // The bound is the feed's, not the alert's: the alert's 64 are chosen by distance, later.
+        let many = (0..<(ConvectiveFeed.maxRows + 20))
             .map { record(series: "\($0)C") }.joined(separator: ",")
-        XCTAssertEqual(ConvectiveSigmetParser.cells(json(many)).count, ConvectiveAlert.maxCells)
+        XCTAssertEqual(ConvectiveSigmetParser.cells(json(many)).count, ConvectiveFeed.maxRows)
     }
 
     func testAnOverlongPolygonIsClamped() {

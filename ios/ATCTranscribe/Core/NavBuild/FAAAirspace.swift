@@ -143,9 +143,11 @@ enum FAAAirspace {
             let a = f.attributes, k = (a.TYPE_CODE ?? "").trimmingCharacters(in: .whitespaces).uppercased()
             guard ["R", "P", "W", "A", "MOA", "D"].contains(k) else { continue }
             let name = (a.NAME ?? "").trimmingCharacters(in: .whitespaces)
-            guard let r = try row(k, name, feet(a.LOWER_VAL?.value, a.LOWER_UOM, a.LOWER_CODE, lower: true),
+            guard var r = try row(k, name, feet(a.LOWER_VAL?.value, a.LOWER_UOM, a.LOWER_CODE, lower: true),
                                   feet(a.UPPER_VAL?.value, a.UPPER_UOM, a.UPPER_CODE, lower: false), f.geometry, minPoints: 3)
             else { slivers += 1; continue }
+            if let agl = aboveGround(a.LOWER_VAL?.value, a.LOWER_UOM, a.LOWER_CODE) { r["lr"] = agl }
+            if let agl = aboveGround(a.UPPER_VAL?.value, a.UPPER_UOM, a.UPPER_CODE) { r["hr"] = agl }
             special.append(r)
         }
         for f in tfrRows {
@@ -169,6 +171,14 @@ enum FAAAirspace {
         guard let v, v.isFinite, abs(v) < 1_000_000 else { return nil }
         if v < 0 { return unlimited }                   // the FAA's -9998
         return Int((uom ?? "").uppercased() == "FL" ? v * 100 : v)
+    }
+
+    /// A limit published in feet above the GROUND (R-2602 tops out 1,000 ft above it), or nil when it is the surface
+    /// itself or measured from sea level. Written beside `feet`, whose bare number would read as sea level.
+    static func aboveGround(_ v: Double?, _ uom: String?, _ code: String?) -> Int? {
+        guard (code ?? "").uppercased() == "SFC", (uom ?? "FT").uppercased() == "FT",
+              let v, v > 0, v < 1_000_000 else { return nil }
+        return Int(v)
     }
 
     /// nil when nothing of the area is left at drawing tolerance.

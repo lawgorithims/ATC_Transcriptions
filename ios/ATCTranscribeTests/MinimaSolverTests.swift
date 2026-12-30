@@ -66,15 +66,14 @@ final class MinimaSolverTests: XCTestCase {
         XCTAssertEqual(MinimaSolver.solve(m, request: r)?.visibility, .statuteSixteenths(16))   // ½ → 1
     }
 
-    /// LPV and LNAV/VNAV are not covered by the table. The plate carries its own note, so the figure is
-    /// left alone and the pilot is sent to read it rather than shown a rule meant for an ILS.
-    func testSatelliteLinesAreNotAdjustedByTheGroundBasedTable() {
+    /// The FAA table names LPV with ILS in sections (1) and (2). This test used to hold the opposite.
+    func testLPVTakesTheSameRuleAsILS() {
         let m = minima(rows: [row("LPV DA", .lpv, value(218, .rvrFt(1_800)))])
         var r = MinimaSolver.Request(kind: .lpv)
         r.inoperative = [.approachLights]
         let s = MinimaSolver.solve(m, request: r)
-        XCTAssertEqual(s?.visibility, .rvrFt(1_800), "must not apply the ILS rule to an LPV line")
-        XCTAssertFalse(s?.advisories.isEmpty ?? true, "must say so rather than silently do nothing")
+        XCTAssertEqual(s?.visibility, .rvrFt(4_000))
+        XCTAssertEqual(s?.steps.count, 1)
     }
 
     func testRVRReadoutInopConvertsToStatuteMiles() {

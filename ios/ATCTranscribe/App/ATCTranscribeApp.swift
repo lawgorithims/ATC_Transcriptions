@@ -76,6 +76,7 @@ struct ATCTranscribeApp: App {
                 .environmentObject(entitlements)        // tier/capability gate (see EntitlementStore)
                 .environmentObject(account)             // optional sign-in (Settings -> Account)
                 .onAppear {
+                    sayStoreProblems()
                     engineListener.context = model
                     engineListener.tick()
                     // Tag each battery sample with what the app is doing (transcription/map/GPS/Stratux).
@@ -95,6 +96,9 @@ struct ATCTranscribeApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     battery.setForegrounded(phase == .active)
                     engineListener.setForeground(phase == .active)
+                    // An edit a full disk refused, or a file that would not open, is tried again.
+                    model.logbook.retry()
+                    notes.retry()
                     if phase == .active {
                         // Re-resolve on foreground: a subscription can lapse, renew or be refunded
                         // while the app is backgrounded, and from M3 StoreKit reports that here.
@@ -121,7 +125,33 @@ struct ATCTranscribeApp: App {
                 // "Open in Obelisk" from ForeFlight's share sheet (a Garmin .fpl) imports the route.
                 .onOpenURL { url in
                     guard url.isFileURL else { return }
-                    _ = model.importFPL(url)
+                    Self.openPlan(url, in: model)
                 }
+                // REC still shows recording while a full disk keeps the trail from being saved.
+                .onReceive(model.flightRecorder.$persistFailed.removeDuplicates()) { failed in
+                    guard failed else { return }
+                    model.say("The recording is not being saved to this device. Storage may be full. "
+                              + "Keep the app open.", icon: "exclamationmark.triangle", tone: .warn)
+                }
+    }
+
+    /// Records that could not be read at launch. The Logbook and Notes tabs keep their own notices up;
+    /// this is for a pilot who opens neither.
+    private func sayStoreProblems() {
+        let problems = [model.logbook.loadProblem, notes.loadProblem, model.flightRecorder.recoveryProblem]
+        guard let first = problems.compactMap({ $0 }).first else { return }
+        model.say(first, icon: "exclamationmark.triangle", tone: .warn)
+    }
+
+    /// Open a shared .fpl and say how it went where the pilot is looking. `importFPL` answers in the map's
+    /// status strip, which other tabs do not show and nothing clears, so its words are moved to a message.
+    @MainActor static func openPlan(_ url: URL, in model: AppModel) {
+        let before = model.detail
+        let ok = model.importFPL(url)
+        let outcome = model.detail
+        model.selectedTab = .map
+        guard outcome != before else { return }
+        model.detail = before
+        model.say(outcome, icon: ok ? "checkmark.circle" : "exclamationmark.triangle", tone: ok ? .good : .warn)
     }
 }

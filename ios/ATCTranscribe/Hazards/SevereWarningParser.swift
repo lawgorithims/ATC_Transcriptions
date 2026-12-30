@@ -1,6 +1,6 @@
 import Foundation
 
-/// NWS Severe Thunderstorm Warnings (`api.weather.gov/alerts/active`) → `ConvectiveCell`.
+/// NWS Severe Thunderstorm and Tornado Warnings (`api.weather.gov/alerts/active`) → `ConvectiveCell`.
 ///
 /// # What this adds that the AWC feeds do not
 ///
@@ -68,26 +68,29 @@ enum SevereWarningParser {
         let parameters: [String: [String]]?
     }
 
-    static func cells(_ data: Data) -> [ConvectiveCell] {
-        assert(ConvectiveAlert.maxCells > 0, "SevereWarningParser: cell cap must be positive")
-        guard !data.isEmpty else { return [] }
-        guard let doc = try? JSONDecoder().decode(Collection.self, from: data) else { return [] }
+    /// `decode` for a caller that does not need to tell "unreadable" from "none".
+    static func cells(_ data: Data) -> [ConvectiveCell] { decode(data) ?? [] }
+
+    /// nil = unreadable, as in `ConvectiveSigmetParser.decode`: no `features` list, or none of it decodes.
+    static func decode(_ data: Data) -> [ConvectiveCell]? {
+        guard let doc = try? JSONDecoder().decode(Collection.self, from: data),
+              let rows = doc.features else { return nil }
+        if !rows.isEmpty, !rows.contains(where: { $0.feature != nil }) { return nil }
         var out: [ConvectiveCell] = []
-        let rows = doc.features ?? []
-        out.reserveCapacity(min(rows.count, ConvectiveAlert.maxCells))
-        for row in rows.prefix(ConvectiveAlert.maxCells) {
+        out.reserveCapacity(min(rows.count, ConvectiveFeed.maxRows))
+        for row in rows.prefix(ConvectiveFeed.maxRows) {        // bounded (rule 2)
             if let c = cell(from: row.feature) { out.append(c) }
         }
-        assert(out.count <= ConvectiveAlert.maxCells, "SevereWarningParser: snapshot bounded")
         return out
     }
 
     private static func cell(from f: Feature?) -> ConvectiveCell? {
         guard let f, let p = f.properties else { return nil }
-        // The query asks for the one event type; re-check, because a feed that starts returning Winter
+        // The query asks for these two event types; re-check, because a feed that starts returning Winter
         // Storm Warnings under the same parameter must not have them read as thunderstorms.
-        let event = (p.event ?? "")
-        guard event.localizedCaseInsensitiveContains("Thunderstorm") else { return nil }
+        let event = (p.event ?? "").lowercased()
+        let tornado = event == "tornado warning"
+        guard tornado || event == "severe thunderstorm warning" else { return nil }
         // A zone-based alert has no polygon. Storm-based warnings always do; resolving zone geometry
         // would mean a second round trip per alert, so a null geometry is simply skipped.
         guard let g = f.geometry, (g.type ?? "") == "Polygon",
@@ -116,8 +119,8 @@ enum SevereWarningParser {
             .trimmingCharacters(in: .whitespaces) ?? ""
 
         return ConvectiveCell(
-            id: "SVR-\(urn)",
-            label: area.isEmpty ? "Severe Tstm Warning" : "Severe Tstm Warning (\(area))",
+            id: (tornado ? "TOR-" : "SVR-") + urn,
+            label: (tornado ? "Tornado Warning" : "Severe Tstm Warning") + (area.isEmpty ? "" : " (\(area))"),
             polygon: open,
             // No product field states a top. See the type comment: nil alerts at every altitude, and
             // the merge fills in a measured one when MRMS is also running.
@@ -125,7 +128,8 @@ enum SevereWarningParser {
             baseFtMSL: nil,
             observedAt: observed,
             validUntil: until,
-            severity: severityRank(p.severity),
+            // A tornado warning is never ranked below the scale's top, whatever word came with it.
+            severity: tornado ? severityRank("extreme") : severityRank(p.severity),
             movingFromDeg: motion?.fromDeg,
             motionKt: motion?.kt,
             source: .warning)

@@ -1445,7 +1445,7 @@ struct FlightPlanBar: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("flight-plan-bar")
         .onAppear { syncFromModel() }
-        .onChange(of: model.flightPlan) { _, _ in reconcileWithModel() }
+        .onChange(of: model.flightPlan) { old, new in reconcileWithModel(routeMoved: !Self.sameRoute(old, new)) }
         .onChange(of: routeText) { _, text in scheduleRouteCommit(text) }
         .onChange(of: routeFocused) { _, focused in if !focused { commitRouteNow() } }
         .onChange(of: altitudeFocused) { _, focused in if !focused { commitAltitude() } }
@@ -1841,17 +1841,25 @@ struct FlightPlanBar: View {
     /// clearance, a map edit): the clearance wins, even mid-typing — a stale field must never
     /// silently revert an accepted amendment on blur, so the pending commit is cancelled and the
     /// field re-seeded from the plan.
-    private func reconcileWithModel() {
-        let parsed = FlightPlan.parseRoute(routeText)
+    ///
+    /// A change that leaves the route alone (an altitude, a loaded approach) is not a reason to throw away what
+    /// the pilot is still typing.
+    private func reconcileWithModel(routeMoved: Bool) {
+        let parsed = FlightPlan.parseRoute(routeText, current: model.flightPlan)
         let field = (parsed.departure ?? "", parsed.destination ?? "", parsed.route)
         let plan = (model.flightPlan?.departure ?? "", model.flightPlan?.destination ?? "",
                     model.flightPlan?.route ?? [])
-        if field != plan {
+        if field != plan, routeMoved || !routeFocused {
             commitTask?.cancel()
             routeText = canonicalRoute            // the model (clearance / map edit) wins
         }
         if !altitudeFocused { altitudeText = model.flightPlan?.cruiseAltitudeFt.map(String.init) ?? "" }
         if !alternateFocused { alternateText = model.flightPlan?.alternate ?? "" }
+    }
+
+    static func sameRoute(_ a: FlightPlan?, _ b: FlightPlan?) -> Bool {
+        (a?.departure ?? "") == (b?.departure ?? "") && (a?.destination ?? "") == (b?.destination ?? "")
+            && (a?.route ?? []) == (b?.route ?? [])
     }
 
     /// Debounced live commit: (re)arm on every keystroke; fires after the pilot pauses.
@@ -1860,9 +1868,17 @@ struct FlightPlanBar: View {
         commitTask?.cancel()
         commitTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: Self.commitDelayNS)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !Self.pauseWouldDropProcedure(routeText, plan: model.flightPlan) else { return }
             commitRouteNow()
         }
+    }
+
+    /// A pause in the middle of typing is not a decision to give up a loaded procedure: with the destination half
+    /// typed, committing would drop the approach for good. Return, leaving the field, Done and Send still commit it.
+    static func pauseWouldDropProcedure(_ text: String, plan: FlightPlan?) -> Bool {
+        guard let plan else { return false }
+        let r = FlightPlan.parseRoute(text, current: plan)
+        return !plan.proceduresDropped(ifDeparture: r.departure ?? "", destination: r.destination ?? "").isEmpty
     }
 
     /// Commit the route field now (pause / return / focus loss / Send). No-op when unchanged, so

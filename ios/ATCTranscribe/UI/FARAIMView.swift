@@ -344,7 +344,8 @@ private struct FARAIMSearchResults: View {
                     }
                 }
                 if !aimSearch.searching && aimSearch.hits.isEmpty {
-                    Text("No match in the AIM.").foregroundStyle(p.textDim)
+                    Text(aimSearch.unreadable ? "The AIM PDF could not be opened for search." : "No match in the AIM.")
+                        .foregroundStyle(p.textDim)
                 }
             } header: { Text("AIM") }
         }
@@ -366,25 +367,53 @@ final class AIMSearch: ObservableObject {
     struct Hit: Identifiable, Sendable { let id: Int; let title: String; let where_: String; let page: Int; let isHeading: Bool }
     @Published private(set) var hits: [Hit] = []
     @Published private(set) var searching = false
-    private var generation = 0
+    /// The PDF did not open, which is not the same as finding nothing in it.
+    @Published private(set) var unreadable = false
+    private let latest = Latest()
+    /// Owned here so its copy of the PDF is let go with the search screen.
+    private let searcher = AIMSearcher()
 
     func run(_ q: String, url: URL) async {
-        generation += 1
-        let gen = generation
+        let ticket = latest.next()
         searching = true
-        let found = await Task.detached(priority: .userInitiated) { Self.search(q, url: url) }.value
-        guard gen == generation else { return }
-        hits = found
+        let latest = latest
+        let found = await searcher.search(q, url: url) { latest.isCurrent(ticket) }
+        guard latest.isCurrent(ticket) else { return }
+        hits = found ?? []
+        unreadable = found == nil
         searching = false
     }
 
-    nonisolated static func search(_ q: String, url: URL) -> [Hit] {
-        guard let doc = AIMDocumentCache.document(url) else { return [] }
-        var out: [Hit] = []
+    /// The number of the newest query, readable from the search actor.
+    private final class Latest: @unchecked Sendable {
+        private let lock = NSLock(); private var n = 0
+        func next() -> Int { lock.lock(); defer { lock.unlock() }; n += 1; return n }
+        func isCurrent(_ i: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return i == n }
+    }
+}
+
+/// Runs one search at a time on its own copy of the PDF. Two searches on one `PDFDocument` cut each other
+/// short, and a short answer reads as "No match" for text that is there.
+actor AIMSearcher {
+    private var opened: (url: URL, modified: Date, doc: PDFDocument)?
+
+    /// nil when the PDF cannot be opened. A query overtaken while it waited is not searched at all.
+    func search(_ q: String, url: URL, isCurrent: @Sendable () -> Bool = { true }) -> [AIMSearch.Hit]? {
+        guard isCurrent() else { return [] }
+        let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        if opened?.url != url || opened?.modified != modified {
+            opened = PDFDocument(url: url).map { (url, modified, $0) }
+        }
+        guard let doc = opened?.doc else { return nil }
+        return Self.search(q, in: doc)
+    }
+
+    private static func search(_ q: String, in doc: PDFDocument) -> [AIMSearch.Hit] {
+        var out: [AIMSearch.Hit] = []
         var n = 0
         // Headings.
         for node in AIMOutline.flatten(doc) where node.label.localizedCaseInsensitiveContains(q) {
-            out.append(Hit(id: n, title: node.label, where_: "Page \(node.pageLabel)", page: node.page, isHeading: true)); n += 1
+            out.append(.init(id: n, title: node.label, where_: "Page \(node.pageLabel)", page: node.page, isHeading: true)); n += 1
             if out.count >= 25 { break }
         }
         // Text. `findString` walks the whole document; cap what is shown, not what is searched.
@@ -394,19 +423,18 @@ final class AIMSearch: ObservableObject {
             guard let page = sel.pages.first else { continue }
             let idx = doc.index(for: page)
             guard seenPages.insert(idx).inserted else { continue }
-            let line = sel.copy() as! PDFSelection
+            let line = sel.copy() as? PDFSelection ?? sel
             line.extendForLineBoundaries()
             let text = CFRParser.collapse(line.string ?? q)
             let heading = AIMOutline.heading(for: idx, in: doc) ?? "AIM"
-            out.append(Hit(id: n, title: text, where_: "\(heading) · page \(page.label ?? "\(idx + 1)")", page: idx, isHeading: false)); n += 1
+            out.append(.init(id: n, title: text, where_: "\(heading) · page \(page.label ?? "\(idx + 1)")", page: idx, isHeading: false)); n += 1
             if seenPages.count >= 60 { break }
         }
         return out
     }
 }
 
-/// One opened copy of the AIM per file, shared by search and the outline — opening a 781-page PDF
-/// is not free, and both are used together.
+/// One opened copy of the AIM per file, shared by the reader and the outline. Search keeps its own (`AIMSearcher`).
 enum AIMDocumentCache {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var cached: (URL, Date, PDFDocument)?

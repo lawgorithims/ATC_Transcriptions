@@ -32,8 +32,9 @@ struct NotamPanel: View {
             case .noCredential: credentialNotice
             case .loading:      Text("Loading NOTAMs…").font(.dsLabelS).foregroundStyle(p.textDim)
             case .failed(let why): failureNotice(why)
-            case .ok(let at):   content(fetchedAt: at)
+            case .ok:           EmptyView()
             }
+            if state.showsList(held: store.notams(airport).count) { content }
             caveat
         }
         .onAppear { store.ensure(airport) }
@@ -50,7 +51,7 @@ struct NotamPanel: View {
         }
     }
 
-    @ViewBuilder private func content(fetchedAt: Date) -> some View {
+    @ViewBuilder private var content: some View {
         let s = split
         if s.pinned.isEmpty && s.others.isEmpty {
             // The ONLY place this sentence is allowed to appear.
@@ -58,6 +59,12 @@ struct NotamPanel: View {
                 .font(.dsLabel).foregroundStyle(p.textDim)
                 .accessibilityIdentifier("notam-none")
         } else {
+            if let gap = store.gap(airport) {
+                Label(gap, systemImage: "exclamationmark.triangle.fill")
+                    .font(.dsLabelS).foregroundStyle(p.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("notam-gap")
+            }
             if s.pinned.isEmpty {
                 Text("None of the \(s.others.count) NOTAMs for \(airport) were matched to this approach.")
                     .font(.dsLabelS).foregroundStyle(p.textDim)
@@ -86,8 +93,10 @@ struct NotamPanel: View {
                     ForEach(s.others) { row($0, pinned: false) }
                 }
             }
-            Text("Fetched \(fetchedAt.formatted(date: .omitted, time: .shortened))")
-                .font(.system(size: 9)).foregroundStyle(p.textDim)
+            if let at = store.heldAt(airport) {
+                Text("Fetched \(at.formatted(date: .omitted, time: .shortened))")
+                    .font(.system(size: 9)).foregroundStyle(p.textDim)
+            }
         }
     }
 
@@ -141,9 +150,13 @@ struct NotamPanel: View {
             Label("NOTAMs could not be refreshed", systemImage: "exclamationmark.triangle.fill")
                 .font(.dsLabelSBold).foregroundStyle(p.warn)
             Text(why).font(.dsLabelS).foregroundStyle(p.textDim)
-            if !store.notams(airport).isEmpty {
-                Text("Showing the last set that was fetched.")
-                    .font(.system(size: 9)).foregroundStyle(p.textDim)
+            if store.notams(airport).isEmpty {
+                Text("There may be NOTAMs that are not shown.")
+                    .font(.dsLabelS).foregroundStyle(p.textDim)
+            } else {
+                let age = store.heldAt(airport).map { HazardFeedState.ageText($0, now: Date()) }
+                Text("The NOTAMs below were fetched \(age.map { "\($0) ago" } ?? "earlier").")
+                    .font(.dsLabelS).foregroundStyle(p.text)
             }
         }
         .padding(10).frame(maxWidth: .infinity, alignment: .leading)

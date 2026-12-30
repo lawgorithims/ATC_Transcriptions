@@ -75,6 +75,17 @@ struct RootTabView: View {
                 }
                 BottomTabBar(selection: $model.selectedTab, palette: model.palette)
             }
+            // Just above the bars, over the map. An overlay, so the map does not change size as it comes and goes.
+            .overlay(alignment: .topLeading) {
+                if model.selectedTab == .map {
+                    OverviewChartNotice(palette: model.palette)
+                        .padding(.leading, 12)
+                        .alignmentGuide(.top) { $0[.bottom] + 8 }
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            ChartLibrary.shared.rollIfInForce()        // a pre-loaded cycle takes over without any signal
         }
         .task { model.refreshDataCurrency() }
         .onReceive(ChartLibrary.shared.$packRevision.dropFirst().debounce(for: .milliseconds(500), scheduler: RunLoop.main)) { _ in
@@ -85,6 +96,26 @@ struct RootTabView: View {
         .preferredColorScheme(model.theme.colorScheme)
         .animation(.easeInOut(duration: 0.15), value: model.selectedTab)
         .animation(.easeInOut(duration: 0.2), value: model.showGPSBar)
+    }
+}
+
+/// Says so when the chart in the middle of the map is the overview built into the app, with its cycle, and in red
+/// once that has expired. It looks like any other chart, so nothing else on screen gives it away.
+private struct OverviewChartNotice: View {
+    @ObservedObject private var library = ChartLibrary.shared
+    let palette: Palette
+
+    var body: some View {
+        if let o = library.overview {
+            Label(o.text, systemImage: o.isCurrent ? "map" : "exclamationmark.triangle.fill")
+                .font(.dsLabelSBold)
+                .foregroundStyle(o.isCurrent ? palette.text : .white)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(Capsule().fill(o.isCurrent ? palette.overlay : palette.bad))
+                .fixedSize()
+                .allowsHitTesting(false)               // read-only: never take a tap from the map
+                .accessibilityIdentifier("overview-chart-notice")
+        }
     }
 }
 

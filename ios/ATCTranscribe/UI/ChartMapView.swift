@@ -343,6 +343,24 @@ struct ChartCatalog: Decodable {
         ifrHighRaw = all.filter { $0.path.hasPrefix("ifrhigh/") }
     }
 
+    private init(rolling s: Staged) {
+        cycle = s.cycle; sectional = s.sectional; ifrLow = s.ifrLow; ifrHighRaw = s.ifrHighRaw; next = nil
+    }
+
+    /// This catalog as of `now`: the staged cycle's own list once that cycle is in force, else unchanged.
+    ///
+    /// The server may be a while promoting it, and an iPad with no signal never hears of it at all. Its packs are
+    /// hosted, and may already be on the device, under the staged cycle's own names. A staged list that cannot be
+    /// dated, is not newer, or is missing a layer this one has is left alone: better old and labeled than gone.
+    func rolled(asOf now: Date = Date()) -> ChartCatalog {
+        guard let s = next, s.isInForce(asOf: now),
+              let new = Self.cycleDate(s.cycle), now >= new.addingTimeInterval(DataProvenance.cycleBoundary),
+              let old = Self.cycleDate(cycle), new > old,
+              s.sectional.isEmpty == sectional.isEmpty, s.ifrLow.isEmpty == ifrLow.isEmpty,
+              !s.ifrHigh.isEmpty || ifrHigh.isEmpty else { return self }
+        return ChartCatalog(rolling: s)
+    }
+
     /// A cycle staged ahead of its effective date. Carries its own `effective` date rather than
     /// deriving one: the client must be able to refuse to ACTIVATE a staged pack early, and deriving
     /// the date from the cycle string would make the publisher's claim unfalsifiable.
@@ -451,6 +469,37 @@ struct ChartCatalog: Decodable {
 
     static let base = "https://huggingface.co/datasets/SingularityUS/faa-charts/resolve/main"
     static let url = URL(string: "\(base)/index.json")!
+}
+
+/// What to tell the pilot when the chart in front of them is the small overview built into the app and not a
+/// downloaded pack. It is drawn wherever no pack is loaded, it looks like any other chart, and it is only as
+/// current as the app release it came in.
+struct OverviewChart: Equatable {
+    let text: String
+    let isCurrent: Bool
+
+    /// nil when the view is on a downloaded pack. `metadata` is the bundled chart's own; one that cannot be dated
+    /// is reported as that, never as current.
+    static func notice(metadata: [String: String], covered: Bool, asOf now: Date = Date()) -> OverviewChart? {
+        guard !covered else { return nil }
+        let cycle = metadata["cycle"] ?? ""
+        let start = DataProvenance.date(metadata["effective"]) ?? ChartCatalog.cycleDate(cycle)
+        let end = DataProvenance.date(metadata["expires"]) ?? start?.addingTimeInterval(56 * 24 * 3600)
+        let name = cycle.isEmpty ? "Overview chart" : "Overview chart, cycle \(cycle)"
+        guard let end else { return OverviewChart(text: name + ", date unknown", isCurrent: false) }
+        if DataProvenance(source: "", cycle: cycle, effective: start, expires: end, ingestedAt: nil)
+            .currency(asOf: now).isExpired { return OverviewChart(text: name + ", expired", isCurrent: false) }
+        if let start, now < start.addingTimeInterval(DataProvenance.cycleBoundary) {
+            return OverviewChart(text: name + ", not yet in effect", isCurrent: false)
+        }
+        return OverviewChart(text: name, isCurrent: true)
+    }
+
+    /// Whether a downloaded pack is what draws at `point`. A pack has nothing to show when zoomed out past its
+    /// shallowest level, and the overview is on screen there too.
+    static func covered(_ point: MKMapPoint, tileZoom: Int, packs: [(bounds: MKMapRect, minZoom: Int)]) -> Bool {
+        packs.contains { $0.bounds.contains(point) && tileZoom >= $0.minZoom }
+    }
 }
 
 /// The map camera the user last settled on (M7): plain doubles + a timestamp, held transiently on
@@ -702,6 +751,10 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
 
     private var packs: AnyCancellable?
     private static let noIndex = "Chart index unavailable"
+    /// Packs whose last download did not arrive. Kept until one is mounted or asked for again.
+    private var failed: Set<String> = []
+    /// Bumped on a real layer change, so a load still running for the old layer stops and touches nothing.
+    private var generation = 0
 
     init(library: ChartLibrary) {
         self.library = library
@@ -719,8 +772,7 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
             if let rect = lastVisibleRect { Task { await ensureVisible(rect, layer: layer) } }
         }
         var changed = false, dropped = false
-        let span = lastVisibleRect.map { MKCoordinateRegion($0).span }
-        let close = span.map { $0.latitudeDelta <= autoLoadSpanLimit && $0.longitudeDelta <= autoLoadSpanLimit } ?? false
+        let close = lastVisibleRect.map { isClose($0) } ?? false
         for e in layer.entries(catalog) {
             let mounted = loaded[e.id]
             // An old pack pruned at a roll keeps drawing through its open file, with nothing left to call it old.
@@ -731,11 +783,11 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
             guard mounted != nil || (close && !inFlight.contains(e.id) && lastVisibleRect.map(e.mapRect.intersects) == true),
                   let url = library.readableURL(e), url.lastPathComponent != mounted?.reader.packID,
                   let reader = MBTilesReader(path: url.path), reader.hasTiles else { continue }
-            loaded[e.id] = (e, reader); changed = true
+            loaded[e.id] = (e, reader); failed.remove(e.id); changed = true
         }
         guard changed || dropped else { return }
         publish()
-        if inFlight.isEmpty { phase = loaded.isEmpty ? .empty : .ready }
+        if inFlight.isEmpty { settle(idle: .empty) }
         if dropped, let rect = lastVisibleRect { Task { await ensureVisible(rect, layer: layer) } }
     }
 
@@ -746,6 +798,7 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
 
     /// Warm the shared catalog — usually already warm from launch, so this is a fast no-op path.
     private func ensureCatalog() async -> Bool {
+        library.rollIfInForce()                    // the app may have been open when the new cycle took effect
         if library.catalog != nil { return true }
         if phase != .loadingCatalog { phase = .loadingCatalog }
         if await library.warm() { return true }
@@ -753,23 +806,33 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
         return false
     }
 
-    /// Switch layer (or initial load): reset all per-layer state and pull the packs the route crosses.
+    /// Switch layer, or follow a changed route on the same one.
+    ///
+    /// Only a REAL layer change empties the map. A route edit used to do it too, which took the chart from under
+    /// the airplane until every new pack along the route had downloaded.
     func setLayer(_ newLayer: ChartLayer, routeRects: [MKMapRect]) async {
-        layer = newLayer
-        loaded.removeAll(); pinned.removeAll(); inFlight.removeAll(); touch.removeAll(); publish()
-        guard newLayer.isRaster else { phase = .ready; return }
-        guard await ensureCatalog(), layer == newLayer else { return }
-        if !routeRects.isEmpty {
-            await load(rects: routeRects, gated: false, pin: true)   // route corridor, up front, pinned
-        } else {
-            phase = .empty
+        if newLayer != layer {
+            layer = newLayer
+            generation &+= 1
+            loaded.removeAll(); inFlight.removeAll(); touch.removeAll(); failed.removeAll(); publish()
         }
-        // …and what is ON SCREEN. The map asks for the visible packs the instant the layer flips, but
-        // that request usually lands before this Task has set `layer`, so ensureVisible refused it as
-        // the wrong layer — and nothing asked again until the pilot panned. A chart switch with no
-        // route left the whole screen on the bundled low-res base indefinitely.
-        if let rect = lastVisibleRect, layer == newLayer {
-            await load(rects: [rect], gated: true, pin: false)
+        pinned.removeAll()
+        guard newLayer.isRaster else { phase = .ready; return }
+        guard await ensureCatalog(), layer == newLayer, let catalog = library.catalog else { return }
+        let route = newLayer.entries(catalog).filter { e in routeRects.contains { e.mapRect.intersects($0) } }
+        pinned = Set(route.map(\.id))
+        // Everything the device already has, before waiting on any download.
+        mountFromDisk(route.filter { loaded[$0.id] == nil && !inFlight.contains($0.id) })
+        // What is ON SCREEN comes before the rest of the route. The map asks for the visible packs the instant
+        // the layer flips, but that request usually lands before this Task has set `layer`, so ensureVisible
+        // refused it as the wrong layer — and nothing asked again until the pilot panned. A chart switch with
+        // no route left the whole screen on the bundled low-res base indefinitely.
+        if let rect = lastVisibleRect { await load(rects: [rect], gated: true) }
+        guard layer == newLayer else { return }
+        if !routeRects.isEmpty {
+            await load(rects: routeRects, gated: false)          // the whole corridor, pinned above
+        } else if lastVisibleRect == nil, loaded.isEmpty, inFlight.isEmpty {
+            phase = .empty
         }
     }
 
@@ -781,19 +844,40 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
     func ensureVisible(_ rect: MKMapRect, layer visibleLayer: ChartLayer) async {
         lastVisibleRect = rect
         guard visibleLayer == layer, layer.isRaster, await ensureCatalog(), visibleLayer == layer else { return }
-        await load(rects: [rect], gated: true, pin: false)
+        await load(rects: [rect], gated: true)
     }
 
-    private func load(rects: [MKMapRect], gated: Bool, pin: Bool) async {
+    /// Zoomed in far enough that free-pan may load packs.
+    private func isClose(_ rect: MKMapRect) -> Bool {
+        let span = MKCoordinateRegion(rect).span
+        return span.latitudeDelta <= autoLoadSpanLimit && span.longitudeDelta <= autoLoadSpanLimit
+    }
+
+    /// Open every one of `entries` that is on the device. No download. Returns whether any was mounted.
+    ///
+    /// `readableURL`, NOT `localURL`: on a cycle roll the pilot's downloaded packs are still on
+    /// disk under the PREVIOUS cycle's filename, and asking only for the current one blanked the
+    /// chart the moment a new index.json was adopted. Falls back to the newest copy on disk and
+    /// the Downloads screen offers the re-download (ChartLibrary.stalePackCount).
+    @discardableResult
+    private func mountFromDisk(_ entries: [ChartCatalog.Entry]) -> Bool {
+        var any = false
+        for e in entries where loaded[e.id] == nil {
+            guard let url = library.readableURL(e), let reader = MBTilesReader(path: url.path) else { continue }
+            loaded[e.id] = (e, reader); failed.remove(e.id); any = true
+        }
+        if any { publish() }
+        return any
+    }
+
+    private func load(rects: [MKMapRect], gated: Bool) async {
         guard let catalog = library.catalog, let primary = rects.first else { return }
-        let activeLayer = layer
-        if gated {
-            let span = MKCoordinateRegion(primary).span
-            if span.latitudeDelta > autoLoadSpanLimit || span.longitudeDelta > autoLoadSpanLimit {
-                evict(near: rects)
-                if loaded.isEmpty, inFlight.isEmpty, layer == activeLayer { phase = .zoomOut }
-                return
-            }
+        let gen = generation
+        let idle: Phase = gated ? .zoomOut : .empty
+        if gated, !isClose(primary) {
+            evict(near: rects)
+            settle(idle: idle)
+            return
         }
         var todo = layer.entries(catalog).filter { e in
             loaded[e.id] == nil && !inFlight.contains(e.id) && (!library.wasStopped(e.id) || library.readableURL(e) != nil)
@@ -806,14 +890,6 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
             let have = library.idsOnDisk()
             todo = Array((todo.filter { have.contains($0.id) } + todo.filter { !have.contains($0.id) }).prefix(6))
         }
-        guard !todo.isEmpty else {
-            evict(near: rects)
-            if inFlight.isEmpty, layer == activeLayer { phase = loaded.isEmpty ? (gated ? .zoomOut : .empty) : .ready }
-            return
-        }
-        todo.forEach { inFlight.insert($0.id) }
-        phase = .downloading
-        var anyFailed = false
         // Did this pass actually consume any work? The self-drive at the bottom re-enters with a `todo`
         // rebuilt from `loaded[e.id] == nil && !inFlight.contains(e.id)`, and a FAILED download leaves
         // the entry in neither set — so the next pass's list is byte-identical and the recursion never
@@ -823,24 +899,11 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
         // The pill then spins "Loading charts…" for the rest of the flight instead of ever reaching the
         // honest ".failed(tap to retry)" branch, nothing can cancel it (the caller is a detached
         // fire-and-forget Task), and each async pass keeps its parent frame alive.
-        var anyLoaded = false
-        for e in todo {
-            if layer != activeLayer { return }                 // a layer switch superseded us — abort
-            // `readableURL`, NOT `localURL`: on a cycle roll the pilot's downloaded packs are still on
-            // disk under the PREVIOUS cycle's filename, and asking only for the current one blanked the
-            // chart the moment a new index.json was adopted. Falls back to the newest copy on disk and
-            // the Downloads screen offers the re-download (ChartLibrary.stalePackCount).
-            var reader = library.readableURL(e).flatMap { MBTilesReader(path: $0.path) }   // cached-on-disk hit (prefetched → instant)
-            if reader == nil, let url = await library.ensureOnDisk(e) { reader = MBTilesReader(path: url.path) }
-            inFlight.remove(e.id)
-            if let reader, layer == activeLayer, loaded[e.id] == nil {
-                loaded[e.id] = (e, reader)
-                if pin { pinned.insert(e.id) }
-                publish()
-                anyLoaded = true          // set ONLY here: a looser test reinstates the loop
-            } else if reader == nil {
-                anyFailed = true
-            }
+        var anyLoaded = mountFromDisk(todo)
+        let missing = todo.filter { loaded[$0.id] == nil }
+        if !missing.isEmpty {
+            if await download(missing, routeOnly: !gated, generation: gen) { anyLoaded = true }
+            guard gen == generation else { return }               // a layer switch superseded us — abort
         }
         evict(near: rects)
         // A stationary map fires no more regionDidChange, so drive the next batch ourselves until the
@@ -848,19 +911,66 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
         // Self-drive ONLY on progress, so every pass strictly shrinks a finite `todo` and this terminates.
         // A pass that loaded nothing falls through to the phase branch below and reports the failure the
         // pilot can act on, instead of grinding on invisibly.
-        if truncated, anyLoaded, layer == activeLayer {
-            await load(rects: rects, gated: gated, pin: pin)
+        if truncated, anyLoaded {
+            await load(rects: rects, gated: gated)
             return
         }
-        if inFlight.isEmpty, layer == activeLayer {
-            // A pack that did not arrive because the pilot switched chart packs OFF is not a failure,
-            // and must not be reported as one: "Chart download failed — tap to retry" over a pause
-            // the pilot set themselves sends them hunting for a network problem that is not there.
-            let paused = NetworkActivity.shared.isPaused(.charts)
-            phase = !loaded.isEmpty ? .ready
-                  : paused ? .paused
-                  : (anyFailed ? .failed(library.usingFAA ? "Not built yet — see Downloads" : "Chart download failed") : (gated ? .zoomOut : .empty))
+        settle(idle: idle, asked: gated ? [] : rects)
+    }
+
+    /// Fetch `entries` one after another, mounting each as it lands. Returns whether any did.
+    private func download(_ entries: [ChartCatalog.Entry], routeOnly: Bool, generation gen: Int) async -> Bool {
+        phase = .downloading
+        var any = false
+        for e in entries {                                        // bounded by the catalog
+            if loaded[e.id] != nil { any = true; continue }
+            // Marked one at a time, so a pack waiting its turn here can still be taken first by the view that needs it.
+            guard !inFlight.contains(e.id) else { continue }
+            // The route has changed since this run started and no longer needs this one.
+            if routeOnly, !pinned.contains(e.id) { continue }
+            inFlight.insert(e.id); failed.remove(e.id)
+            let url = await library.ensureOnDisk(e)
+            // A layer switch cleared `inFlight`, and the new layer's own marks may be in it by now.
+            guard gen == generation else { return any }
+            inFlight.remove(e.id)
+            if loaded[e.id] != nil { any = true; continue }       // `followDisk` mounted it first
+            if let url, let reader = MBTilesReader(path: url.path) {
+                loaded[e.id] = (e, reader)
+                publish()
+                any = true                // set ONLY for a pack that is mounted: a looser test reinstates the loop
+            } else if !NetworkActivity.shared.isPaused(.charts), !library.wasStopped(e.id) {
+                failed.insert(e.id)       // paused or stopped by the pilot is not a failure
+            }
         }
+        return any
+    }
+
+    /// Say how things stand, once nothing is on its way.
+    ///
+    /// Judged by the packs UNDER THE VIEW. Packs from elsewhere stay mounted long after the pilot has flown out
+    /// of them, and counting those as "ready" hid a failed download of the chart being looked at. Equally, a
+    /// failed pack far down the route must not put a failure over a good chart. `asked` is what to judge by when
+    /// the view cannot say: the map has not reported yet, or it is zoomed out with nothing mounted.
+    private func settle(idle: Phase, asked: [MKMapRect] = []) {
+        guard inFlight.isEmpty, layer.isRaster else { return }
+        let view = lastVisibleRect.flatMap { isClose($0) ? $0 : nil }
+        let judged = view.map { [$0] } ?? (loaded.isEmpty ? asked : [])
+        let missing = layer.entries(library.catalog).filter { e in
+            loaded[e.id] == nil && !library.wasStopped(e.id) && judged.contains { e.mapRect.intersects($0) }
+        }
+        // A pack that did not arrive because the pilot switched chart packs OFF is not a failure,
+        // and must not be reported as one: "Chart download failed — tap to retry" over a pause
+        // the pilot set themselves sends them hunting for a network problem that is not there.
+        phase = Self.settled(missing: Set(missing.map(\.id)), failed: failed,
+                             paused: NetworkActivity.shared.isPaused(.charts), anyLoaded: !loaded.isEmpty, idle: idle,
+                             why: library.usingFAA ? "Not built yet — see Downloads" : "Chart download failed")
+    }
+
+    nonisolated static func settled(missing: Set<String>, failed: Set<String>, paused: Bool, anyLoaded: Bool,
+                                    idle: Phase, why: String) -> Phase {
+        if !missing.isEmpty, paused { return .paused }
+        if !missing.isDisjoint(with: failed) { return .failed(why) }
+        return anyLoaded ? .ready : idle
     }
 
     /// Bound memory WITHOUT churning the working set (Issue 2). First mark every in-view pack as
@@ -1632,8 +1742,8 @@ struct ChartMapView: UIViewRepresentable {
                                 guard let top = a.rings.flatMap({ $0 }).max(by: { $0.lat < $1.lat }) else { continue }
                                 labels.append((key: "\(a.id)",
                                                coord: CLLocationCoordinate2D(latitude: top.lat, longitude: top.lon),
-                                               ceil: AirspaceLabelAnnotation.altText(a.ceilingFt),
-                                               floor: AirspaceLabelAnnotation.altText(a.floorFt), cls: a.cls))
+                                               ceil: AirspaceLabelAnnotation.altText(a.ceilingLimit.ft, agl: a.ceilingLimit.agl),
+                                               floor: AirspaceLabelAnnotation.altText(a.floorLimit.ft, agl: a.floorLimit.agl), cls: a.cls))
                             }
                         }
                     }
@@ -2229,11 +2339,12 @@ final class AirspaceLabelAnnotation: NSObject, MKAnnotation {
     init(coord: CLLocationCoordinate2D, ceiling: String, floor: String, color: UIColor) {
         self.coordinate = coord; self.ceiling = ceiling; self.floor = floor; self.color = color
     }
-    /// Feet → the compact chart form: SFC / UNL / hundreds of feet / FLxxx.
-    static func altText(_ ft: Int?) -> String {
+    /// Feet → the compact chart form: SFC / UNL / hundreds of feet / FLxxx, marked when above ground.
+    static func altText(_ ft: Int?, agl: Bool = false) -> String {
         guard let ft else { return "—" }
         if ft >= 99_999 { return "UNL" }
         if ft <= 0 { return "SFC" }
+        if agl { return "\(ft / 100) AGL" }
         if ft >= 18_000 { return "FL\(ft / 100)" }
         return "\(ft / 100)"
     }

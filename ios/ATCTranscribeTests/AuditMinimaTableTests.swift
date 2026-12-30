@@ -1,0 +1,227 @@
+import XCTest
+@testable import ATCTranscribe
+
+/// The FAA's Inoperative Components or Visual Aids Table, transcribed section by section from the U.S. Terminal
+/// Procedures front matter (page dated 25051; identical in the 2609, 2612, 2613 and 2701 books), and the plate
+/// notes that override it.
+final class AuditMinimaTableTests: XCTestCase {
+
+    private typealias Vis = PlateMinima.Visibility
+    private typealias Part = MinimaSolver.InopComponent
+
+    private func result(_ parts: Set<Part>, _ kind: PlateMinima.Kind, _ cat: PlateMinima.Category,
+                        _ vis: Vis) -> Vis? {
+        InopTable.apply(inoperative: parts, kind: kind, category: cat, visibility: vis).visibility
+    }
+
+    /// (1) ILS, PAR, LPV, GLS minima: all ALS types except ODALS, increase ¼ mile.
+    func testSectionOne() {
+        for kind in [PlateMinima.Kind.ils, .lpv, .gls] {
+            for cat in [PlateMinima.Category.a, .b, .c, .d] {
+                for part in [Part.approachLights, .shortApproachLights] {
+                    XCTAssertEqual(result([part], kind, cat, .sm(0, 1, 2)), .sm(0, 3, 4))
+                    XCTAssertEqual(result([part], kind, cat, .sm(0, 3, 4)), .sm(1))
+                    XCTAssertEqual(result([part], kind, cat, .sm(1)), .sm(1, 1, 4))
+                    XCTAssertEqual(result([part], kind, cat, .rvrFt(2_400)), .sm(0, 3, 4))
+                    XCTAssertEqual(result([part], kind, cat, .rvrFt(4_000)), .sm(1))
+                }
+            }
+        }
+    }
+
+    /// (2) ILS, LPV, GLS at RVR 1800/2000/2200: lights to RVR 4000, or 4500 for the two higher values; TDZL or
+    /// RCLS to RVR 2400; RVR to ½ mile.
+    func testSectionTwo() {
+        for kind in [PlateMinima.Kind.ils, .lpv, .gls] {
+            for (published, lights) in [(1_800, 4_000), (2_000, 4_500), (2_200, 4_500)] {
+                XCTAssertEqual(result([.approachLights], kind, .c, .rvrFt(published)), .rvrFt(lights))
+                XCTAssertEqual(result([.touchdownZoneAndCenterline], kind, .c, .rvrFt(published)), .rvrFt(2_400))
+                XCTAssertEqual(result([.rvrReadout], kind, .c, .rvrFt(published)), .sm(0, 1, 2))
+            }
+            XCTAssertEqual(result([.touchdownZoneAndCenterline], kind, .c, .rvrFt(2_400)), .rvrFt(2_400))
+        }
+    }
+
+    /// (3) All approach types and all lines other than (1) and (2): long systems ½ mile, short systems ¼ mile.
+    func testSectionThree() {
+        for kind in [PlateMinima.Kind.localizer, .lnav, .baroVNAV, .lp, .vor, .ndb, .gps, .rnpAR] {
+            for cat in [PlateMinima.Category.a, .b, .c, .d] {
+                XCTAssertEqual(result([.approachLights], kind, cat, .sm(0, 1, 2)), .sm(1))
+                XCTAssertEqual(result([.shortApproachLights], kind, cat, .sm(0, 1, 2)), .sm(0, 3, 4))
+                XCTAssertEqual(result([.approachLights], kind, cat, .rvrFt(5_000)), .sm(1, 1, 2))
+                XCTAssertEqual(result([.touchdownZoneAndCenterline], kind, cat, .rvrFt(2_400)), .rvrFt(2_400))
+            }
+        }
+    }
+
+    /// (4) Sidestep, Categories C and D: ½ mile. The table does not say what A and B take, so neither does the app.
+    func testSectionFour() {
+        XCTAssertEqual(result([.approachLights], .sidestep, .c, .sm(1)), .sm(1, 1, 2))
+        XCTAssertEqual(result([.approachLights], .sidestep, .d, .sm(1)), .sm(1, 1, 2))
+        XCTAssertNil(result([.approachLights], .sidestep, .a, .sm(1)))
+        XCTAssertNil(result([.shortApproachLights], .sidestep, .c, .sm(1)))
+    }
+
+    /// (5) ODALS, all lines: ¼ mile for A and B, ⅛ mile for C and D.
+    func testSectionFive() {
+        for kind in [PlateMinima.Kind.ils, .lpv, .localizer, .lnav, .baroVNAV, .vor, .sidestep] {
+            XCTAssertEqual(result([.odals], kind, .a, .sm(1)), .sm(1, 1, 4))
+            XCTAssertEqual(result([.odals], kind, .b, .sm(1)), .sm(1, 1, 4))
+            XCTAssertEqual(result([.odals], kind, .c, .sm(1)), .sm(1, 1, 8))
+            XCTAssertEqual(result([.odals], kind, .d, .sm(1)), .sm(1, 1, 8))
+        }
+    }
+
+    /// `Each minimum is raised to the highest minimum required by any single component`, not to their sum.
+    func testSeveralFailuresTakeTheHighestSingleIncrease() {
+        XCTAssertEqual(result([.approachLights, .touchdownZoneAndCenterline], .ils, .a, .rvrFt(1_800)), .rvrFt(4_000))
+        XCTAssertEqual(result([.approachLights, .odals], .lnav, .a, .sm(1)), .sm(1, 1, 2))
+        XCTAssertEqual(result([.approachLights, .rvrReadout], .ils, .a, .rvrFt(1_800)), .sm(0, 3, 4))
+    }
+
+    /// Outside the table: circling is unchanged, and Category E and the lines below RVR 1800 get no figure.
+    func testWhatTheTableDoesNotCover() {
+        let circling = InopTable.apply(inoperative: [.approachLights], kind: .circling, category: .c, visibility: .sm(1))
+        XCTAssertEqual(circling.visibility, .sm(1))
+        XCTAssertNotNil(circling.uncomputed)
+        for (kind, cat, vis) in [(PlateMinima.Kind.ils, PlateMinima.Category.e, Vis.rvrFt(2_400)), (.ils, .a, .rvrFt(1_200))] {
+            let o = InopTable.apply(inoperative: [.approachLights], kind: kind, category: cat, visibility: vis)
+            XCTAssertNil(o.visibility)
+            XCTAssertTrue(o.uncomputed?.contains("Use the plate") ?? false)
+        }
+    }
+
+    /// Comparable values of RVR and visibility, same front matter, every printed row, and a value between rows
+    /// taking the next higher one.
+    func testComparableValues() {
+        let table: [(Int, Vis)] = [(1_200, .sm(0, 1, 4)), (1_600, .sm(0, 1, 4)), (1_800, .sm(0, 1, 2)), (2_000, .sm(0, 1, 2)),
+                                   (2_200, .sm(0, 1, 2)), (2_400, .sm(0, 1, 2)), (2_600, .sm(0, 1, 2)), (3_000, .sm(0, 5, 8)),
+                                   (3_200, .sm(0, 5, 8)), (3_500, .sm(0, 5, 8)), (4_000, .sm(0, 3, 4)), (4_500, .sm(0, 7, 8)),
+                                   (5_000, .sm(1)), (5_500, .sm(1)), (6_000, .sm(1, 1, 4)), (4_800, .sm(1))]
+        for (rvr, vis) in table { XCTAssertEqual(InopTable.statuteEquivalent(.rvrFt(rvr)), vis, "RVR \(rvr)") }
+        XCTAssertNil(InopTable.statuteEquivalent(.rvrFt(7_000)))
+    }
+
+    // MARK: remote altimeter
+
+    private func plate(_ rows: [(PlateMinima.Kind, Int, Vis)], notes: String) -> PlateMinima {
+        let built = rows.enumerated().map { i, r in
+            PlateMinima.Row(label: r.0.shortLabel, kind: r.0,
+                            values: [.a: .init(altitudeFtMSL: r.1, visibility: r.2, heightAboveFt: r.1 - 700, ceilingFt: nil,
+                                               isNA: false, rawText: "x")],
+                            hasInopAsterisk: false, pageY: Double(500 + i * 10))
+        }
+        return PlateMinima(airport: "KTST", approachName: "TEST", rows: built, conditionals: [],
+                           notes: PlateNoteParser.notes(inText: notes), amendment: nil, cycle: "2613")
+    }
+
+    private func solve(_ m: PlateMinima, _ kind: PlateMinima.Kind, remote: Bool = false,
+                       inop: Set<Part> = []) -> MinimaSolver.Solution? {
+        MinimaSolver.solve(m, request: .init(kind: kind, inoperative: inop, remoteAltimeter: remote))
+    }
+
+    /// 00250IL9: the DA figure is printed first, and used to be added to the MDA.
+    func testDAAndMDAEachTakeTheirOwnIncrease() {
+        let m = plate([(.ils, 900, .rvrFt(2_400)), (.localizer, 1_100, .rvrFt(2_400)), (.circling, 1_200, .sm(1))],
+                      notes: "When local altimeter setting not received, use Iowa City altimeter setting and increase all DA 64 feet "
+                        + "and all MDA 80 feet; increase S-LOC Cat D visibility to RVR 6000.")
+        let ils = solve(m, .ils, remote: true), loc = solve(m, .localizer, remote: true), circling = solve(m, .circling, remote: true)
+        XCTAssertEqual(ils?.altitudeFtMSL, 964)
+        XCTAssertEqual(ils?.visibility, .rvrFt(2_400), "the note raises the localizer's visibility only")
+        XCTAssertEqual(ils?.heightAboveFt, 264, "the height goes up with the altitude")
+        XCTAssertEqual(loc?.altitudeFtMSL, 1_180)
+        XCTAssertNil(loc?.visibility)
+        XCTAssertTrue(loc?.advisories.contains { $0.contains("RVR 6000") } ?? false)
+        XCTAssertEqual(circling?.altitudeFtMSL, 1_280)
+        XCTAssertEqual(circling?.visibility, .sm(1))
+        XCTAssertEqual(solve(m, .ils)?.altitudeFtMSL, 900, "nothing changes until the pilot says so")
+    }
+
+    /// 05024R7, as PDFKit returns it: `DA to` a figure, one per line, and the missed-approach box in the middle.
+    func testDecisionAltitudesGivenAsNewFigures() {
+        let m = plate([(.lpv, 1_100, .sm(1)), (.baroVNAV, 1_240, .sm(1)), (.lnav, 1_300, .sm(1))],
+                      notes: "When local altimeter setting not received, use A MISSED APPROACH: Lexington altimeter setting and increase "
+                        + "LPV DA to 1149 feet and LNAV/VNAV DA to 1293 feet; increase all MDAs 80 feet, LNAV visibility Cats 1 1 C and D 8 mile.")
+        XCTAssertEqual(solve(m, .lpv, remote: true)?.altitudeFtMSL, 1_149)
+        XCTAssertEqual(solve(m, .baroVNAV, remote: true)?.altitudeFtMSL, 1_293)
+        XCTAssertEqual(solve(m, .lnav, remote: true)?.altitudeFtMSL, 1_380)
+        XCTAssertNil(solve(m, .lnav, remote: true)?.visibility)
+        XCTAssertEqual(solve(m, .lpv, remote: true)?.visibility, .sm(1))
+    }
+
+    /// A figure the note does not plainly give is never filled in from its neighbor.
+    func testUnreadFiguresAreWithheld() {
+        let lines: [(PlateMinima.Kind, Int, Vis)] = [(.ils, 900, .sm(1)), (.localizer, 1_100, .sm(1))]
+        let lead = "When local altimeter setting not received, use Alma altimeter setting and increase "
+        for (note, kind) in [("all MDA 80 feet.", PlateMinima.Kind.ils),                          // no DA figure
+                             ("all DA 64 feet and all MDAs 1 20 feet.", .localizer),              // a stray digit before the figure
+                             ("DA MALSR MISSED APPROACH: A 69 feet and all MDAs 80 feet.", .ils), // cut by the next box
+                             ("DA to 850 feet and all MDA 80 feet.", .ils),                       // below the published DA
+                             ("all DA 64 feet and all MDA 80 feet except S-LOC MDA 100 feet.", .localizer)] {
+            let s = solve(plate(lines, notes: lead + note), kind, remote: true)
+            XCTAssertNil(s?.altitudeFtMSL, note)
+            XCTAssertNil(s?.heightAboveFt, note)
+            XCTAssertNil(s?.notAuthorised, note)
+            XCTAssertTrue(s?.advisories.contains { $0.hasPrefix("Use the plate for altitude") } ?? false, note)
+        }
+    }
+
+    func testVisibilityWithNoLineNamedFollowsItsAltitude() {
+        let m = plate([(.lpv, 2_000, .sm(1)), (.baroVNAV, 2_100, .sm(1)), (.lnav, 2_300, .sm(1))],
+                      notes: "When local altimeter setting not received, use Wink altimeter setting: increase LPV DA to 2059 feet and all "
+                        + "visibilities 1 8 SM; increase LNAV/VNAV DA to 2150 feet; increase all MDAs 60 feet.")
+        XCTAssertNil(solve(m, .lpv, remote: true)?.visibility)
+        XCTAssertEqual(solve(m, .baroVNAV, remote: true)?.visibility, .sm(1))
+        XCTAssertEqual(solve(m, .lnav, remote: true)?.visibility, .sm(1))
+    }
+
+    func testProcedureNotAuthorizedWithoutTheLocalSetting() {
+        let m = plate([(.lnav, 2_300, .sm(1))], notes: "When local altimeter setting not received, procedure NA. DME/DME RNP-0.3 NA.")
+        XCTAssertNil(solve(m, .lnav)?.notAuthorised)
+        XCTAssertNotNil(solve(m, .lnav, remote: true)?.notAuthorised)
+    }
+
+    // MARK: notes that override the table
+
+    /// The table is `to be used unless amended by notes on the approach chart`, and only for the lines they name.
+    func testPlateInoperativeNoteOverridesTheTableForItsLines() {
+        let m = plate([(.lpv, 900, .sm(0, 1, 2)), (.lnav, 1_100, .sm(1))],
+                      notes: "For inop ALS, increase LNAV Cat C/D visibility to 1 3 8 SM. VDP NA.")
+        XCTAssertEqual(solve(m, .lpv, inop: [.approachLights])?.visibility, .sm(0, 3, 4))
+        let lnav = solve(m, .lnav, inop: [.approachLights])
+        XCTAssertNil(lnav?.visibility)
+        XCTAssertEqual(lnav?.altitudeFtMSL, 1_100)
+        XCTAssertTrue(lnav?.advisories.contains { $0.contains("For inop ALS") } ?? false)
+        XCTAssertEqual(solve(m, .lnav)?.visibility, .sm(1))
+    }
+
+    func testInopTableDoesNotApplyWithNoLineNamedCoversEveryLine() {
+        let m = plate([(.lpv, 900, .sm(0, 1, 2))], notes: "Inop table does not apply. DME required.")
+        XCTAssertNil(solve(m, .lpv, inop: [.approachLights])?.visibility)
+    }
+
+    /// An inoperative VGSI is about night circling, not about landing visibility.
+    func testVGSINoteIsNotAnInoperativeLightsNote() {
+        let m = plate([(.lpv, 900, .sm(0, 1, 2))], notes: "When VGSI inop, Circling Rwy 18 NA at night.")
+        XCTAssertEqual(solve(m, .lpv, inop: [.approachLights])?.visibility, .sm(0, 3, 4))
+    }
+
+    /// 05599IL26R prints 886 and the table read gives 86. The other line's touchdown elevation gives it away.
+    func testADigitLostFromTheAltitudeIsWithheld() {
+        func v(_ alt: Int, _ hat: Int) -> PlateMinima.Value {
+            .init(altitudeFtMSL: alt, visibility: .sm(1), heightAboveFt: hat, ceilingFt: nil, isNA: false, rawText: "x")
+        }
+        func m(_ rows: [(PlateMinima.Kind, Int, Int)]) -> PlateMinima {
+            PlateMinima(airport: "KTST", approachName: "T", rows: rows.enumerated().map {
+                .init(label: $1.0.shortLabel, kind: $1.0, values: [.a: v($1.1, $1.2)], hasInopAsterisk: false, pageY: Double($0) * 10)
+            }, conditionals: [], notes: [], amendment: nil, cycle: "2613")
+        }
+        let two = m([(.ils, 86, 250), (.localizer, 1_060, 424)])
+        XCTAssertNil(solve(two, .ils)?.altitudeFtMSL)
+        XCTAssertFalse(solve(two, .ils)?.isUsable ?? true, "and it must not win the lowest-minimums ranking")
+        let three = m([(.lpv, 359, 281), (.baroVNAV, 53, 375), (.lnav, 500, 422)])
+        XCTAssertNil(solve(three, .baroVNAV)?.altitudeFtMSL)
+        XCTAssertEqual(solve(three, .lpv)?.altitudeFtMSL, 359)
+        XCTAssertEqual(solve(three, .lnav)?.altitudeFtMSL, 500)
+    }
+}

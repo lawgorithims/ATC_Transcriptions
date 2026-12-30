@@ -101,10 +101,9 @@ final class GPSIntegrityTests: XCTestCase {
         let warn = m.tick(now: t0.addingTimeInterval(12))
         XCTAssertEqual(warn.state, .degraded)
         XCTAssertEqual(warn.reasons, [.fixStale])
-        // Each tick is one observation, so staleness confirms the same way accuracy does.
-        XCTAssertEqual(m.tick(now: t0.addingTimeInterval(40)).state, .degraded)
-        XCTAssertEqual(m.tick(now: t0.addingTimeInterval(41)).state, .degraded)
-        XCTAssertEqual(m.tick(now: t0.addingTimeInterval(42)).state, .unreliable,
+        // Age is measured, not a noisy reading, so it needs no confirming ticks the way accuracy does.
+        XCTAssertEqual(m.tick(now: t0.addingTimeInterval(29)).state, .degraded)
+        XCTAssertEqual(m.tick(now: t0.addingTimeInterval(31)).state, .unreliable,
                        "a long-gone fix is unusable, not merely coarse")
     }
 

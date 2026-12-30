@@ -48,6 +48,16 @@ struct RadarRegion: Equatable {
     @Published private(set) var currentIndex = 0
     /// A short label for the current frame relative to now: "−40 min", "now", "+20 min", or "".
     @Published private(set) var frameLabel = ""
+    /// Age in minutes of the newest observed frame once it is too old to pass for current weather, else
+    /// nil. The picture stays up; this is what the map must say beside it.
+    @Published private(set) var staleMinutes: Int?
+    /// RainViewer publishes a frame every 10 min, so past this at least one has been missed.
+    nonisolated static let maxCurrentAgeMin = 20
+    /// "Radar 45 min old", or nil while the radar is current.
+    var staleText: String? {
+        guard let m = staleMinutes else { return nil }
+        return "Radar \(m < 120 ? "\(m) min" : "\(m / 60) h") old"
+    }
     /// Loop buffering progress (0…1) while prefetching a representative tile per frame; nil when idle/done.
     @Published private(set) var bufferProgress: Double?
 
@@ -73,8 +83,13 @@ struct RadarRegion: Equatable {
     private var lastPrefetchRegion: RadarRegion?           // view already warmed → only re-warm on a real move
     private var didFirstBuffer = false                     // show the buffering % only on the FIRST pass
     private var refreshTask: Task<Void, Never>?
+    private var ageTask: Task<Void, Never>?
+    /// Clock and frame-list download (tests replace them). nil = the download failed.
+    var clock: () -> Date = { Date() }
+    var fetchMaps: @Sendable () async -> Data? = { await RainViewerService.downloadMaps() }
     private var animTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
+    private static let ageTickSeconds: UInt64 = 60         // the label ages even when nothing arrives
     private static let refreshSeconds: UInt64 = 300        // frames update ~every 10 min; refresh every 5
     private static let retrySeconds: UInt64 = 15           // faster retry while we have NOTHING to show yet
     private static let frameNanos: UInt64 = 500_000_000    // 0.5 s per frame while animating
@@ -117,9 +132,17 @@ struct RadarRegion: Equatable {
                 try? await Task.sleep(nanoseconds: interval * 1_000_000_000)
             }
         }
+        ageTask = Task { [weak self] in
+            while !Task.isCancelled {                            // bounded by cancellation (rule 2)
+                try? await Task.sleep(nanoseconds: Self.ageTickSeconds * 1_000_000_000)
+                self?.updateAge()
+            }
+        }
     }
     private func stop() {
         refreshTask?.cancel(); refreshTask = nil
+        ageTask?.cancel(); ageTask = nil
+        staleMinutes = nil
         stopAnimation()
         prefetchTask?.cancel(); prefetchTask = nil
         frames = []; scrubbing = false; frameLabel = ""; bufferProgress = nil
@@ -127,19 +150,26 @@ struct RadarRegion: Equatable {
         tileTemplate = nil; failed = false; currentIndex = 0
     }
 
-    private func refresh() async {
-        guard let url = URL(string: "https://api.rainviewer.com/public/weather-maps.json") else { return }
+    nonisolated private static func downloadMaps() async -> Data? {
+        guard let url = URL(string: "https://api.rainviewer.com/public/weather-maps.json") else { return nil }
         var req = URLRequest(url: url); req.timeoutInterval = 12
         guard let (data, resp) = try? await NetworkActivity.data(for: req, "Radar imagery", .radar, .urgent),
-              (resp as? HTTPURLResponse)?.statusCode == 200 else {
-            failed = (tileTemplate == nil); return
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return data
+    }
+
+    /// Internal so the tests can drive one pass; the app only calls it from `start`.
+    func refresh() async {
+        guard let data = await fetchMaps() else {
+            if !Task.isCancelled { failed = (tileTemplate == nil); updateAge() }
+            return
         }
         // The layer may have been turned OFF while this fetch was in flight — stop() already cleared state,
         // so bail instead of re-populating tileTemplate/frames and spawning a prefetch for a stopped service.
         if Task.isCancelled { return }
         let list = Self.radarFrames(from: data)
         guard let newest = list.last(where: { !$0.isForecast }) ?? list.last else {
-            failed = (tileTemplate == nil); return                // keep the last good frame on failure
+            failed = (tileTemplate == nil); updateAge(); return   // keep the last good frame on failure
         }
         frames = list
         nowIndex = list.firstIndex(of: newest) ?? max(0, list.count - 1)
@@ -154,7 +184,22 @@ struct RadarRegion: Equatable {
         guard frames.indices.contains(index) else { return }
         currentIndex = index
         tileTemplate = frames[index].template
-        frameLabel = Self.label(for: frames[index])
+        updateAge()
+    }
+
+    /// Re-date the shown frame, and flag the radar once its newest observed frame is too old. Without this
+    /// a frame loaded before the signal was lost would read "now" for the rest of the flight.
+    func updateAge() {
+        guard frames.indices.contains(currentIndex) else { return }
+        let now = clock()
+        let label = Self.label(for: frames[currentIndex], now: now)
+        if label != frameLabel { frameLabel = label }
+        var stale: Int?
+        if frames.indices.contains(nowIndex) {
+            let age = Int((now.timeIntervalSince(frames[nowIndex].time) / 60).rounded())
+            if age > Self.maxCurrentAgeMin { stale = age }
+        }
+        if stale != staleMinutes { staleMinutes = stale }
     }
 
     // MARK: animation
@@ -182,8 +227,8 @@ struct RadarRegion: Equatable {
     }
 
     /// "−40 min" / "now" / "+20 min" for a frame relative to the current wall clock (rounded to 10 min).
-    private static func label(for f: RadarFrame) -> String {
-        let deltaMin = Int((f.time.timeIntervalSinceNow / 60).rounded())
+    nonisolated static func label(for f: RadarFrame, now: Date) -> String {
+        let deltaMin = Int((f.time.timeIntervalSince(now) / 60).rounded())
         if abs(deltaMin) <= 5 { return "now" }
         return deltaMin < 0 ? "−\(-deltaMin) min" : "+\(deltaMin) min"
     }

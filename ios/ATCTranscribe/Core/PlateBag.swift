@@ -6,7 +6,15 @@ import Foundation
 /// `@Published` progress drives the UI directly.
 @MainActor
 final class PlateBag: ObservableObject {
-    struct Job: Equatable { var label: String; var done: Int; var total: Int; var running: Bool }
+    struct Job: Equatable {
+        var label: String
+        /// Plates tried so far, whether or not they arrived.
+        var done: Int
+        var total: Int
+        var running: Bool
+        /// Of `done`, the ones that are NOT on the device. Stays after the job ends, so the pilot can be told.
+        var failed = 0
+    }
     @Published private(set) var job = Job(label: "", done: 0, total: 0, running: false)
     @Published private(set) var cachedBytes: Int64 = 0
     @Published private(set) var cachedCount: Int = 0
@@ -16,8 +24,13 @@ final class PlateBag: ObservableObject {
     private var task: Task<Void, Never>?
     private var generation = 0          // bumped on every start/cancel so a stale run's tail writes are ignored
     private static let maxConcurrent = 4
+    private var lastRequest: (airports: [String], label: String)?
+    private let fetch: @Sendable (AirportProcedure) async -> URL?
 
-    init() {
+    /// `.normal`: the pilot asked for these and walked away. `.urgent` would put hundreds of plates ahead of the
+    /// TFRs; `.background` would let a pause throw them away.
+    init(fetch: @escaping @Sendable (AirportProcedure) async -> URL? = { await PlateStore.ensureOnDisk($0, priority: .normal) }) {
+        self.fetch = fetch
         refreshCacheStats()
         Task { [weak self] in await self?.reconcileEarlierCycles() }
     }
@@ -49,6 +62,7 @@ final class PlateBag: ObservableObject {
         let idents = Array(Set(airports.map { $0.trimmingCharacters(in: .whitespaces).uppercased() }))
             .filter { !$0.isEmpty }
         guard !idents.isEmpty else { return }
+        lastRequest = (idents, label)
         generation &+= 1
         let gen = generation
         job = Job(label: label, done: 0, total: 0, running: true)   // total filled in after the off-main scan
@@ -56,6 +70,12 @@ final class PlateBag: ObservableObject {
             let pending = await Self.pendingPlates(idents)           // nonisolated → runs off the main actor
             await self?.beginRun(pending, gen: gen)
         }
+    }
+
+    /// Try the plates that did not arrive again. The scan skips the ones that did.
+    func retry() {
+        guard let last = lastRequest else { return }
+        download(airports: last.airports, label: last.label)
     }
 
     func cancel() {
@@ -100,19 +120,22 @@ final class PlateBag: ObservableObject {
     /// so a cancelled/superseded run's draining tail never clobbers a newer job (C9).
     private func run(_ plates: [AirportProcedure], gen: Int) async {
         assert(!plates.isEmpty, "run: no plates")
-        var index = 0, done = 0
-        await withTaskGroup(of: Void.self) { group in
+        var index = 0, done = 0, failed = 0
+        let fetch = self.fetch
+        await withTaskGroup(of: Bool.self) { group in
             func addNext() {
                 guard index < plates.count, !Task.isCancelled else { return }
                 let p = plates[index]; index += 1
-                group.addTask { _ = await PlateStore.ensureOnDisk(p) }
+                group.addTask { await fetch(p) != nil }
             }
             for _ in 0..<min(Self.maxConcurrent, plates.count) { addNext() }
-            for await _ in group {
+            for await arrived in group {
                 assert(done <= plates.count, "run: overran plate count")
                 done += 1
+                if !arrived { failed += 1 }
                 if gen == generation {                 // only the current job may write progress
                     job.done = done
+                    job.failed = failed
                     if done % 8 == 0 { refreshCacheStats() }
                 }
                 if Task.isCancelled { break }

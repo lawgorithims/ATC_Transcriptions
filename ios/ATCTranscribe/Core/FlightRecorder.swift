@@ -67,6 +67,13 @@ private struct ActiveRecording: Codable {
     @Published private(set) var distanceNM: Double = 0
     @Published var recoveredPendingSave: LoggedFlight?           // a flight that was awaiting its save prompt at a crash
 
+    /// The trail is not reaching the disk, so a crash would lose it. Published so the pilot can be told.
+    @Published private(set) var persistFailed = false
+    /// A copy left by the last session could not be read, so a flight may be missing. Said once at launch.
+    private(set) var recoveryProblem: String?
+    /// A saved copy that would not open. It is moved aside before its name is written or cleared.
+    private var unopened: Set<URL> = []
+
     /// Injected by AppModel: the current merged fix (nil when there's no GPS). The recorder's only input.
     var fixProvider: (() -> BreadcrumbFix?)?
 
@@ -154,7 +161,7 @@ private struct ActiveRecording: Codable {
         let end = state == .recovered ? (trail.last?.t ?? start) : Date()
         let flight = buildFlight(start: start, end: end)
         state = .idle
-        trail = []; stops = []; startedAt = nil; distanceNM = 0
+        trail = []; stops = []; startedAt = nil; distanceNM = 0; persistFailed = false
         // ⚠️ THIS ORDER IS LOAD-BEARING AND IT USED TO BE THE OTHER WAY ROUND. The active mirror
         // was deleted BEFORE the finished flight was written, so a kill in the window between the
         // two — and a kill is the entire reason this mechanism exists — left NEITHER file on disk
@@ -163,8 +170,11 @@ private struct ActiveRecording: Codable {
         //
         // Writing the pending save FIRST means the worst case is both files existing, which
         // `recoverOnLaunch` resolves in the pilot's favour rather than losing anything.
-        if let flight { recoveredPendingSave = nil; persistPending(flight) }
-        deleteFile(activeURL)
+        //
+        // And only once that write has WORKED. On a full disk the mirror is the only copy there is.
+        guard let flight else { deleteFile(activeURL); return nil }
+        recoveredPendingSave = nil
+        if persistPending(flight) { deleteFile(activeURL) }
         assert(state == .idle, "stopRecording: state not reset")
         return flight
     }
@@ -185,7 +195,22 @@ private struct ActiveRecording: Codable {
         guard state == .recovered else { return }
         state = .idle; trail = []; stops = []; startedAt = nil; distanceNM = 0; deleteFile(activeURL)
     }
-    func clearPendingSave() { recoveredPendingSave = nil; deleteFile(pendingURL) }
+    /// The flight has its answer (logged or discarded), so its copies go. The mirror goes too: it is still
+    /// there when the pending write failed, and would come back as a recovered flight.
+    func clearPendingSave() {
+        recoveredPendingSave = nil
+        deleteFile(pendingURL)
+        if state == .idle { deleteFile(activeURL) }
+    }
+
+    /// The logbook could not take this flight. Keep it, with the pilot's edits, for the next launch.
+    /// False when even that could not be written; the older copies are then left alone.
+    func keepForRetry(_ flight: LoggedFlight) -> Bool {
+        assert(state == .idle, "keepForRetry: the recorder must be stopped")
+        guard persistPending(flight) else { return false }
+        if state == .idle { deleteFile(activeURL) }
+        return true
+    }
 
     /// Scene-phase gating (from AppModel.handleScenePhase). Backgrounding flushes so no fix is lost; note the
     /// app uses WhenInUse GPS so the trail HAS a time gap while backgrounded — honest, and crash-safe on disk.
@@ -335,12 +360,23 @@ private struct ActiveRecording: Codable {
         return out
     }
 
+    /// Decode one of the two copies. One that will not decode is moved aside, never written over.
+    private func readCopy<T: Decodable>(_ type: T.Type, _ url: URL) -> T? {
+        switch StoredFile.read(url) {
+        case .missing: return nil
+        case .unreadable: unopened.insert(url)
+        case .data(let d):
+            if let v = try? JSONDecoder().decode(T.self, from: d) { return v }
+            if !StoredFile.moveAside(url) { unopened.insert(url) }
+        }
+        recoveryProblem = "A flight from last time could not be read. Its file is kept on this device."
+        return nil
+    }
+
     private func recoverOnLaunch() {
-        let pending = (try? Data(contentsOf: pendingURL))
-            .flatMap { try? JSONDecoder().decode(LoggedFlight.self, from: $0) }
+        let pending = readCopy(LoggedFlight.self, pendingURL)
         if let pending { recoveredPendingSave = pending }
-        guard let d = try? Data(contentsOf: activeURL),
-              let a = try? JSONDecoder().decode(ActiveRecording.self, from: d), !a.points.isEmpty else { return }
+        guard let a = readCopy(ActiveRecording.self, activeURL), !a.points.isEmpty else { return }
         // ⚠️ BOTH FILES CAN EXIST, AND THE FINISHED FLIGHT WINS. `stopRecording` now writes the
         // pending save before deleting the active mirror, so a kill between those two leaves the
         // mirror behind as a stale copy of a recording that has ALREADY been closed off. Recovering
@@ -351,7 +387,11 @@ private struct ActiveRecording: Codable {
         trail = a.points; stops = a.stops; startedAt = a.startedAt; aircraftCallsign = a.aircraftCallsign
         distanceNM = a.distanceNM; maxSpeedKt = a.maxSpeedKt; maxAltFt = a.maxAltFt
         movingTimeSec = a.movingTimeSec; stoppedSince = a.stoppedSince; lastPoint = a.points.last
-        openStopIndex = a.stops.isEmpty ? nil : a.stops.count - 1
+        // Only a stop the aircraft was still sitting in is carried on. One it had left stays closed, or
+        // the next stop's time would be written onto that airport.
+        if let since = a.stoppedSince, let last = a.stops.last, abs(since.timeIntervalSince(last.arrivedAt)) < 1 {
+            openStopIndex = a.stops.count - 1
+        }
         state = .recovered                                          // don't auto-resume the timer (GPS may be down)
     }
 
@@ -360,15 +400,27 @@ private struct ActiveRecording: Codable {
         let a = ActiveRecording(startedAt: start, aircraftCallsign: aircraftCallsign, points: trail, stops: stops,
                                 distanceNM: distanceNM, maxSpeedKt: maxSpeedKt, maxAltFt: maxAltFt,
                                 movingTimeSec: movingTimeSec, stoppedSince: stoppedSince)
-        guard let d = try? JSONEncoder().encode(a) else { return }
-        try? d.write(to: activeURL, options: .atomic)
-        lastPersistAt = Date()
+        let ok = store(a, at: activeURL)
+        if persistFailed == ok { persistFailed = !ok }
+        lastPersistAt = Date()     // of the attempt: a full disk is tried again on the same clock, not every sample
     }
-    private func persistPending(_ flight: LoggedFlight) {
-        guard let d = try? JSONEncoder().encode(flight) else { return }
-        try? d.write(to: pendingURL, options: .atomic)
+    private func persistPending(_ flight: LoggedFlight) -> Bool { store(flight, at: pendingURL) }
+
+    private func store<T: Encodable>(_ value: T, at url: URL) -> Bool {
+        guard clearTheWay(url), let d = try? JSONEncoder().encode(value) else { return false }
+        return StoredFile.write(d, to: url)
     }
-    private func deleteFile(_ url: URL) { try? FileManager.default.removeItem(at: url) }
+    /// Move a copy that would not open out of the way. True when the name is free to use.
+    private func clearTheWay(_ url: URL) -> Bool {
+        guard unopened.contains(url) else { return true }
+        guard StoredFile.moveAside(url) else { return false }
+        unopened.remove(url)
+        return true
+    }
+    private func deleteFile(_ url: URL) {
+        guard !unopened.contains(url) else { _ = clearTheWay(url); return }
+        try? FileManager.default.removeItem(at: url)
+    }
 
     private static var defaultDirectory: URL {
         (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,

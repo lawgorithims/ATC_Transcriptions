@@ -26,6 +26,9 @@ actor StratuxService {
 
     static let attribution = "Traffic & GPS: Stratux receiver"
 
+    /// The longest a GPS fix may stand without a newer one. The receiver reports about once a second.
+    static let gpsMaxAge: TimeInterval = 4
+
     private let config: Config
     /// Pruned contacts + the publish instant (drives the corrector block's read-site expiry).
     private let onTraffic: @Sendable ([Aircraft], Date) -> Void
@@ -37,6 +40,7 @@ actor StratuxService {
     private var trafficTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var contacts: [String: Aircraft] = [:]
+    private var lastGPSAt: Date?            // when `/getSituation` last answered
     private let session: URLSession
 
     init(config: Config = Config(),
@@ -151,12 +155,29 @@ actor StratuxService {
         guard let url = URL(string: "http://\(host)/getSituation") else { return }
         do {
             let (data, response) = try await session.data(from: url)
-            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return }
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                gpsPollFailed(); return
+            }
             let situation = try JSONDecoder().decode(StratuxSituation.self, from: data)
+            guard !Task.isCancelled else { return }
+            lastGPSAt = Date()
             onGPS(situation.gps)
         } catch {
-            // A failed GPS poll just leaves the last value; the WS status reflects link health.
+            gpsPollFailed()
         }
+    }
+
+    /// One missed poll keeps the last fix; a lost link withdraws it, so nothing can go on reading a
+    /// position the receiver stopped reporting.
+    private func gpsPollFailed(now: Date = Date()) {
+        guard !Task.isCancelled, Self.gpsIsLost(lastAnswer: lastGPSAt, now: now) else { return }
+        lastGPSAt = nil
+        onGPS(nil)
+    }
+
+    static func gpsIsLost(lastAnswer: Date?, now: Date) -> Bool {
+        guard let lastAnswer else { return false }      // nothing published, nothing to withdraw
+        return now.timeIntervalSince(lastAnswer) > gpsMaxAge
     }
 
     /// Drop contacts older than `trafficWindow` (server-anchored) and publish the survivors, nearest

@@ -79,18 +79,32 @@ struct AirportSummary: Equatable {
 /// The VFR / MVFR / IFR / LIFR pill (ForeFlight-style colour coding). `nil` metar → a muted "— WX".
 /// The FAA-standard category colors are KEPT in every theme — pilots pattern-match them — but night
 /// dims the pill (`dimmed`) so the green/blue emission stays low without changing the meaning.
+/// A report too old to stand for the weather now keeps its category but loses the color and shows its age.
 struct FlightCategoryChip: View {
     let metar: Metar?
     var dimmed: Bool = false
     var body: some View {
-        let cat = metar?.category ?? .unknown
-        return Text(cat == .mvfr ? "MVFR" : cat.rawValue)
+        let c = Self.content(metar)
+        return Text(c.text)
             .font(.caption2.weight(.heavy))
             .padding(.horizontal, 7).padding(.vertical, 3)
-            .background(Capsule().fill(Self.color(cat).opacity(dimmed ? 0.75 : 1)))
+            .background(Capsule().fill(Self.color(c.color).opacity(dimmed ? 0.75 : 1)))
             .foregroundStyle(.white)
             .accessibilityIdentifier("flight-category")
-            .accessibilityLabel("Flight category \(cat.rawValue)")
+            .accessibilityLabel(c.spoken)
+    }
+
+    static func content(_ metar: Metar?, now: Date = Date())
+        -> (text: String, color: Metar.Category, spoken: String) {
+        let cat = metar?.category ?? .unknown
+        guard let metar, cat != .unknown, !metar.isCurrent(at: now) else {
+            return (cat.rawValue, cat, "Flight category \(cat.rawValue)")
+        }
+        guard let age = metar.ageMinutes(at: now) else {
+            return ("\(cat.rawValue) no time", .unknown, "Flight category \(cat.rawValue), report has no time")
+        }
+        let hours = age / 60
+        return ("\(cat.rawValue) \(hours)h old", .unknown, "Flight category was \(cat.rawValue), \(hours) hours ago")
     }
 
     static func color(_ cat: Metar.Category) -> Color {

@@ -8,6 +8,10 @@ struct TFRArea: Sendable, Equatable, Codable {
     let ring: [Coord]         // closed lateral boundary (>= 3 points)
     let floorFt: Int?         // feet (0 = surface, 99999 = unlimited)
     let ceilingFt: Int?
+    /// True when the limit is feet above GROUND, false when above sea level, nil when the feed did not
+    /// say (or an older cache). "400 ft" over Santa Fe is 7,000 ft MSL, so the two must not look alike.
+    var floorAGL: Bool? = nil
+    var ceilingAGL: Bool? = nil
 
     /// The northernmost vertex — where the per-area altitude block is drawn (chart convention).
     var labelCoord: Coord? { ring.max(by: { $0.lat < $1.lat }) }
@@ -29,6 +33,10 @@ struct TFR: Identifiable, Sendable, Equatable, Codable {
     var state: String?        // US state, e.g. "CA"
     var effective: Date?      // NOTAM effective start (UTC, from the AIXM detail)
     var expires: Date?        // NOTAM expiry (UTC); nil = indefinite/unknown
+    /// What the envelope limits are measured from, as on `TFRArea`. When the areas mix AGL and MSL there
+    /// is no single highest or lowest, so the envelope limit itself is nil and `altitudesVaryByArea` is true.
+    var floorAGL: Bool?
+    var ceilingAGL: Bool?
 
     /// The largest ring — for single-shape consumers (bbox seed, tests, legacy cache). Rendering and
     /// containment must iterate `areas`; using this for either would silently drop the other areas.
@@ -42,16 +50,20 @@ struct TFR: Identifiable, Sendable, Equatable, Codable {
     var hasGeometry: Bool { areas.contains { $0.ring.count >= 3 } }
     /// True when the areas carry different altitude bands (the card then flags "varies by area").
     var altitudesVaryByArea: Bool {
-        Set(areas.map { "\($0.floorFt ?? -1):\($0.ceilingFt ?? -1)" }).count > 1
+        Set(areas.map {
+            "\($0.floorFt ?? -1)\($0.floorAGL == true):\($0.ceilingFt ?? -1)\($0.ceilingAGL == true)"
+        }).count > 1
     }
 
     // Older cached snapshots carry a single `polygon` (and no areas/reason) — decode both shapes.
-    enum CodingKeys: String, CodingKey { case id, type, title, polygon, areas, floorFt, ceilingFt, reason, facility, state, effective, expires }
+    enum CodingKeys: String, CodingKey { case id, type, title, polygon, areas, floorFt, ceilingFt, reason, facility, state, effective, expires, floorAGL, ceilingAGL }
 
     /// Primary init — one entry per affected area, envelope altitudes computed by the parser.
     init(id: String, type: TFRType, title: String, areas: [TFRArea], floorFt: Int?, ceilingFt: Int?,
          reason: String? = nil, facility: String? = nil, state: String? = nil,
-         effective: Date? = nil, expires: Date? = nil) {
+         effective: Date? = nil, expires: Date? = nil,
+         floorAGL: Bool? = nil, ceilingAGL: Bool? = nil) {
+        self.floorAGL = floorAGL; self.ceilingAGL = ceilingAGL
         self.id = id; self.type = type; self.title = title; self.areas = areas
         self.floorFt = floorFt; self.ceilingFt = ceilingFt; self.reason = reason
         self.facility = facility; self.state = state; self.effective = effective; self.expires = expires
@@ -83,6 +95,8 @@ struct TFR: Identifiable, Sendable, Equatable, Codable {
         state = try c.decodeIfPresent(String.self, forKey: .state)
         effective = try c.decodeIfPresent(Date.self, forKey: .effective)
         expires = try c.decodeIfPresent(Date.self, forKey: .expires)
+        floorAGL = try c.decodeIfPresent(Bool.self, forKey: .floorAGL)
+        ceilingAGL = try c.decodeIfPresent(Bool.self, forKey: .ceilingAGL)
     }
     func encode(to e: Encoder) throws {
         var c = e.container(keyedBy: CodingKeys.self)
@@ -93,6 +107,7 @@ struct TFR: Identifiable, Sendable, Equatable, Codable {
         try c.encodeIfPresent(reason, forKey: .reason)
         try c.encodeIfPresent(facility, forKey: .facility); try c.encodeIfPresent(state, forKey: .state)
         try c.encodeIfPresent(effective, forKey: .effective); try c.encodeIfPresent(expires, forKey: .expires)
+        try c.encodeIfPresent(floorAGL, forKey: .floorAGL); try c.encodeIfPresent(ceilingAGL, forKey: .ceilingAGL)
     }
 
     /// Where `now` falls in the NOTAM's effective window. A missing bound is open-ended on that side.
@@ -152,9 +167,10 @@ enum TFRParser {
     struct Stub: Sendable { let id: String; let type: String; let title: String; var facility: String? = nil; var state: String? = nil }
 
     /// Parse the `exportTfrList` JSON into per-TFR stubs (id + type + description + facility/state).
-    static func list(_ data: Data) -> [Stub] {
-        guard let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return [] }
-        return arr.prefix(400).compactMap { o in
+    /// nil = unreadable: not an array of records, or records with no usable id. Never read that as "none".
+    static func list(_ data: Data) -> [Stub]? {
+        guard let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return nil }
+        let stubs = arr.prefix(400).compactMap { o -> Stub? in
             guard let id = o["notam_id"] as? String, !id.isEmpty else { return nil }
             let type = (o["type"] as? String) ?? ""
             let desc = (o["description"] as? String) ?? (o["facility"] as? String) ?? id
@@ -162,6 +178,12 @@ enum TFRParser {
             let st = (o["state"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             return Stub(id: id, type: type, title: desc, facility: fac, state: st)
         }
+        return stubs.isEmpty && !arr.isEmpty ? nil : stubs
+    }
+
+    /// Is this a TFR record at all, as opposed to an error page served with status 200?
+    static func isDetail(_ xml: String) -> Bool {
+        xml.contains("<TfrNot>") || xml.contains("<TFRAreaGroup>") || xml.contains("<txtDescrTraditional>")
     }
 
     /// Shared UTC parser for the AIXM `yyyy-MM-dd'T'HH:mm:ss` timestamps — configured once, read-only.
@@ -191,8 +213,11 @@ enum TFRParser {
         for g in sources.prefix(64) {                                   // bounded (rule 2)
             let ceil = alt(tag("valDistVerUpper", g), tag("uomDistVerUpper", g))
             let floor = alt(tag("valDistVerLower", g), tag("uomDistVerLower", g))
+            let ceilAGL = isAGL(tag("codeDistVerUpper", g), tag("uomDistVerUpper", g), ceil)
+            let floorAGL = isAGL(tag("codeDistVerLower", g), tag("uomDistVerLower", g), floor)
             for ring in rings(boundary(g)) where ring.count >= 3 {
-                areas.append(TFRArea(ring: ring, floorFt: floor, ceilingFt: ceil))
+                areas.append(TFRArea(ring: ring, floorFt: floor, ceilingFt: ceil,
+                                     floorAGL: floorAGL, ceilingAGL: ceilAGL))
             }
         }
         assert(areas.count <= 64 * 9, "TFR area count bounded")   // 64 groups × (1 path ring + 8 circles)
@@ -201,11 +226,25 @@ enum TFRParser {
         let exp = tag("dateExpire", xml).flatMap { aixmDate.date(from: $0) }
         // Envelope across areas — the card's summary band. Conservative for awareness: the lowest floor
         // and the highest ceiling that appear anywhere in the NOTAM (per-area bands stay on the areas).
-        let floors = areas.compactMap(\.floorFt), ceils = areas.compactMap(\.ceilingFt)
+        let low = envelope(areas.map { ($0.floorFt, $0.floorAGL) }, highest: false)
+        let high = envelope(areas.map { ($0.ceilingFt, $0.ceilingAGL) }, highest: true)
         return TFR(id: stub.id, type: TFRType(raw: stub.type), title: stub.title,
-                   areas: areas, floorFt: floors.min(), ceilingFt: ceils.max(),
+                   areas: areas, floorFt: low.ft, ceilingFt: high.ft,
                    reason: reason(xml),
-                   facility: stub.facility, state: stub.state, effective: eff, expires: exp)
+                   facility: stub.facility, state: stub.state, effective: eff, expires: exp,
+                   floorAGL: low.agl, ceilingAGL: high.agl)
+    }
+
+    /// The highest (or lowest) limit across areas, with what it is measured from. Feet above ground and
+    /// feet above sea level cannot be ranked, so a mix has no answer (nil) — except that the surface is
+    /// the lowest and unlimited the highest either way.
+    private static func envelope(_ limits: [(ft: Int?, agl: Bool?)], highest: Bool) -> (ft: Int?, agl: Bool?) {
+        let known = limits.compactMap { l in l.ft.map { (ft: $0, agl: l.agl) } }
+        guard let best = highest ? known.max(by: { $0.ft < $1.ft }) : known.min(by: { $0.ft < $1.ft })
+        else { return (nil, nil) }
+        if best.ft <= 0 || best.ft >= unlimitedFt { return (best.ft, nil) }
+        let mixed = known.contains { $0.ft > 0 && ($0.agl == true) != (best.agl == true) }
+        return mixed ? (nil, nil) : best
     }
 
     // MARK: reason extraction
@@ -401,14 +440,30 @@ enum TFRParser {
     }
 
     private static func alt(_ v: String?, _ uom: String?) -> Int? {
-        guard let v, let d = Double(v) else { return nil }
-        if d < 0 { return 99_999 }
-        return (uom == "FL") ? Int(d * 100) : Int(d)
+        // `Double` also reads "nan" and "1e30", and `Int` crashes on both. Out of range = unknown.
+        guard let v, let d = Double(v), d.isFinite else { return nil }
+        if d < 0 { return unlimitedFt }
+        let ft = (uom == "FL") ? d * 100 : d
+        return ft <= 100_000 ? Int(ft) : nil
+    }
+    private static let unlimitedFt = 99_999
+
+    /// `HEI` = height above ground, `ALT` = above sea level. A flight level is never above ground, and
+    /// the surface and "unlimited" are the same place either way.
+    private static func isAGL(_ code: String?, _ uom: String?, _ ft: Int?) -> Bool? {
+        guard let ft, ft > 0, ft < unlimitedFt else { return nil }
+        if uom == "FL" { return false }
+        switch code {
+        case "HEI": return true
+        case "ALT", "STD": return false
+        default:    return nil
+        }
     }
     /// "39.96806849N" / "075.14888889W" → signed decimal degrees.
     private static func coord(_ s: String) -> Double? {
         let t = s.trimmingCharacters(in: .whitespaces)
-        guard let h = t.last, let v = Double(t.dropLast()) else { return nil }
+        guard let h = t.last, let v = Double(t.dropLast()), v.isFinite,
+              abs(v) <= ((h == "N" || h == "S") ? 90 : 180) else { return nil }
         return (h == "S" || h == "W") ? -v : v
     }
     private static func circle(centerLat: Double, centerLon: Double, radiusNm: Double) -> [Coord] {

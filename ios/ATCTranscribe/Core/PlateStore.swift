@@ -17,9 +17,19 @@ enum PlateStore {
                                                  appropriateFor: nil, create: true))
             ?? FileManager.default.temporaryDirectory
         let d = base.appendingPathComponent("plates", isDirectory: true)
-        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        prepare(d)
         return d
     }()
+
+    /// Create the folder and keep it out of the iCloud backup: plates can be downloaded again, and thousands of
+    /// them could fill the pilot's iCloud and stop the backups that hold the logbook. Every launch, so that
+    /// folders made by an earlier version are covered too.
+    static func prepare(_ folder: URL) {
+        var d = folder
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        var values = URLResourceValues(); values.isExcludedFromBackup = true
+        try? d.setResourceValues(values)
+    }
 
     /// Local cache path for a plate — `<pdf-stem>-<cycle>.pdf`, so plates from different chart
     /// cycles never collide. Empty pdf/cycle → nil (nothing to cache).
@@ -40,15 +50,29 @@ enum PlateStore {
     /// failed download while offline (the caller shows an offline/failed state). A downloaded file
     /// is validated to be a real PDF (`%PDF` magic) before it's kept, so a captive-portal HTML
     /// error page is never cached as a "plate".
-    static func ensureOnDisk(_ proc: AirportProcedure) async -> URL? {
+    ///
+    /// `.urgent` is for a plate the pilot has just opened. Bulk downloads must pass `.normal`, or hundreds of
+    /// plates go ahead of the TFRs and NOTAMs.
+    static func ensureOnDisk(_ proc: AirportProcedure, priority: NetworkActivity.Priority = .urgent) async -> URL? {
         guard let dst = localURL(proc) else { return nil }
         if FileManager.default.fileExists(atPath: dst.path) { return dst }
         guard let remote = proc.plateURL else { return nil }
         do {
             var req = URLRequest(url: remote, timeoutInterval: 30)
             req.setValue("Obelisk/1.0", forHTTPHeaderField: "User-Agent")
-            let (tmp, resp) = try await NetworkActivity.download(for: req, "Approach plate", .plates, .urgent)
-            guard (resp as? HTTPURLResponse)?.statusCode == 200, isPDF(tmp) else { return nil }
+            let (tmp, resp) = try await NetworkActivity.download(for: req, "Approach plate", .plates, priority)
+            return keep(tmp, resp, at: dst)
+        } catch {
+            return nil
+        }
+    }
+
+    /// Move a finished download into place if it is a real plate. The download file is ours to delete, so it is
+    /// gone afterwards either way: a sign-in page answering for every plate used to leave one file behind each time.
+    static func keep(_ tmp: URL, _ resp: URLResponse, at dst: URL) -> URL? {
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        guard (resp as? HTTPURLResponse)?.statusCode == 200, isPDF(tmp) else { return nil }
+        do {
             try? FileManager.default.removeItem(at: dst)
             try FileManager.default.moveItem(at: tmp, to: dst)
             return dst

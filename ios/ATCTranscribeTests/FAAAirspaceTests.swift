@@ -58,6 +58,19 @@ final class FAAAirspaceTests: XCTestCase {
         XCTAssertEqual((moa["r"] as? [[[Double]]])?.first?.first, [35, -100], "latitude first")
     }
 
+    func testLimitsAboveGroundAreMarkedInTheFile() throws {
+        var r = replies()
+        var page = try XCTUnwrap(r[4]["features"] as? [[String: Any]])
+        page[0] = feature(0, ["TYPE_CODE": "R", "NAME": "R-LOW", "LOWER_VAL": "200", "LOWER_UOM": "FT", "LOWER_CODE": "SFC",
+                              "UPPER_VAL": "1000", "UPPER_UOM": "FT", "UPPER_CODE": "SFC"])
+        r[4]["features"] = page
+        let doc = try JSONSerialization.jsonObject(with: Data(contentsOf: try build(r).url)) as? [String: Any]
+        let rows = try XCTUnwrap(doc?["features"] as? [[String: Any]])
+        let low = try XCTUnwrap(rows.first { $0["n"] as? String == "R-LOW" })
+        XCTAssertEqual([low["lo"], low["hi"], low["lr"], low["hr"]].map { $0 as? Int }, [0, 1_000, 200, 1_000])
+        XCTAssertEqual(rows.filter { $0["hr"] != nil || $0["lr"] != nil }.count, 1, "sea-level limits carry no mark")
+    }
+
     func testDataLoadedForAnotherCycleIsNotCalledThisOne() throws {
         XCTAssertEqual(try build(replies(edited: day24.addingTimeInterval(-28 * 86_400))).eff, "2026-11-26")
         XCTAssertEqual(try build(replies(edited: day24.addingTimeInterval(28 * 86_400))).eff, "2027-01-21")

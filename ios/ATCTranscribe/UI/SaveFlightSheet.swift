@@ -16,6 +16,9 @@ struct SaveFlightSheet: View {
     @State private var callsign: String
     @State private var type: String
     @State private var notes: String
+    @State private var confirmDiscard = false
+    /// Why the last tap on Save did not work. The recorder has stopped by then, so the X goes away.
+    @State private var saveFailure: String?
 
     init(flight: LoggedFlight, live: Bool) {
         self.flight = flight
@@ -30,7 +33,7 @@ struct SaveFlightSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if live {
+                    if live, saveFailure == nil {
                         Label("Still recording. Close to keep recording, or save the flight as shown here.",
                               systemImage: "record.circle")
                             .font(.dsLabelS).foregroundStyle(p.textDim)
@@ -73,20 +76,36 @@ struct SaveFlightSheet: View {
             .navigationTitle("Save flight")
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .bottom) {
-                Button { save() } label: {
-                    Text("Save flight").font(.dsHeadline).frame(maxWidth: .infinity).padding(.vertical, 6)
+                VStack(spacing: 10) {
+                    if let saveFailure {
+                        Label(saveFailure, systemImage: "exclamationmark.triangle.fill")
+                            .font(.dsLabel).foregroundStyle(p.warn)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("save-flight-failed")
+                    }
+                    Button { save() } label: {
+                        Text("Save flight").font(.dsHeadline).frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent).tint(p.accent)
+                    .accessibilityIdentifier("logbook-save")
                 }
-                .buttonStyle(.borderedProminent).tint(p.accent)
                 .padding(.horizontal, 16).padding(.vertical, 10)
                 .background(p.bg)
-                .accessibilityIdentifier("logbook-save")
+            }
+            // Discard sits where Cancel usually does, and it ends the recording and erases the flight.
+            .alert("Discard this flight?", isPresented: $confirmDiscard) {
+                Button("Discard flight", role: .destructive) { discard() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(live && saveFailure == nil ? "The recording stops and the flight is erased. It cannot be brought back."
+                                                : "The flight is erased. It cannot be brought back.")
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Discard", role: .destructive) { discard() }
+                    Button("Discard", role: .destructive) { confirmDiscard = true }
                         .accessibilityIdentifier("save-flight-discard")
                 }
-                if live {
+                if live, saveFailure == nil {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { Haptics.impact(.light); model.keepRecording() } label: {
                             Image(systemName: "xmark")
@@ -106,7 +125,7 @@ struct SaveFlightSheet: View {
 
     private func save() {
         Haptics.impact(.light)
-        model.saveFlight(flight, callsign: callsign, type: type, notes: notes)
+        saveFailure = model.saveFlight(flight, callsign: callsign, type: type, notes: notes)
     }
     private func discard() { model.discardFlight() }
 }
