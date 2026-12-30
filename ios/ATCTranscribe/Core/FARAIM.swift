@@ -747,7 +747,15 @@ final class FARAIMLibrary: ObservableObject {
     /// Indexes paragraph headings in the PDF so text and PDF can open at the same place. Cheap to
     /// call; does nothing when the map exists or either half is missing.
     func buildAIMPageMapIfNeeded() async {
-        guard aimPageMap == nil, aim != nil, !busy.contains("aimmap") else { return }
+        guard aimPageMap == nil, aim != nil else { return }
+        // Already running (it starts by itself after a download): wait for it, so a reader switching to the
+        // PDF meanwhile still lands on the paragraph being read. Bounded: two minutes.
+        if busy.contains("aimmap") {
+            for _ in 0..<1200 where busy.contains("aimmap") {
+                guard (try? await Task.sleep(nanoseconds: 100_000_000)) != nil else { return }
+            }
+            return
+        }
         busy.insert("aimmap"); defer { busy.remove("aimmap") }
         let url = aimURL, out = aimPageMapURL
         let map = await Task.detached(priority: .utility) { () -> AIMPageMap? in
@@ -793,8 +801,8 @@ final class FARAIMLibrary: ObservableObject {
 
     private func discoverAIM() async -> URL? {
         var req = URLRequest(url: AIMSource.publicationsPage)
-        req.timeoutInterval = 30
-        guard let (data, resp) = try? await NetworkActivity.data(for: req, "AIM edition", .other, .normal),
+        req.timeoutInterval = 20
+        guard let (data, resp) = try? await Self.retrying({ try await NetworkActivity.data(for: req, "AIM edition", .other, .normal) }),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let html = String(data: data, encoding: .utf8) else { return nil }
         return AIMSource.discover(inHTML: html)

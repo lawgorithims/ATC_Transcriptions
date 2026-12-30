@@ -45,13 +45,13 @@ final class NewFeaturesLiveUITests: XCTestCase {
         shot("1-05-aim-text-5-4-9")
 
         pdfMode.tap()
+        XCTAssertTrue(waitUntil(5) { pdfMode.isSelected }, "a tap on PDF was ignored")
         // The first switch reads the whole PDF to find where each paragraph is.
         assertTitle(app, begins: "5-4-9 ", timeout: 180, "the PDF did not open at the paragraph being read")
-        XCTAssertTrue(pdfMode.isSelected)
         shot("1-06-aim-pdf-5-4-9")
         textMode.tap()
+        XCTAssertTrue(waitUntil(5) { textMode.isSelected }, "a tap on Text was ignored")
         assertTitle(app, begins: "5-4-9 ", "going back to Text lost the place")
-        XCTAssertTrue(textMode.isSelected)
         shot("1-07-aim-text-again")
 
         // Relaunch: what was downloaded must still be there. Then find a rule by its number.

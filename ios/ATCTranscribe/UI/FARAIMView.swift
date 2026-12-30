@@ -583,19 +583,23 @@ struct AIMReaderView: View {
                     .accessibilityLabel("Contents")
                     .accessibilityIdentifier("aim-contents")
             }
+        }
+        // Not in the bottom toolbar: the system rebuilds that whenever the title changes, and a tap on the
+        // switch at that moment was dropped.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if hasText {
-                ToolbarItem(placement: .bottomBar) {
-                    Picker("View", selection: $mode) {
-                        Text("Text").tag(AIMViewMode.text)
-                        Text("PDF").tag(AIMViewMode.pdf)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 200)
-                    .accessibilityIdentifier("aim-mode")
+                Picker("View", selection: $mode) {
+                    Text("Text").tag(AIMViewMode.text)
+                    Text("PDF").tag(AIMViewMode.pdf)
                 }
+                .pickerStyle(.segmented)
+                .frame(width: 200)
+                .accessibilityIdentifier("aim-mode")
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity)
+                .background(model.palette.bg)
             }
         }
-        .toolbar(hasText ? .visible : .automatic, for: .bottomBar)
         .sheet(isPresented: $showContents) {
             Group {
                 if shown == .text, let index = lib.aimText {
@@ -975,7 +979,7 @@ struct CFRPartView: View {
         }
         .scrollContentBackground(.hidden)
         .background(p.bg)
-        .searchable(text: $filter, prompt: "Find in \(doc.part.shortLabel)")
+        .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find in \(doc.part.shortLabel)")
         .navigationTitle(doc.part.shortLabel)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

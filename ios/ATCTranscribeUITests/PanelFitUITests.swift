@@ -84,17 +84,22 @@ final class PanelFitUITests: XCTestCase {
 
         let title = app.staticTexts["Data activity"]
         XCTAssertTrue(title.waitForExistence(timeout: 10), "the data-activity panel must open")
-        // ⚠️ SCOPED QUERY, NOT `allElementsBoundByIndex` FILTERED IN SWIFT. The first cut of this
-        // enumerated every button in the app and filtered by identifier afterwards, which races:
-        // the snapshot is taken once, elements behind a popover go stale, and reading `.frame` on
-        // one throws "Failed to get matching snapshot: No matches found for Element at index 34".
-        // That is a TEST bug that reads like a missing control — the same class of lie this file
-        // exists to stop — so the matching happens inside the query, where XCUITest keeps it live.
-        let netq = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "netq-"))
-        // The TITLE is the tell: the bug this guards made it render as "ata activity". It is always
-        // present, so it alone satisfies the non-empty check even on a panel with nothing queued.
-        assertFitsHorizontally([title] + netq.allElementsBoundByIndex, in: app,
-                               what: "Data-activity panel")
+        // ⚠️ ONE SNAPSHOT, NOT LIVE ELEMENTS. The rows are downloads in flight: one that finishes while its
+        // buttons are being measured takes them away, and reading `.frame` then fails with "No matches found
+        // for Element at index 7". A snapshot holds every frame as it was at one moment.
+        let window = app.windows.firstMatch.frame
+        var waiting: [XCUIElementSnapshot] = [try app.snapshot()], found: [(String, CGRect)] = [("title", title.frame)]
+        for _ in 0..<20_000 {                                // bounded (rule 2)
+            guard let node = waiting.popLast() else { break }
+            if node.identifier.hasPrefix("netq-") { found.append((node.identifier, node.frame)) }
+            waiting += node.children
+        }
+        XCTAssertTrue(waiting.isEmpty, "the whole screen was searched")
+        for (name, f) in found where f.width > 0 {
+            XCTAssertGreaterThanOrEqual(f.minX, window.minX - 0.5, "Data-activity panel: \(name) starts off the LEFT edge (\(f), window \(window))")
+            XCTAssertLessThanOrEqual(f.maxX, window.maxX + 0.5, "Data-activity panel: \(name) runs past the RIGHT edge (\(f), window \(window))")
+        }
+        print("PANEL measured \(found.count)")
     }
 
     /// The top bar itself. `ConsoleView` documents it as over budget at compact width, and the NRST
