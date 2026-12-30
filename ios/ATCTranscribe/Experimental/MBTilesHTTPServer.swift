@@ -181,7 +181,9 @@ final class MBTilesHTTPServer {
         guard parts.count >= 2 else { respond(conn, status: "400 Bad Request", rest: rest, body: nil); return }
         let path = String(parts[1])
         if path.hasPrefix("/font/") {
-            if let pbf = glyph(forPath: path) {
+            // A range we do not bundle is answered as one with no letters in it. A 404 leaves the map
+            // waiting for it for good, and the whole tile with it, over one arrow in one label.
+            if let pbf = glyph(forPath: path) ?? Self.emptyGlyphRange(forPath: path) {
                 respond(conn, status: "200 OK", contentType: "application/x-protobuf", rest: rest, body: pbf)
             } else {
                 respond(conn, status: "404 Not Found", rest: rest, body: nil)
@@ -521,6 +523,15 @@ final class MBTilesHTTPServer {
 
     /// "/font/Arial%20Bold/0-255.pbf" → the bundled SDF glyph PBF for that fontstack + range. MapLibre
     /// needs these to render any symbol-layer TEXT; we serve them from the app bundle so labels work offline.
+    /// No glyphs, for a well-formed range ("/font/Arial Bold/8448-8703.pbf"); nil for anything else.
+    static func emptyGlyphRange(forPath path: String) -> Data? {
+        let comps = path.split(separator: "/")
+        guard comps.count == 3, comps[0] == "font", comps[2].hasSuffix(".pbf") else { return nil }
+        let ends = comps[2].dropLast(4).split(separator: "-").compactMap { Int($0) }
+        guard ends.count == 2, ends[0] >= 0, ends[0] % 256 == 0, ends[1] == ends[0] + 255 else { return nil }
+        return Data()
+    }
+
     private func glyph(forPath path: String) -> Data? {
         let comps = path.split(separator: "/")     // ["font", "<fontstack>", "<range>.pbf"]
         guard comps.count >= 3 else { return nil }

@@ -352,7 +352,9 @@ struct MapHostView: View {
                     let bottomChrome = model.showGPSBar ? 150.0 : 96.0        // GPS bar (when shown) + tab bar
                     // BOTH top corners: the gear tucks along the plate's own axes (approach plates are
                     // rotated to the runway heading) and scales its inset with the plate's screen size.
-                    let c = PlateGearGeometry.center(topLeft: a.tl, topRight: a.tr, viewport: geo.size,
+                    let c = PlateGearGeometry.center(topLeft: MapOverlaySpace.point(a.tl, safeArea: geo.safeAreaInsets),
+                                                     topRight: MapOverlaySpace.point(a.tr, safeArea: geo.safeAreaInsets),
+                                                     viewport: geo.size,
                                                      topInset: mapTopInset, bottomInset: bottomChrome)
                     PlateCornerSettingsButton(opacity: s.opacity)
                         .environmentObject(model)
@@ -364,7 +366,11 @@ struct MapHostView: View {
         // of which layers are on. Not hit-testable so it never eats a map tap.
         .overlay {
             if live, let hl = model.searchHighlight, let pt = searchPoint {
-                SearchHighlightMarker(kind: hl.kind, theme: model.theme).position(x: pt.x, y: pt.y).allowsHitTesting(false)
+                GeometryReader { geo in
+                    SearchHighlightMarker(kind: hl.kind, theme: model.theme)
+                        .position(MapOverlaySpace.point(pt, safeArea: geo.safeAreaInsets))
+                }
+                .allowsHitTesting(false)
             }
         }
         // The measuring rulers. Drawn here rather than inside an engine so both engines render the
@@ -373,11 +379,16 @@ struct MapHostView: View {
         // when they come back to the tab, and the layer costs nothing while the store is empty.
         .overlay {
             if !rulerStore.isEmpty {
-                MapRulerLayer(store: rulerStore,
-                              palette: model.palette,
-                              groundSpeedKt: GPSReadout.merge(stratux: model.freshStratuxGPS,
-                                                              device: model.deviceLocation.fix).groundSpeedKt,
-                              cruiseKt: model.selectedAircraft?.cruiseKts)
+                GeometryReader { geo in
+                    MapRulerLayer(store: rulerStore,
+                                  palette: model.palette,
+                                  groundSpeedKt: GPSReadout.merge(stratux: model.freshStratuxGPS,
+                                                                  device: model.deviceLocation.fix).groundSpeedKt,
+                                  cruiseKt: model.selectedAircraft?.cruiseKts,
+                                  safeArea: geo.safeAreaInsets)
+                        .ignoresSafeArea()      // the map's own space, so a line is not cut at the status bar
+                }
+                .allowsHitTesting(false)
             }
         }
         .overlay(alignment: .top) { statusPills }
@@ -768,6 +779,14 @@ struct MapHostView: View {
     }
 }
 
+/// The map fills the whole screen; what is laid over it starts below the status bar and beside the notch.
+/// A point the map gives is in the map's space, and drawn unconverted it lands low by the status bar.
+enum MapOverlaySpace {
+    static func point(_ p: CGPoint, safeArea: EdgeInsets) -> CGPoint {
+        CGPoint(x: p.x - safeArea.leading, y: p.y - safeArea.top)
+    }
+}
+
 /// A highlighted, gently PULSING marker for the current map-search result — shown at the searched
 /// airport/navaid/fix even when its normal layer is off, so "I searched for it but don't see it" can't
 /// happen. Engine-agnostic (positioned by MapHostView from a streamed screen point). Non-interactive.
@@ -1001,12 +1020,15 @@ struct MapChrome: View {
         // MapLibre-only: the particle layer is a sibling of the MLNMapView, so a slider over the classic
         // fallback engine would be a dead control.
         if model.showWindAloft, model.useMapLibreMap, !model.mapLibreRenderFailed {
-            WindAltitudeSlider(windAloft: model.windAloft, widgets: widgets,
-                               levelIndex: $model.windLevelIndex, palette: model.palette,
-                               topInset: topInset, theme: model.theme,
-                               layer: model.chartLayer, windPalette: model.windPalette,
-                               thermalWarm: model.thermalSerious)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            // The reader takes the height offered and no more, so the slider can never make the console
+            // taller than the window. It draws nothing, so taps beside the slider still reach the map.
+            GeometryReader { geo in
+                WindAltitudeSlider(windAloft: model.windAloft, widgets: widgets,
+                                   levelIndex: $model.windLevelIndex, palette: model.palette,
+                                   topInset: topInset, theme: model.theme,
+                                   layer: model.chartLayer, windPalette: model.windPalette,
+                                   thermalWarm: model.thermalSerious, maxHeight: geo.size.height)
+            }
             // The valid-time stamp rides the CHART, bottom-centre, not the slider — animated particles
             // look live at any age, so the one fact that stops a pilot trusting an eighteen-hour-old field
             // has to sit with the thing it describes. See `WindDataStamp`.

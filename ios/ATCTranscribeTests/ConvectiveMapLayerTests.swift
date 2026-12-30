@@ -182,7 +182,7 @@ final class ConvectiveMapLayerTests: XCTestCase {
     func testAnUnstatedTopReadsAsADashAndNotAsANumber() {
         // `VerticalRelation.topsUnknown` is a THREATENING case: a product that did not measure a top is
         // not evidence of a low one. A confident number here would say the opposite of the alert.
-        XCTAssertEqual(ConvectiveCellDraw.topsText(cell(tops: nil)), "—")
+        XCTAssertEqual(ConvectiveCellDraw.topsText(cell(tops: nil)), "--")
         XCTAssertEqual(ConvectiveCellDraw.topsText(cell(tops: 45_000)), "FL450")
         XCTAssertEqual(ConvectiveCellDraw.topsText(cell(tops: 12_000)), "120")
     }

@@ -55,13 +55,13 @@ final class WxTrendMarkerTests: XCTestCase {
 
     func testCaptionCarriesTheIdentAndTheRate() {
         let pin = WxTrendPin.pins(from: [result("KBOS", ceilRate: -400)]).first
-        XCTAssertEqual(pin?.caption, "KBOS ↓400")
+        XCTAssertEqual(pin?.caption, "KBOS -400")
     }
 
     func testAVisibilityDrivenTrendCaptionsInMiles() throws {
         try XCTSkipUnless(NavDatabase.resolve("KBOS", near: nil) != nil, "nav database not bundled")
         let pin = WxTrendPin.pins(from: [result("KBOS", ceilRate: nil, visRate: -2.0)]).first
-        XCTAssertEqual(pin?.caption, "KBOS ↓2.0SM")
+        XCTAssertEqual(pin?.caption, "KBOS -2.0SM")
     }
 
     // MARK: the drawn marker

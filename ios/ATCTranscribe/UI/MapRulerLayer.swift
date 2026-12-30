@@ -17,6 +17,8 @@ struct MapRulerLayer: View {
     let groundSpeedKt: Double?
     /// Planned cruise from the selected aircraft profile, used only when the aircraft is not moving.
     let cruiseKt: Int?
+    /// What the bars and the notch cover. The lines run under them; a label is kept out.
+    var safeArea = EdgeInsets()
 
     /// Drawn thicker than a chart line and with a casing under it, because this is read against a
     /// sectional — which is already full of magenta and blue lines of its own.
@@ -149,8 +151,9 @@ struct MapRulerLayer: View {
         let len = max(hypot(dx, dy), 0.001)
         let offset = CGPoint(x: -dy / len * (h / 2 + 8), y: dx / len * (h / 2 + 8))
         var origin = CGPoint(x: mid.x + offset.x - w / 2, y: mid.y + offset.y - h / 2)
-        origin.x = min(max(origin.x, 6), max(size.width - w - 6, 6))
-        origin.y = min(max(origin.y, 6), max(size.height - h - 6, 6))
+        let left = safeArea.leading + 6, top = safeArea.top + 6
+        origin.x = min(max(origin.x, left), max(size.width - safeArea.trailing - w - 6, left))
+        origin.y = min(max(origin.y, top), max(size.height - safeArea.bottom - h - 6, top))
         let box = CGRect(origin: origin, size: CGSize(width: w, height: h))
 
         ctx.fill(Path(roundedRect: box, cornerRadius: DS.Radius.r2), with: .color(palette.overlay))
