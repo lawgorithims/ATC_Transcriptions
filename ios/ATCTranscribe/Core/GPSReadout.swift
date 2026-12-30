@@ -27,6 +27,10 @@ struct DeviceFix: Equatable {
     /// The OS says this location was produced by software rather than the GNSS chip (iOS 15+) — a hard
     /// spoof signal on the device side.
     var isSimulated: Bool = false
+    /// Precise Location was off for this fix, so iOS blurred it on purpose, by miles.
+    var isApproximate: Bool = false
+    /// An external receiver made this fix. Its battery going flat looks just like jamming.
+    var isFromAccessory: Bool = false
 
     // MARK: - Derived
 

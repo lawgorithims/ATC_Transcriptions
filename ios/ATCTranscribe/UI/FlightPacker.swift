@@ -386,8 +386,7 @@ final class FlightPacker: ObservableObject {
         library.flightPacks = Set(((charts?.current ?? []) + (charts?.toGet ?? [])).map(\.id))
         var s = FlightPackStatus(
             charts: charts, chartDates: library.chartProvenance, plates: plates,
-            plateDates: DataProvenance(source: "FAA d-TPP", cycle: Procedures.cycle, effective: Procedures.effectiveDate,
-                                       expires: Procedures.expiryDate, ingestedAt: nil))
+            plateDates: Procedures.provenance)
         s.key = area.key
         s.notIncluded = Self.layers.filter { !mine.contains($0) }
         s.unlocated = area.unlocated

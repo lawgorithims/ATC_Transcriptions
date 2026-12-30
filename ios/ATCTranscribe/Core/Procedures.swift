@@ -104,6 +104,12 @@ enum Procedures {
 
     static var effectiveDate: Date? { Self.parseISO(data.from)?.addingTimeInterval(cycleBoundary) }
     static var expiryDate: Date? { Self.parseISO(data.to)?.addingTimeInterval(cycleBoundary) }
+    /// The plain days from the file. `DataProvenance` adds the 0901Z changeover itself, so handing it
+    /// `expiryDate` added it twice and kept an expired cycle current until 18:02Z.
+    static var provenance: DataProvenance {
+        DataProvenance(source: "FAA d-TPP", cycle: data.cycle, effective: Self.parseISO(data.from),
+                       expires: Self.parseISO(data.to), ingestedAt: nil)
+    }
     /// Past the cycle's expiry instant? (false when no date is bundled — don't nag without data.)
     static func isExpired(asOf now: Date = Date()) -> Bool {
         guard let exp = expiryDate else { return false }

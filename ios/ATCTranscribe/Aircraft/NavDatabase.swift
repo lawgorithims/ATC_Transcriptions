@@ -177,8 +177,8 @@ enum NavDatabase {
         let f = DateFormatter()
         f.calendar = cal; f.timeZone = cal.timeZone
         f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"
-        // NASR airspace changes at 0901Z like the rest of the 28-day chain.
-        return f.date(from: s).map { $0.addingTimeInterval(9 * 3600 + 60) }
+        // The plain day. `DataProvenance.currency` adds the 0901Z changeover for every dataset.
+        return f.date(from: s)
     }
 
     private struct AirspaceDTO: Decodable {

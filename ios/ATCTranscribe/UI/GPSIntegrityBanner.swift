@@ -25,6 +25,8 @@ struct GPSIntegrityBanner: View {
     var onDismiss: () -> Void = {}
 
     private var showsThreat: Bool { threat.threat.isInterference }
+    /// Coarse because of a setting, not the signal: the pilot can fix it, so say what and where.
+    private var preciseOff: Bool { assessment.isApproximate && !showsThreat }
 
     private var tint: Color {
         if showsThreat { return .red }
@@ -44,7 +46,8 @@ struct GPSIntegrityBanner: View {
         }
     }
 
-    private var headline: String {
+    var headline: String {
+        if preciseOff { return "Precise Location is off" }
         if showsThreat {
             let conf = threat.confidence == .high ? "" : " (possible)"
             return (threat.threat == .spoofing ? "GPS spoofing suspected" : "GPS interference / jamming suspected") + conf
@@ -57,7 +60,8 @@ struct GPSIntegrityBanner: View {
         }
     }
 
-    private var detail: String {
+    var detail: String {
+        if preciseOff { return GPSThreatClassifier.preciseLocationOffAdvisory }
         if showsThreat { return threat.advisory }
         switch assessment.state {
         case .suspect:    return "Ownship may be wrong — do not navigate by GPS. Cross-check navaids."
@@ -89,7 +93,8 @@ struct GPSIntegrityBanner: View {
                         }
                     }
                     Text(detail).font(.dsLabelS).foregroundStyle(palette.textDim)
-                    let why = showsThreat ? threat.reasonText : assessment.reasonText
+                        .fixedSize(horizontal: false, vertical: true)
+                    let why = showsThreat ? threat.reasonText : (preciseOff ? "" : assessment.reasonText)
                     if !why.isEmpty {
                         Text(why).font(.dsLabelS).foregroundStyle(tint.opacity(0.9))
                     }

@@ -9,6 +9,7 @@ import SwiftUI
 struct NRSTPanelView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var metars: MetarStore
+    @Environment(\.scenePhase) private var scenePhase
     /// Compact-sheet hosting passes a dismiss so DIRECT can drop the sheet and reveal the map.
     var onEngaged: (() -> Void)? = nil
     /// Why the last DIRECT tap did nothing. Shown in the panel rather than swallowed — the emergency
@@ -42,6 +43,14 @@ struct NRSTPanelView: View {
         }
         .onChange(of: model.standby) { _, standby in
             if standby { model.clearNRSTAssessment() } else { Task { await refreshOnce() } }
+        }
+        // Back from the background, where the ranking was dropped. A no-op after a passing `.inactive`.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, model.nrstAssessment == nil { Task { await refreshOnce() } }
+        }
+        // The first fix after that: rank at once, not when the loop next wakes.
+        .onChange(of: model.presentPosition == nil) { _, lost in
+            if !lost { Task { await refreshOnce() } }
         }
         .accessibilityIdentifier("nrst-panel")
     }

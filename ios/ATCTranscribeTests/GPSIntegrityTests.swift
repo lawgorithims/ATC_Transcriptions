@@ -144,16 +144,19 @@ final class GPSIntegrityTests: XCTestCase {
     /// a safety advisory off for the flight, which is never what the tap means.
     func testDismissingOneStateStillLetsAWorseOneThrough() {
         let shows = AppModel.showsIntegrityBanner
-        XCTAssertFalse(shows(.nominal, false, nil), "silent while the fix is good")
-        XCTAssertTrue(shows(.degraded, false, nil))
-        XCTAssertFalse(shows(.degraded, false, .degraded), "acknowledged — stays down")
-        XCTAssertTrue(shows(.unreliable, false, .degraded), "worse than acknowledged — comes back")
-        XCTAssertTrue(shows(.suspect, false, .unreliable), "and worse again")
-        XCTAssertFalse(shows(.degraded, false, .suspect), "improved below what was acknowledged")
-        // Interference is its own verdict and dismissible in one go; the model clears the
-        // acknowledgement as soon as the state falls back under `.degraded`.
-        XCTAssertTrue(shows(.nominal, true, nil))
-        XCTAssertFalse(shows(.nominal, true, .degraded))
+        XCTAssertFalse(shows(.nominal, .none, nil, nil), "silent while the fix is good")
+        XCTAssertTrue(shows(.degraded, .degraded, nil, nil))
+        XCTAssertFalse(shows(.degraded, .degraded, .degraded, .degraded), "acknowledged — stays down")
+        XCTAssertTrue(shows(.unreliable, .degraded, .degraded, .degraded), "worse than acknowledged — comes back")
+        XCTAssertTrue(shows(.suspect, .degraded, .unreliable, .degraded), "and worse again")
+        XCTAssertFalse(shows(.degraded, .degraded, .suspect, .degraded), "improved below what was acknowledged")
+        // Interference is acknowledged on its own; the model clears both acknowledgements as soon as
+        // the state falls back under `.degraded`.
+        XCTAssertTrue(shows(.nominal, .jamming, nil, nil))
+        XCTAssertTrue(shows(.unreliable, .jamming, .unreliable, .degraded), "a cause not yet acknowledged")
+        XCTAssertTrue(shows(.suspect, .spoofing, .suspect, .jamming), "jamming waved away is not spoofing waved away")
+        XCTAssertFalse(shows(.unreliable, .jamming, .unreliable, .jamming))
+        XCTAssertFalse(shows(.unreliable, .jamming, .suspect, .spoofing), "less bad than what was acknowledged")
     }
 
     // MARK: - Spoofing tells

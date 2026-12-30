@@ -100,6 +100,8 @@ enum GPSThreatReason: String, Sendable, CaseIterable {
     case geometryExplainsError          // high PDOP / few satellites genuinely account for the error
     case geometryMarginal               // the sky is only fair; ordinary error cannot be ruled out
     case geometryUnknown                // no almanac — jamming and ordinary degradation are indistinguishable
+    case causeUnknown                   // a good sky, but nothing to show the signal is being denied
+    case preciseLocationOff             // iOS is blurring the position on purpose, at the user's setting
 
     /// Short cockpit-readable phrase for the banner detail line and the log.
     var label: String {
@@ -114,6 +116,8 @@ enum GPSThreatReason: String, Sendable, CaseIterable {
         case .geometryExplainsError:         return "poor satellite geometry"
         case .geometryMarginal:              return "marginal satellite geometry"
         case .geometryUnknown:               return "no almanac — cause unknown"
+        case .causeUnknown:                  return "cause unknown"
+        case .preciseLocationOff:            return "Precise Location is off"
         }
     }
 }
@@ -215,6 +219,9 @@ enum GPSThreatClassifier {
     // MARK: - Cockpit copy
 
     static let nominalAdvisory = "GPS nominal. No action required."
+    /// Where the switch is, in words that hold on every iOS version the app runs on.
+    static let preciseLocationOffAdvisory = "Your position may be miles off. Turn on Precise Location in "
+        + "Settings > Privacy & Security > Location Services > Obelisk."
 
     // MARK: - Entry point
 
@@ -224,9 +231,13 @@ enum GPSThreatClassifier {
     /// downloaded, an expired one, or ownship outside its validity window. That case is not an error and
     /// must not be papered over: without an independent prediction, jamming and an ordinary urban-canyon
     /// dip produce byte-identical evidence, so the verdict falls back to `degraded` and says why.
+    ///
+    /// `otherReceiverHasFix`: a Stratux in the same cockpit has a good fix right now. A jammer would have
+    /// taken both, so the fault is this device's own.
     static func classify(integrity: GPSIntegrityAssessment,
                          predictedDOP: PredictedDOP?,
                          satellitesAboveMask: Int?,
+                         otherReceiverHasFix: Bool = false,
                          now: Date,
                          config: Config = Config()) -> GPSThreatAssessment {
         assert(config.goodPDOP > 0 && config.goodPDOP < config.poorPDOP,
@@ -251,12 +262,18 @@ enum GPSThreatClassifier {
             threat = .spoofing                       // outranks jamming: a spoofer usually jams first
             reasons = spoof
             confidence = spoofConfidence(spoof)
+        } else if integrity.isApproximate {
+            (threat, reasons, confidence) = (.degraded, [.preciseLocationOff], .high)
         } else if accuracyDenied || fixLost {
-            reasons = jammingReasons(geometry: geometry, accuracyDenied: accuracyDenied, fixLost: fixLost,
-                                     integrity: integrity, dop: predictedDOP, config: config)
+            if !otherReceiverHasFix {
+                reasons = jammingReasons(geometry: geometry, accuracyDenied: accuracyDenied, fixLost: fixLost,
+                                         integrity: integrity, dop: predictedDOP, config: config)
+            }
             threat = reasons.isEmpty ? .degraded : .jamming
             if reasons.isEmpty {
-                let why = nonAttribution(geometry)
+                let explained = geometryExplains(accuracyM: integrity.horizontalAccuracyM, dop: predictedDOP,
+                                                 config: config)
+                let why = nonAttribution(geometry, explained: explained)
                 reasons = [why]
                 confidence = degradedConfidence(why, dop: predictedDOP, config: config)
             } else {
@@ -343,6 +360,11 @@ enum GPSThreatClassifier {
     /// The jamming tells — empty unless the sky was GOOD, which is the gate that keeps an urban canyon
     /// from being reported as an attack.
     ///
+    /// ⚠️ A GOOD SKY OVERHEAD IS NOT A GOOD SKY AT THE ANTENNA. The almanac cannot see a roof: an iPad in a
+    /// hangar, a kitchen or a flight bag reports the same coarse accuracy a jammed one does, under the same
+    /// perfect constellation. So two more things are required: the fix is confirmed unusable, not one bad
+    /// reading, and this device had a good fix in flight before it lost it (`isLossInFlight`).
+    ///
     /// A lost fix gets no ratio test: there is no accuracy number to compare once the solution has
     /// stopped arriving, and a receiver that cannot hold a lock while a clean constellation sits
     /// overhead has already said everything the test would have.
@@ -351,7 +373,7 @@ enum GPSThreatClassifier {
                                config: Config) -> [GPSThreatReason] {
         assert(accuracyDenied || fixLost, "called only when the monitor reported a denial symptom")
         assert(config.poorPDOP > config.goodPDOP, "the PDOP bands must be ordered")
-        guard geometry == .good else { return [] }
+        guard geometry == .good, integrity.state >= .unreliable, integrity.isLossInFlight else { return [] }
         var out: [GPSThreatReason] = []
         // Three conditions, all required. The accuracy must actually be BAD (`jammingFloorM`, not just
         // past the caution line); it must be a real measurement — a MISSING accuracy is not evidence of
@@ -366,14 +388,14 @@ enum GPSThreatClassifier {
     }
 
     /// Why we declined to call it interference, phrased as evidence rather than as an absence.
-    static func nonAttribution(_ geometry: GPSGeometryVerdict) -> GPSThreatReason {
+    static func nonAttribution(_ geometry: GPSGeometryVerdict, explained: Bool) -> GPSThreatReason {
         switch geometry {
         case .unknown: return .geometryUnknown
         case .poor:    return .geometryExplainsError
         case .fair:    return .geometryMarginal
-        // Good sky, denial symptom, yet no jamming reason survived: the ratio test found the error
-        // inside what this geometry predicts, so the geometry does explain it after all.
-        case .good:    return .geometryExplainsError
+        // Good sky, denial symptom, yet no jamming reason survived. Either the error is inside what this
+        // geometry predicts, or there was nothing to show the signal was denied rather than blocked.
+        case .good:    return explained ? .geometryExplainsError : .causeUnknown
         }
     }
 
@@ -418,7 +440,7 @@ enum GPSThreatClassifier {
                                    config: Config) -> GPSThreatConfidence {
         assert(config.severeGeometryPDOP > config.poorPDOP, "severe must be worse than poor")
         assert(reason == .geometryExplainsError || reason == .geometryMarginal
-               || reason == .geometryUnknown, "not a non-attribution reason")
+               || reason == .geometryUnknown || reason == .causeUnknown, "not a non-attribution reason")
         guard reason == .geometryExplainsError else { return .low }
         if let d = dop, d.pdop.isFinite, d.pdop > config.severeGeometryPDOP { return .high }
         return .medium
@@ -435,6 +457,7 @@ enum GPSThreatClassifier {
     /// that shouts at routine events is a banner the pilot stops reading.
     static func advisory(for threat: GPSThreat, integrity: GPSIntegrityAssessment) -> String {
         let severe = integrity.state >= .unreliable
+        if integrity.isApproximate, threat == .degraded { return preciseLocationOffAdvisory }
         switch threat {
         case .spoofing:
             return "GPS position may be false. Do not navigate by GPS — cross-check VOR/DME and advise ATC."
