@@ -18,7 +18,8 @@ enum GlobeOverlay {
 
     /// The engine clips each line and fill to its tile, but at the tile's FLAT place, so without a margin whole bands of a
     /// shape vanish away from the middle of the screen. With one tile of extra shape on every side, what belongs in the band
-    /// is there to draw. 512 is a whole tile; at 512 the engine's 16-bit line positions overflow.
+    /// is there to draw. 512 is a whole tile; at 512 the engine's 16-bit line positions overflow. One tile is not always
+    /// enough: see `Banded`.
     static let tileMargin = 508
 
     static func source(_ id: String, shape: MLNShape? = nil) -> MLNShapeSource {
@@ -39,6 +40,73 @@ enum GlobeOverlay {
     static func closed(_ ring: [CLLocationCoordinate2D]) -> [CLLocationCoordinate2D] {
         guard let a = ring.first, let b = ring.last, ring.count >= 3 else { return ring }
         return a.latitude == b.latitude && a.longitude == b.longitude ? ring : ring + [a]
+    }
+
+    // MARK: zoom bands
+
+    /// A stretch of zoom with a source of its own, whose tiles go no deeper than `deepest`.
+    struct Band: Equatable {
+        let suffix: String, from: Double, to: Double, deepest: Int?
+        /// Could something made for zoom levels `zmin ..< zmax` show here?
+        func shows(zmin: Int, zmax: Int) -> Bool { Double(zmin) < to && Double(zmax) > from }
+    }
+
+    /// At zoom 11 and below the flat place is up to 1/cos(latitude) further out: 920 points at the side of a 13-inch iPad at
+    /// Fairbanks, where one tile just above a whole zoom is 512. So bands of a TFR were missing there, each closed off with a
+    /// red edge that does not exist. These sources stop at coarser tiles, which are 1,500 points or more on the screen, and
+    /// the margin with them: enough to latitude 71. Coarser still, and lines would be drawn some points off.
+    /// The edges keep clear of whole zooms, where the app parks its camera. The first keeps the plain names.
+    static let bands = [Band(suffix: "", from: 11.5, to: .infinity, deepest: nil),
+                        Band(suffix: "@10", from: 10.6, to: 11.5, deepest: 9), Band(suffix: "@8", from: 8.6, to: 10.6, deepest: 7),
+                        Band(suffix: "@6", from: 6.6, to: 8.6, deepest: 5), Band(suffix: "@5", from: 5.1, to: 6.6, deepest: 3),
+                        Band(suffix: "@0", from: 0, to: 5.1, deepest: 2)]
+    /// A band gets its tiles ready this far outside its edges, so that nothing blinks when a zoom crosses one.
+    static let bandLead = 0.4
+
+    static func names(_ id: String) -> [String] { bands.map { id + $0.suffix } }
+
+    /// One line or fill source and its layers, made once for each band. On the flat map there is one, for every zoom.
+    /// Reach them with `MLNStyle.lines`, `fills` and `setShapes`, which take the plain name.
+    struct Banded {
+        let style: MLNStyle
+        private let parts: [(band: Band, source: MLNShapeSource)]
+        private let split: Bool, from: Double
+
+        init(_ id: String, in style: MLNStyle, onGlobe: Bool, from: Double = 0) {
+            self.style = style; self.from = from; split = onGlobe
+            parts = GlobeOverlay.bands.filter { onGlobe ? $0.to > from : $0.deepest == nil }.map { b in
+                var o: [MLNShapeSourceOption: Any] = [.buffer: NSNumber(value: tileMargin)]
+                if let d = b.deepest { o[.maximumZoomLevel] = NSNumber(value: d) }
+                return (b, MLNShapeSource(identifier: id + b.suffix, shape: nil, options: o))
+            }
+            for (b, src) in parts {                                                             // bounded by `bands`
+                style.addSource(src)
+                guard split else { continue }
+                let ready = MLNLineStyleLayer(identifier: src.identifier + "-ready", source: src)   // draws nothing; loads the tiles
+                ready.predicate = NSPredicate(format: "nothing == 'here'")   // no shape has it; the engine refuses a plain false
+                ready.lineOpacity = NSExpression(forConstantValue: 0)
+                limit(ready, b.from - bandLead, b.to + bandLead)
+                style.addLayer(ready)
+            }
+        }
+
+        private func limit(_ l: MLNStyleLayer, _ lo: Double, _ hi: Double) {
+            let low = split ? max(lo, from) : from
+            if low > 0 { l.minimumZoomLevel = Float(low) }
+            if split, hi.isFinite { l.maximumZoomLevel = Float(hi).nextDown }     // the engine counts both ends in
+        }
+        func line(_ id: String, _ set: (MLNLineStyleLayer) -> Void) {
+            for (b, src) in parts {
+                let l = MLNLineStyleLayer(identifier: id + b.suffix, source: src)
+                set(l); limit(l, b.from, b.to); style.addLayer(l)
+            }
+        }
+        func fill(_ id: String, _ set: (MLNFillStyleLayer) -> Void) {
+            for (b, src) in parts {
+                let l = GlobeOverlay.fill(id + b.suffix, source: src)
+                set(l); limit(l, b.from, b.to); style.addLayer(l)
+            }
+        }
     }
 
     // MARK: zoom levels
@@ -146,9 +214,9 @@ enum GlobeOverlay {
     }
 
     /// One feature for each zoom level, carrying `attributes`.
-    static func dashFeatures(_ lines: [[CLLocationCoordinate2D]], on: Double, off: Double,
+    static func dashFeatures(_ lines: [[CLLocationCoordinate2D]], on: Double, off: Double, maxPieces: Int = 3_000,
                              attributes: [String: Any] = [:]) -> [MLNShape & MLNFeature] {
-        dashes(lines, on: on, off: off).map { set in
+        dashes(lines, on: on, off: off, maxPieces: maxPieces).map { set in
             let parts = set.pieces.map { p -> MLNPolyline in var c = p; return MLNPolyline(coordinates: &c, count: UInt(c.count)) }
             let f = MLNMultiPolylineFeature(polylines: parts)
             f.attributes = attributes.merging(["zmin": set.zmin, "zmax": set.zmax]) { $1 }
@@ -157,21 +225,24 @@ enum GlobeOverlay {
     }
 
     /// `line` moved onto `route` as it is drawn. The route is drawn straight on the chart between its fixes, and a point part
-    /// way along a leg is worked out on the great circle, which bows nearly a mile away from that on a 200 NM leg. A point
-    /// further than `reach` (of web-mercator; about 0.7 degrees of longitude) belongs to some other route and is left alone.
-    static func snapped(_ line: [CLLocationCoordinate2D], to route: [CLLocationCoordinate2D], reach: Double = 0.002) -> [CLLocationCoordinate2D] {
-        let t = Track(route)
-        guard t.pts.count >= 2 else { return line }
+    /// way along a leg is worked out on the great circle, which bows away from that: nearly a mile on a 200 NM leg, 60 on a
+    /// 1,400 NM one. So a point goes to the leg that it makes hardly any longer, and one that fits no leg is left alone.
+    static func snapped(_ line: [CLLocationCoordinate2D], to route: [CLLocationCoordinate2D]) -> [CLLocationCoordinate2D] {
+        let fixes = route.filter { $0.latitude.isFinite && $0.longitude.isFinite }
+        guard fixes.count >= 2 else { return line }
+        func at(_ c: CLLocationCoordinate2D) -> Coord { Coord(lat: c.latitude, lon: c.longitude) }
+        let legs = zip(fixes, fixes.dropFirst()).map { (a: $0, b: $1, nm: Geo.nmBetween(at($0), at($1)), track: Track([$0, $1])) }
         return line.map { c in
             guard let p = Track([c]).pts.first else { return c }
-            var best = reach, at: CGPoint?
-            for (a, b) in zip(t.pts, t.pts.dropFirst()) {                                        // bounded by the route's fixes
-                let dx = Double(b.x - a.x), dy = Double(b.y - a.y)
+            var best = Double.infinity, spot: CGPoint?
+            for l in legs where l.track.pts.count == 2 {                                         // bounded by the route's fixes
+                let extra = Geo.nmBetween(at(l.a), at(c)) + Geo.nmBetween(at(c), at(l.b)) - l.nm
+                guard extra < best, extra <= max(0.1, l.nm * 0.002) else { continue }
+                let a = l.track.pts[0], b = l.track.pts[1], dx = Double(b.x - a.x), dy = Double(b.y - a.y)
                 let u = min(max((Double(p.x - a.x) * dx + Double(p.y - a.y) * dy) / (dx * dx + dy * dy), 0), 1)
-                let q = CGPoint(x: Double(a.x) + u * dx, y: Double(a.y) + u * dy), d = Double(hypot(p.x - q.x, p.y - q.y))
-                if d < best { best = d; at = q }
+                best = extra; spot = CGPoint(x: Double(a.x) + u * dx, y: Double(a.y) + u * dy)
             }
-            return at.map(Track.coordinate) ?? c
+            return spot.map(Track.coordinate) ?? c
         }
     }
 
@@ -292,6 +363,26 @@ enum GlobeOverlay {
             }
         }
         return bad
+    }
+}
+
+extension MLNStyle {
+    /// Every band's copy of a layer that `GlobeOverlay.Banded` made.
+    func lines(_ id: String) -> [MLNLineStyleLayer] { GlobeOverlay.names(id).compactMap { layer(withIdentifier: $0) as? MLNLineStyleLayer } }
+    func fills(_ id: String) -> [MLNFillStyleLayer] { GlobeOverlay.names(id).compactMap { layer(withIdentifier: $0) as? MLNFillStyleLayer } }
+
+    /// Hands `shapes` to every band of a source; dashes only to the bands whose zoom levels they are for. Does nothing on the
+    /// bare style the map starts with, which has no sources yet: everything is applied again when ours has loaded.
+    func setShapes(_ shapes: [MLNShape], on id: String) {
+        let split = GlobeOverlay.bands.dropFirst().contains { source(withIdentifier: id + $0.suffix) != nil }   // not on the flat map
+        for b in GlobeOverlay.bands {
+            guard let src = source(withIdentifier: id + b.suffix) as? MLNShapeSource else { continue }
+            let mine = !split ? shapes : shapes.filter { s in
+                guard let at = (s as? MLNFeature)?.attributes, let lo = at["zmin"] as? Int, let hi = at["zmax"] as? Int else { return true }
+                return b.shows(zmin: lo, zmax: hi)
+            }
+            src.shape = mine.isEmpty ? nil : MLNShapeCollectionFeature(shapes: mine)
+        }
     }
 }
 

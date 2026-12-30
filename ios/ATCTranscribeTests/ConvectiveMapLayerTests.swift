@@ -484,6 +484,15 @@ final class MapLibreStormFeatureTests: XCTestCase {
         XCTAssertGreaterThan(f.arrows.filter { $0 is MLNMultiPolylineFeature }.count, 3, "the shaft is dashed at every zoom")
     }
 
+    func testADozenDerivedArrowsStayCheap() {
+        // Made again every 2 NM on the main thread. They were 52,000 pieces and a third of a second.
+        let cells = (0..<12).map { cell(id: "R\($0)", polygon: square, source: .radar) }
+        let f = MapLibreChartView.Coordinator.stormFeatures(cells, threatIDs: [], at: t0)
+        let sets = f.arrows.compactMap { $0 as? MLNMultiPolylineFeature }
+        XCTAssertLessThan(sets.reduce(0) { $0 + $1.polylines.count }, 6_000)
+        XCTAssertGreaterThan(sets.map(\.polylines.count).max() ?? 0, 60, "still dashed when zoomed in")
+    }
+
     func testASquallLineBecomesALineFeatureAndASolidCellAPolygon() {
         let f = MapLibreChartView.Coordinator.stormFeatures(
             [cell(id: "LINE", polygon: [Coord(lat: 0, lon: 1), Coord(lat: 0, lon: 2)]),

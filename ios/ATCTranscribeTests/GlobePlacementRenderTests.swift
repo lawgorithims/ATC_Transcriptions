@@ -12,7 +12,8 @@ import MapLibre
 @MainActor
 final class GlobePlacementRenderTests: XCTestCase {
 
-    private static let size = CGSize(width: 1024, height: 1366)          // iPad 13
+    private static let upright = CGSize(width: 1024, height: 1366)       // iPad 13
+    private static var size = upright
     private var center = CLLocationCoordinate2D(latitude: 41.6, longitude: -77.4)
     private var window: UIWindow?
     private var coordinator: MapLibreChartView.Coordinator?
@@ -20,6 +21,7 @@ final class GlobePlacementRenderTests: XCTestCase {
     override func tearDown() async throws {
         coordinator?.teardown(); coordinator = nil
         window?.isHidden = true; window = nil
+        Self.size = Self.upright
     }
 
     // MARK: the right place
@@ -163,7 +165,8 @@ final class GlobePlacementRenderTests: XCTestCase {
     }
 
     /// The pixels a layer painted: different while it is hidden, and the same again after. A chart that arrives meanwhile is not.
-    private func ink(of ids: [String], map: MLNMapView) async throws -> [CGPoint] {
+    private func ink(of plain: [String], map: MLNMapView) async throws -> [CGPoint] {
+        let ids = plain.flatMap(GlobeOverlay.names)
         let shown = try picture()
         for id in ids { map.style?.layer(withIdentifier: id)?.isVisible = false }
         try await pause(0.7)
@@ -230,7 +233,7 @@ final class GlobePlacementRenderTests: XCTestCase {
     func testEveryOverlayIsDrawnWhereItBelongs() async throws {
         let env = ProcessInfo.processInfo.environment, shots = env["GLOBE_SHOTS"]
         let zooms = env["GLOBE_ZOOMS"].map { $0.split(separator: ",").compactMap { Double($0) } }
-            ?? (shots == nil ? [8.3] : [6, 8, 10, 11.5, 12.5])
+            ?? (shots == nil ? [8.3] : [4.4, 6, 6.7, 8, 8.5, 10, 10.55, 11.4, 11.5, 12.5])
         let map = try await startMap(), c = try XCTUnwrap(coordinator)
         XCTAssertEqual(GlobeOverlay.flatDrawn(try XCTUnwrap(map.style).layers), [], "these are drawn at the flat-map place")
         for l in try XCTUnwrap(map.style).layers where l is MLNLineStyleLayer || l is MLNFillStyleLayer {
@@ -289,6 +292,135 @@ final class GlobePlacementRenderTests: XCTestCase {
             try await pause(1.5)
             try await check("airway names", ["airways-label"], airways, astray: 14, covered: 0)
         }
+    }
+
+    /// A TFR as big as the screen, in Alaska: every part of it is drawn, and no edge that it does not have. The flat place is
+    /// more than twice as far out there. `GLOBE_SHOTS` runs every size and zoom.
+    func testNothingIsCutOffInAlaska() async throws {
+        let shots = ProcessInfo.processInfo.environment["GLOBE_SHOTS"]
+        let fairbanks = CLLocationCoordinate2D(latitude: 64.8, longitude: -147.9), anchorage = CLLocationCoordinate2D(latitude: 61.2, longitude: -149.9)
+        let wide = CGSize(width: 1366, height: 1024), eleven = CGSize(width: 1194, height: 834)
+        var cases: [(String, CLLocationCoordinate2D, CGSize, Double)] = [("fairbanks", fairbanks, wide, 8), ("anchorage", anchorage, Self.upright, 10)]
+        if shots != nil {
+            cases += [("anchorage", anchorage, wide, 8), ("anchorage", anchorage, Self.upright, 8), ("fairbanks", fairbanks, Self.upright, 9), ("fairbanks", fairbanks, eleven, 8),
+                      ("juneau", .init(latitude: 58.4, longitude: -134.6), wide, 8), ("seattle", .init(latitude: 47.5, longitude: -122.3), wide, 8),
+                      ("utqiagvik", .init(latitude: 71.3, longitude: -156.8), wide, 8.65)]
+            cases += [5, 6.55, 6.65, 7, 11, 11.45, 11.55].map { ("fairbanks", fairbanks, wide, $0) }
+        }
+        for (name, mid, size, z) in cases {
+            coordinator?.teardown(); window?.isHidden = true
+            Self.size = size; center = mid
+            let map = try await startMap(), c = try XCTUnwrap(coordinator)
+            let x = Double(size.width) / 2 - 12, y = Double(size.height) / 2 - 12
+            let ring = [place(-x, -y, zoom: z), place(x, -y, zoom: z), place(x, y, zoom: z), place(-x, y, zoom: z)]
+            var s = Scene()
+            s.tfrs = [TFR(id: "T", type: .hazards, title: "test", polygon: ring.map(coord), floorFt: 0, ceilingFt: 8000)]
+            apply(s, to: c)
+            map.setCenter(center, zoomLevel: z, animated: false)
+            try await pause(4); try await settle()
+            if let shots { try picture().image.pngData()?.write(to: URL(fileURLWithPath: "\(shots)/\(name)-\(Int(size.width))-z\(z).png")) }
+            let edge = screenLine(ring + [ring[0]], zoom: z)
+            let path = CGMutablePath(); path.addLines(between: edge); path.closeSubpath()
+            let got = Set(try await ink(of: ["tfr-fill"], map: map).map { index($0) })
+            var want = 0, have = 0
+            for y in stride(from: 8, to: Int(size.height) - 8, by: 2) { for x in stride(from: 8, to: Int(size.width) - 8, by: 2)
+                where path.contains(CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)) {
+                want += 1; have += got.contains(y * Int(size.width) + x) ? 1 : 0
+            } }
+            let f = fit(try await ink(of: ["tfr-outline"], map: map), to: edge), filled = Double(have) / Double(max(want, 1))
+            print(String(format: "GLOBE %@ %.0fx%.0f z%.2f filled %.1f%% outline covered %.0f%% astray %.1f", name, size.width, size.height, z, filled * 100, f.covered * 100, f.astray))
+            XCTAssertGreaterThan(filled, 0.98, "part of a TFR is missing: \(name) zoom \(z)")
+            XCTAssertGreaterThan(f.covered, 0.98, "part of its edge is missing: \(name) zoom \(z)")
+            XCTAssertLessThan(f.astray, 4, "an edge is drawn that does not exist: \(name) zoom \(z)")
+        }
+    }
+
+    /// At launch the feeds can be quicker than the map. What comes before its style must not stop the app, nor be lost.
+    func testATFRThatComesBeforeTheMapIsReadyIsDrawnLater() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let w = UIWindow(windowScene: scene); w.frame = CGRect(origin: .zero, size: Self.size)
+        w.rootViewController = UIViewController(); w.isHidden = false; window = w
+        let c = MapLibreChartView.Coordinator(store: ChartStore(library: ChartLibrary.shared), routeCoords: [])
+        c.globeProjection = true; coordinator = c
+        c.mount(in: try XCTUnwrap(w.rootViewController?.view), initialCenter: nil, routeFirst: nil)
+        var s = Scene()
+        s.tfrs = [TFR(id: "T", type: .hazards, title: "test", polygon: [Coord(lat: 41, lon: -78), Coord(lat: 41, lon: -77), Coord(lat: 42, lon: -77)], floorFt: 0, ceilingFt: 8000)]
+        for _ in 0..<1_000 where c.map?.style?.layer(withIdentifier: "ownship-sym") == nil {
+            apply(s, to: c)
+            try await pause(0.005)
+        }
+        let map = try XCTUnwrap(c.map)
+        // The bare style has no such source, and is gone too soon to catch here. A debug check on it once stopped the app at launch.
+        map.style?.setShapes([MLNPointFeature()], on: "not-there-yet")
+        map.setCenter(.init(latitude: 41.4, longitude: -77.4), zoomLevel: 8, animated: false)
+        try await pause(3); try await settle()
+        let red = try await ink(of: ["tfr-fill"], map: map).count
+        XCTAssertGreaterThan(red, 5_000, "the TFR was lost")
+    }
+
+    /// Each stretch of zoom has a source of its own. A zoom that crosses from one to the next must not lose the TFR on the way.
+    func testATFRDoesNotBlinkWhenAZoomChangesBand() async throws {
+        let map = try await startMap(), c = try XCTUnwrap(coordinator)
+        center = .init(latitude: 41.6, longitude: -77.4)
+        for z in GlobeOverlay.bands.map({ Float($0.from) }) + [7, 8, 9.99] {   // twice would be twice as dark
+            let on = GlobeOverlay.names("tfr-fill").compactMap { map.style?.layer(withIdentifier: $0) }.filter { $0.minimumZoomLevel <= z && $0.maximumZoomLevel >= z }
+            XCTAssertEqual(on.count, 1, "zoom \(z) is drawn by \(on.map(\.identifier))")
+        }
+        XCTAssertLessThan(try XCTUnwrap(map.style).layers.count, 230, "near the limit the raster theme asserts")
+        for edge in GlobeOverlay.bands.map(\.from) where edge > 5 { for (from, to) in [(edge - 0.05, edge + 0.05), (edge + 0.05, edge - 0.05)] {
+            var s = Scene()
+            let ring = [place(-300, -300, zoom: edge), place(300, -300, zoom: edge), place(300, 300, zoom: edge), place(-300, 300, zoom: edge)]
+            s.tfrs = [TFR(id: "T\(edge)", type: .hazards, title: "test", polygon: ring.map(coord), floorFt: 0, ceilingFt: 8000)]
+            apply(s, to: c)
+            map.setCenter(center, zoomLevel: from, animated: false)
+            try await pause(3); try await settle()
+            map.setCenter(center, zoomLevel: to, animated: false)
+            try await pause(0.05)
+            let first = try picture()
+            try await settle()
+            let rest = try picture()
+            for id in GlobeOverlay.names("tfr-fill") { map.style?.layer(withIdentifier: id)?.isVisible = false }
+            try await pause(0.7)
+            let bare = try picture()
+            for id in GlobeOverlay.names("tfr-fill") { map.style?.layer(withIdentifier: id)?.isVisible = true }
+            func apart(_ a: Picture, _ b: Picture) -> Double {              // over a patch well inside the TFR
+                var sum = 0, n = 0
+                for y in stride(from: 483, to: 883, by: 3) { for x in stride(from: 312, to: 712, by: 3) { for k in 0..<3 {
+                    let i = (y * a.w + x) * 4 + k; sum += abs(Int(a.px[i]) - Int(b.px[i])); n += 1
+                } } }
+                return Double(sum) / Double(n)
+            }
+            let off = apart(first, rest), fill = apart(rest, bare)
+            print(String(format: "GLOBE band %.2f to %.2f: just after %.1f from the settled picture; without its fill %.1f", from, to, off, fill))
+            XCTAssertGreaterThan(fill, 10, "the fill is not there at all")
+            XCTAssertLessThan(off, fill / 2, "the TFR went out while the zoom crossed \(edge)")
+        } }
+    }
+
+    /// What the main thread pays each time the storms, airways and TFRs are handed to the map.
+    func testHandingOverTheOverlaysIsCheap() async throws {
+        let map = try await startMap(), c = try XCTUnwrap(coordinator), style = try XCTUnwrap(map.style)
+        map.setCenter(center, zoomLevel: 8, animated: false)
+        try await pause(3)
+        func ms(_ work: () -> Void) -> Double { let t = CACurrentMediaTime(); work(); return (CACurrentMediaTime() - t) * 1000 }
+        c.inStormCells = (0..<12).map { i in                                // as many as the radar gives
+            let a = 41.1 + Double(i % 4) * 0.3, o = -77.9 + Double(i / 4) * 0.4
+            let p = [(a, o), (a, o + 0.2), (a + 0.2, o + 0.2), (a + 0.2, o)].map { Coord(lat: $0.0, lon: $0.1) }
+            var k = ConvectiveCell(id: "C\(i)", label: "Radar", polygon: p, topsFtMSL: 36_500, baseFtMSL: nil, observedAt: Self.now,
+                                   validUntil: Self.now.addingTimeInterval(1_800), severity: nil, movingFromDeg: 255, motionKt: 45)
+            k.source = .radar
+            return k
+        }
+        var storms: [Double] = []
+        for r in 0..<5 { c.inStormAt = Self.now.addingTimeInterval(Double(r) * 48); storms.append(ms { c.updateStormCells(on: map) }); try await pause(0.5) }
+        let box = BBox(minLat: 40, minLon: -79.5, maxLat: 43.2, maxLon: -75.3)
+        let awy = MapLibreChartView.Coordinator.airwayFeatures(box, want: true, zoom: 8), asp = MapLibreChartView.Coordinator.airspaceFeatures(box, want: true, labels: false).polys
+        let lines = (0..<3).map { _ in ms { style.setShapes(awy.lines, on: "airways") } }
+        let names = (0..<3).map { _ in ms { (style.source(withIdentifier: "airways-labels") as? MLNShapeSource)?.shape = MLNShapeCollectionFeature(shapes: awy.names) } }
+        let areas = (0..<3).map { _ in ms { style.setShapes(asp, on: "airspace") } }
+        func list(_ t: [Double]) -> String { t.map { String(format: "%.1f", $0) }.joined(separator: " ") }
+        print("GLOBE cost ms: storms \(list(storms)) | \(awy.lines.count) airways \(list(lines)) | \(awy.names.count) names \(list(names)) | \(asp.count) airspaces \(list(areas))")
+        XCTAssertLessThan(try XCTUnwrap(storms.min()), 100, "the storms hold up the main thread")
     }
 
     /// A fill has to reach its whole area and nothing outside it.

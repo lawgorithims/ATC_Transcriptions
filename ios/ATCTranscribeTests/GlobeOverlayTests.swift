@@ -81,6 +81,48 @@ final class GlobeOverlayTests: XCTestCase {
         XCTAssertEqual(elsewhere[0].latitude, 45); XCTAssertEqual(elsewhere[0].longitude, -90)
     }
 
+    func testGlideGapsLieOnTheRouteOnALongLegToo() {
+        for (a, b) in [(Coord(lat: 39.86, lon: -104.67), Coord(lat: 40.85, lon: -74.06)),                      // KDEN KTEB, 1,395 NM
+                       (Coord(lat: 61.17, lon: -150), Coord(lat: 47.45, lon: -122.3)), (Coord(lat: 40.79, lon: -111.98), Coord(lat: 41.98, lon: -87.9))] {
+            let route = [C(latitude: a.lat - 1, longitude: a.lon - 1), C(latitude: a.lat, longitude: a.lon), C(latitude: b.lat, longitude: b.lon)]
+            let t = GlobeOverlay.Track(Array(route.dropFirst()))
+            let gap = stride(from: 0.05, through: 0.95, by: 0.05).map { f -> C in let c = Geo.interpolate(a, b, fraction: f); return C(latitude: c.lat, longitude: c.lon) }
+            XCTAssertGreaterThan(gap.map { off($0, t) }.max()!, 0.002, "further off than the old limit")
+            let on = GlobeOverlay.snapped(gap, to: route)
+            for c in on { XCTAssertLessThan(off(c, t), 1e-9) }
+            XCTAssertEqual(on.map(\.longitude), on.map(\.longitude).sorted(), "the gap runs back on itself")
+        }
+    }
+
+    // MARK: bands
+
+    func testEveryZoomIsInOneBand() {
+        for z in stride(from: 0.0, through: 22, by: 0.05) { XCTAssertEqual(GlobeOverlay.bands.filter { $0.from <= z && z < $0.to }.count, 1, "zoom \(z)") }
+        XCTAssertEqual(GlobeOverlay.bands[0].suffix, "", "other layers are put in below the plain name")
+        for b in GlobeOverlay.bands.dropFirst() { XCTAssertNotEqual(b.from.rounded(), b.from == 0 ? -1 : b.from, "the app parks on whole zooms") }
+    }
+
+    /// The margin reaches everything that belongs on the screen, as far north as the United States goes, and no corner moves by
+    /// more than a point. With one source for every zoom, Fairbanks at zoom 8 fails the first by 400 points.
+    func testTheMarginReachesTheSideOfTheScreenInAlaska() {
+        for z in stride(from: 4.5, to: 12, by: 0.05) { for lat in [39.0, 61.2, 64.8, 71] {
+            let band = GlobeOverlay.bands.first { $0.from <= z && z < $0.to }!, size = CGSize(width: 1366, height: 1024)
+            let tile = pow(2, z - min(floor(z), Double(band.deepest ?? 18))), center = C(latitude: lat, longitude: -150)
+            var c = center                                                    // walk east to the side of the screen
+            while GlobePlacementRenderTests.truth(c, center: center, zoom: z, size: size).x < size.width, c.longitude < -60 { c.longitude += 0.01 }
+            let flat = (c.longitude - center.longitude) / 360 * 512 * pow(2, z)
+            XCTAssertLessThan(flat - 683, Double(GlobeOverlay.tileMargin) * tile, "zoom \(z) latitude \(lat)")
+            XCTAssertLessThanOrEqual(tile / 16 / 2, 1, "zoom \(z): a corner is rounded by more than a point")
+        } }
+    }
+
+    func testABandGetsOnlyTheDashesItCanShow() {
+        for b in GlobeOverlay.bands { for z in stride(from: b.from, to: min(b.to, 20), by: 0.25) {
+            XCTAssertTrue(b.shows(zmin: Int(z), zmax: Int(z) + 1), "\(b.suffix) \(z)")
+        } }
+        XCTAssertFalse(GlobeOverlay.bands[0].shows(zmin: 3, zmax: 4)); XCTAssertFalse(GlobeOverlay.bands[1].shows(zmin: 12, zmax: 99))
+    }
+
     // MARK: names
 
     private let everywhere = BBox(minLat: -90, minLon: -180, maxLat: 90, maxLon: 180)
