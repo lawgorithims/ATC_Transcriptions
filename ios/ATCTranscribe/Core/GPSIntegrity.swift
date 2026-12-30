@@ -287,13 +287,21 @@ final class GPSIntegrityMonitor {
         return []
     }
 
-    /// Remember whether the latest usable fix had the aircraft flying. A coarse fix says nothing either
-    /// way; a usable one that is slow, has no speed, or came from an external receiver says no.
+    /// Remember whether the latest usable fix had the aircraft flying. One that measured a slow speed, or came
+    /// from an external receiver, says no. A coarse fix, or one that could not measure the speed, says nothing
+    /// either way: a signal that is being jammed fades through fixes like that. After a gap such a fix does clear
+    /// it, since the aircraft may have landed in the meantime.
     private func noteFlying(_ fix: DeviceFix) {
         guard fix.horizontalAccuracyM <= config.unusableAccuracyM else { return }
-        let speedKnown = (fix.speedAccuracyMps ?? 0) <= config.speedAccuracyLimitMps
-        let flying = !fix.isFromAccessory && speedKnown && (fix.groundSpeedMps ?? 0) >= config.flyingSpeedMps
-        lastFlyingFixAt = flying ? fix.timestamp : nil
+        guard !fix.isFromAccessory else { lastFlyingFixAt = nil; return }
+        if let speed = fix.groundSpeedMps {
+            let error = fix.speedAccuracyMps ?? 0
+            let known = error <= config.speedAccuracyLimitMps
+            if known, speed >= config.flyingSpeedMps { lastFlyingFixAt = fix.timestamp; return }
+            if known || speed + error < config.flyingSpeedMps { lastFlyingFixAt = nil; return }
+        }
+        guard let prev = history.last,
+              fix.timestamp.timeIntervalSince(prev.timestamp) <= config.maxPairGapS else { lastFlyingFixAt = nil; return }
     }
 
     private func isLossInFlight(now: Date) -> Bool {
