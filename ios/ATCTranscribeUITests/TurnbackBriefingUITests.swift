@@ -97,6 +97,8 @@ final class TurnbackBriefingUITests: XCTestCase {
         turnback.tap()
         turnback.typeText("1000")
         el("aircraft-save").tap()
+        // With the iPad's floating number pad up, the first tap outside it only closes the pad.
+        if !turnback.waitForNonExistence(timeout: 3) { el("aircraft-save").tap() }
         XCTAssertTrue(prompt.waitForNonExistence(timeout: 10), "the prompt outlived the number it asked for")
 
         // 4. BRIEF carries the pilot's number, and the briefing converts it to the altimeter.

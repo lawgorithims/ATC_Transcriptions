@@ -18,7 +18,12 @@ final class FAAChartFallbackUITests: XCTestCase {
         a.name = name; a.lifetime = .keepAlways; add(a)
     }
     private func scroll(_ app: XCUIApplication, to e: XCUIElement) {
-        for _ in 0..<25 where !(e.exists && e.isHittable) { app.swipeUp(velocity: .slow) }
+        // By position, not `isHittable`: that query can fail the test outright on a label it finds no tap point for.
+        let window = app.windows.firstMatch.frame
+        let visible = window.insetBy(dx: 0, dy: window.height * 0.27)      // the settings sheet, less its title bar
+        for _ in 0..<25 where !(e.exists && visible.contains(CGPoint(x: e.frame.midX, y: e.frame.midY))) {
+            app.swipeUp(velocity: .slow)
+        }
     }
 
     func testBuildsAChartFromTheFAAWhenTheServerIsGone() {
