@@ -751,9 +751,8 @@ struct DownloadsView: View {
             ForEach(NavDataUpdate.Dataset.allCases, id: \.rawValue) { d in
                 let serving = NavDataUpdate.activeURL(d).map { NavDataUpdate.meta($0) } ?? [:]
                 let update = updates.first { $0.dataset == d }?.entry
-                // The live update state wins; the pre-load state is what the row says when there is
-                // no update to offer, so a staged cycle is visible rather than silent.
-                let state = navLibrary.states[d.rawValue] ?? navLibrary.staging[d.rawValue]
+                let state = Self.navRowState(live: navLibrary.states[d.rawValue], preload: navLibrary.staging[d.rawValue],
+                                             hasUpdate: update != nil)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Label(d.displayName,
@@ -808,6 +807,13 @@ struct DownloadsView: View {
                  + "from the FAA when you ask. A new cycle is only offered once it has taken effect; the FAA "
                  + "publishes them weeks early.")
         }
+    }
+
+    /// The live update state wins. The pre-load state is what the row says when there is no update to offer, so a
+    /// staged cycle is visible rather than silent, and never hides that the data in use has been corrected.
+    nonisolated static func navRowState(live: NavDataLibrary.State?, preload: NavDataLibrary.State?,
+                                        hasUpdate: Bool) -> NavDataLibrary.State? {
+        live ?? (hasUpdate ? nil : preload)
     }
 
     @ViewBuilder

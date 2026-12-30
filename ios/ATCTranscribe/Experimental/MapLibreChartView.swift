@@ -1938,8 +1938,8 @@ struct MapLibreChartView: UIViewRepresentable {
             let slide = bandSlide()
             let sig = bands.map { "\($0.classification.rawValue):\($0.rings.count)" }
                            .joined(separator: "|")
-                + String(format: "|%.4f,%.4f|%.5f,%.5f", bands.first?.rings.first?.first?.lat ?? 0,
-                         bands.first?.rings.first?.first?.lon ?? 0, slide.dLat, slide.dLon)
+                + String(format: "|%.4f,%.4f|%.5f,%.5f", bands.first?.rings.first?.first?.lat ?? 0.0,
+                         bands.first?.rings.first?.first?.lon ?? 0.0, slide.dLat, slide.dLon)
             guard sig != appliedLZEnergySig else { return }
             appliedLZEnergySig = sig
             guard !bands.isEmpty else { src.shape = nil; onLZEnergyRendered?(0); return }

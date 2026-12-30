@@ -270,7 +270,14 @@ struct ConsoleView: View {
         } else {
             VStack(spacing: 0) {
                 TopBar()
-                if warningsFirst { stormBanner; positionBanners }
+                if warningsFirst {
+                    stormBanner
+                    positionBanners
+                    // MISSED and the question it asks come before anything that can be tall. The question is
+                    // under the strip, so that it does not push MISSED out from under the finger.
+                    if let appr = model.activeApproach { activeApproachStrip(appr) }
+                    if let sug = model.efbSuggestion { efbSuggestionBanner(sug) }
+                }
                 // The Input strip (source picker + setup) is the one genuinely bar-shaped control; it stays
                 // as a toggleable strip under the top bar. Everything else is now a floating widget.
                 //
@@ -291,7 +298,7 @@ struct ConsoleView: View {
                 }
                 if model.showFlightPlanBar { FlightPlanBar().transition(Self.barTransition) }
                 if let appr = model.activeApproach {
-                    activeApproachStrip(appr)
+                    // The strip itself is at the top (see `warningsFirst`).
                     // The re-join chooser sits on its OWN row, below the strip and deliberately not
                     // beside MISSED: changing the entry rewrites the route, and a control that does
                     // that has no business one thumb-width from the go-around button.
@@ -323,7 +330,7 @@ struct ConsoleView: View {
                 // one advisory in this stack with a deadline on it.
                 if !warningsFirst { stormBanner }
                 rainBanner
-                if let sug = model.efbSuggestion { efbSuggestionBanner(sug) }
+                if !warningsFirst, let sug = model.efbSuggestion { efbSuggestionBanner(sug) }
                 fireBanner
                 if !warningsFirst { positionBanners }
             }
@@ -340,9 +347,10 @@ struct ConsoleView: View {
         }
     }
 
-    /// On a phone, either way up, an active approach alone can fill the screen: its brief, radio list, missed
-    /// sequence and profile. The warnings go above it there, or the end of this stack is off the screen.
-    private var warningsFirst: Bool { hSize != .regular || vSize == .compact }
+    /// An active approach alone can fill the screen: its brief, radio list, missed sequence and profile. On a phone,
+    /// either way up, and on an iPad held sideways at a large airport. The warnings, MISSED and any question
+    /// waiting for an answer go above all that, or they are off the screen.
+    private var warningsFirst: Bool { hSize != .regular || vSize == .compact || model.activeApproach != nil }
 
     @ViewBuilder private var stormBanner: some View {
         if !model.convectiveThreats.isEmpty {

@@ -96,7 +96,9 @@ enum ATCCommandParser {
     ]
     // A retraction/self-correction word ANYWHERE makes every single procedure match unreliable (the
     // controller is changing or cancelling what they said), so its presence forces an abstain.
-    private static let retractionTokens: Set<String> = ["disregard", "cancel", "correction", "belay"]
+    private static let retractionTokens: Set<String> = [
+        "disregard", "cancel", "cancels", "cancelled", "canceled", "cancelling", "canceling", "correction", "belay",
+    ]
     // A STRONG negation of the just-named procedure, checked only in the short window right AFTER the
     // keyword ("… departure is no longer in use" / "… is not authorized"). Soft anticipatory words
     // (when/after/expect/if/hold) are deliberately EXCLUDED so "… departure when able direct …" still
@@ -112,7 +114,7 @@ enum ATCCommandParser {
     private static let clearanceVerbs: Set<String> = ["cleared", "recleared", "proceed", "proceeding", "fly"]
     private static let negators: Set<String> = [
         "expect", "unable", "request", "requesting", "when", "after", "no", "longer",
-        "hold", "cancel", "disregard", "negative", "not", "able", "if",
+        "hold", "cancel", "cancelled", "canceled", "disregard", "negative", "not", "able", "if",
     ]
     private static let approachFiller: Set<String> = ["for", "the"]
     private static let clearanceWindow = 3
@@ -203,6 +205,13 @@ enum ATCCommandParser {
     /// The token range addressed to ownship: from where ownship's callsign appears to the next aircraft's
     /// callsign (or the end). nil when ownship isn't named, or is only a prefix of a longer callsign
     /// ("american 1 2 3" must not match "american 1 2 3 4"). Bounded scans.
+    ///
+    /// KNOWN DEFECT, NOT FIXED (noted 2026-12-30; transcription is off in the released build). Fix it before
+    /// transcription is turned back on. Only the FIRST clean occurrence of each variant is examined, and the
+    /// caller may have accepted a different one as the address. When ownship's callsign is said twice in one
+    /// transmission, a clearance meant for another aircraft can then be offered as ours. The fix is to walk
+    /// all occurrences left to right and use the one that passed the address test, with test vectors for a
+    /// callsign said twice.
     static func ownshipSegment(_ tokens: [String], addressee: Addressee) -> (range: Range<Int>, after: Int)? {
         // Try each accepted ownship variant; use the FIRST that occurs as a clean segment. The clause is
         // bounded by the next KNOWN aircraft boundary AND a hard token cap, so an undetected boundary

@@ -180,6 +180,8 @@ final class ChartLibrary: ObservableObject {
     /// The packs the filed flight needs (see `FlightPacker`): the first to go, and not held back when a larger
     /// download does not fit.
     var flightPacks: Set<String> = []
+    /// Packs this run gave up on for want of space, while it goes on with the flight's own.
+    private var setAside: Set<String> = []
     private var layerAsks: [ChartLayer: Ask] = [:]
     private static let triesPerPack = 3
     /// The server is not answering: stop there instead of waiting out a time limit for each pack left.
@@ -1189,7 +1191,7 @@ final class ChartLibrary: ObservableObject {
         } ?? ids
         guard !mine.isEmpty, ask != .automatic || (!stoppedByPilot && !usingFAA) else { return }
         addIntent(mine)
-        if ask != .automatic { liftStop(); stoppedPacks.subtract(mine) }
+        if ask != .automatic { liftStop(); stoppedPacks.subtract(mine); setAside.subtract(mine) }
         for id in mine { asks[id] = Self.stronger(asks[id], ask) }
         startRun()
     }
@@ -1249,6 +1251,7 @@ final class ChartLibrary: ObservableObject {
             for e in layer.entries(catalog) {
                 asks[e.id] = Self.stronger(asks[e.id], ask)
                 stoppedPacks.remove(e.id)
+                setAside.remove(e.id)
             }
             addIntent(Set(layer.entries(catalog).map(\.id)))
         }
@@ -1267,7 +1270,7 @@ final class ChartLibrary: ObservableObject {
         bulkTask?.cancel()
         bulkTask = nil
         bulkGeneration &+= 1
-        asks = [:]; layerAsks = [:]
+        asks = [:]; layerAsks = [:]; setAside = []
     }
 
     private func askedEntries() -> [ChartCatalog.Entry] {
@@ -1285,7 +1288,7 @@ final class ChartLibrary: ObservableObject {
         }
         let most = usingFAA ? 1 : Self.triesPerPack              // a build that failed would only fail again, slowly
         return askedEntries()
-            .filter { !isCached($0) && !stoppedPacks.contains($0.id) && (tries[$0.id] ?? 0) < most }
+            .filter { !isCached($0) && !stoppedPacks.contains($0.id) && !setAside.contains($0.id) && (tries[$0.id] ?? 0) < most }
             .min { rank($0) < rank($1) }
     }
 
@@ -1296,15 +1299,20 @@ final class ChartLibrary: ObservableObject {
         guard generation == bulkGeneration else { return }
         guard listed else { endRun(); bulk = .failed("The chart list could not be loaded."); return }
         spreadLayerAsks()
-        var tries: [String: Int] = [:], added = 0, failsInRow = 0, why: String?
+        var tries: [String: Int] = [:], added = 0, failsInRow = 0, why: String?, full: String?
         while let e = nextPack(tries) {                         // bounded: a few tries for each pack of a finite list
             if tries[e.id] != nil { try? await Task.sleep(nanoseconds: UInt64(retryDelay * 1_000_000_000)) }
             let ask = asks[e.id]
             why = await obstacle(to: e)
             guard generation == bulkGeneration else { return }
-            if why != nil {
+            let short = why == nil ? shortOfSpace(for: e) : nil
+            if why != nil || short != nil {
                 guard nextPack(tries)?.id == e.id, asks[e.id] == ask else { continue }   // asked for more meanwhile
-                break
+                why = why ?? short
+                guard let short, !flightPacks.contains(e.id) else { break }
+                full = short                                    // the flight's own charts may still fit
+                setAside.formUnion(askedEntries().map(\.id).filter { !flightPacks.contains($0) })
+                continue
             }
             showProgress()
             tries[e.id, default: 0] += 1
@@ -1313,7 +1321,7 @@ final class ChartLibrary: ObservableObject {
             if ok { added += 1; failsInRow = 0 } else { failsInRow += 1 }
             if failsInRow >= Self.mostFailsInRow { why = "Several charts in a row did not arrive."; break }
         }
-        finishRun(added: added, why: why)
+        finishRun(added: added, why: setAside.isEmpty ? why : full ?? why)
     }
 
     private func finishRun(added: Int, why: String?) {
@@ -1345,9 +1353,14 @@ final class ChartLibrary: ObservableObject {
         let ask = asks[e.id] ?? .automatic
         let verdict = await policy(ask == .automatic ? .background : .userInitiated)
         let agreed = ask == .pilotOnAnyLink && verdict != .offline
-        if !verdict.isAllowed, !agreed { return verdict.explanation ?? "Waiting for a connection." }
+        return verdict.isAllowed || agreed ? nil : verdict.explanation ?? "Waiting for a connection."
+    }
+
+    /// What to say when this pack, and what is to come with it, does not fit. nil when it does.
+    private func shortOfSpace(for e: ChartCatalog.Entry) -> String? {
+        let ask = asks[e.id] ?? .automatic
         // Weaker asks come later, and do not hold this one back when they do not fit.
-        let waiting = askedEntries().filter { !isCached($0) && (asks[$0.id]?.rawValue ?? 0) >= ask.rawValue }
+        let waiting = askedEntries().filter { !isCached($0) && !setAside.contains($0.id) && (asks[$0.id]?.rawValue ?? 0) >= ask.rawValue }
         return spaceProblem(flightPacks.contains(e.id) ? waiting.filter { flightPacks.contains($0.id) } : waiting)
     }
 

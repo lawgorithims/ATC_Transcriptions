@@ -116,11 +116,25 @@ struct OwnshipIdentity: Equatable {
         return false
     }
 
+    /// True when this NORMALIZED transmission takes back something said to ownship before it. It is judged more
+    /// loosely than an address, because all it can do is withdraw an offer: ownship's callsign anywhere will do,
+    /// and so will no callsign at all ("disregard, continue present heading") unless a pilot said it.
+    func isTakenBack(byNormalized normalized: String, namesAnAircraft: Bool, fromPilot: Bool) -> Bool {
+        guard isValid, !normalized.isEmpty, normalized.count <= 512 else { return false }
+        let tokens = ATCCommandParser.tokenize(normalized)
+        let bound = min(tokens.count, OwnshipIdentity.maxTokens)
+        let named = variants.prefix(OwnshipIdentity.maxVariants)
+            .contains { addressedMatch(tokens, $0, bound: bound, needsInstruction: false) }
+        if named { return ATCCommandParser.retractedAfter(normalized, token: 0) }
+        // "negative" and "unable" with no callsign are answers to somebody else's question.
+        return !namesAnAircraft && !fromPilot && ATCCommandParser.containsRetraction(tokens)
+    }
+
     /// A specific variant `v` occurs as a contiguous span that is (a) not the tail of a longer callsign
     /// (a digit-initial variant preceded by a digit), (b) not preceded by a traffic/sequencing mention
     /// cue, and (c) addressed — immediately followed by an instruction word, allowing one filler. Both
     /// loops statically bounded.
-    private func addressedMatch(_ tokens: [String], _ v: [String], bound: Int) -> Bool {
+    private func addressedMatch(_ tokens: [String], _ v: [String], bound: Int, needsInstruction: Bool = true) -> Bool {
         guard v.count >= 1, v.count <= OwnshipIdentity.maxTokens, v.count <= bound else { return false }
         let last = bound - v.count
         guard last >= 0 else { return false }
@@ -132,7 +146,7 @@ struct OwnshipIdentity: Equatable {
             if precededByMention(tokens, before: i) { continue }      // "follow the <ownship>" = mention
             let after = i + v.count
             if after < tokens.count, OwnshipIdentity.digit(tokens[after]) != nil { continue }  // longer number
-            if instructionSoonAfter(tokens, from: after) { return true }
+            if !needsInstruction || instructionSoonAfter(tokens, from: after) { return true }
         }
         return false
     }

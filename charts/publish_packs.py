@@ -194,6 +194,24 @@ def kept_next(hosted, now):
     return None if in_force(eff, now) else nxt
 
 
+def check_not_succeeded(hosted, eff, now):
+    """Refuse to publish a cycle that the staged one has already replaced.
+
+    Devices move to the staged cycle by their own clock at 09:01Z, promoted or not. An index without it
+    would take them back to expired charts, and leave nothing to promote.
+    """
+    nxt = ((hosted or {}).get("next") or {}).get("cycle")
+    try:
+        started = datetime.datetime.strptime(nxt or "", "%m-%d-%Y").date()
+    except ValueError:
+        return
+    if started > eff and in_force(started, now):
+        raise SystemExit(
+            f"REFUSING: the staged cycle {nxt} took effect {started} at 09:01Z, so {CYCLE} has expired and devices "
+            f"already use {nxt}. Publishing {CYCLE} would take them back to it.\n"
+            f"  Run --promote with CYCLE={nxt} first. Nothing was uploaded.")
+
+
 def in_force(eff, now):
     """Has the cycle that takes effect on `eff` (a date) started at `now` (UTC)?
 
@@ -368,6 +386,8 @@ def main():
                              f"Nothing was uploaded and the live cycle was NOT touched.")
         print(f"NOTE: {why}. Paths below assume nothing is out for {CYCLE} yet.")
         hosted = None
+    if not a.stage_next:
+        check_not_succeeded(hosted, eff, now)
     out = already_out(hosted, CYCLE)
 
     manifest, plan, problems = {"cycle": CYCLE}, [], []
