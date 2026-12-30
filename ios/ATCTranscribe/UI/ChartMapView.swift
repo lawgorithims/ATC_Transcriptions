@@ -774,7 +774,7 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
     // visible overlays; the tile cache has its own global budget.
     private let maxLoaded = 24
 
-    private var packs: AnyCancellable?
+    private var packs: AnyCancellable?, links: AnyCancellable?
     private static let noIndex = "Chart index unavailable"
     /// Packs whose last download did not arrive. Kept until one is mounted or asked for again.
     private var failed: Set<String> = []
@@ -785,6 +785,13 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
         self.library = library
         packs = library.$packRevision.dropFirst().debounce(for: .milliseconds(300), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.followDisk() }
+        links = library.$linkRevision.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.askAgain() }
+    }
+
+    /// A connection is back. The map may not have moved since a chart under it failed, so nothing else would ask.
+    private func askAgain() {
+        guard case .failed = phase, let rect = lastVisibleRect else { return }
+        Task { await ensureVisible(rect, layer: layer) }
     }
 
     /// A pack landed, or the cycle changed: swap any mounted pack for the file that should be read now, and mount
@@ -898,7 +905,7 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
     private func load(rects: [MKMapRect], gated: Bool) async {
         guard let catalog = library.catalog, let primary = rects.first else { return }
         let gen = generation
-        let idle: Phase = gated ? .zoomOut : .empty
+        var idle: Phase = gated ? .zoomOut : .empty
         if gated, !isClose(primary) {
             evict(near: rects)
             settle(idle: idle)
@@ -929,6 +936,8 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
         if !missing.isEmpty {
             if await download(missing, routeOnly: !gated, generation: gen) { anyLoaded = true }
             guard gen == generation else { return }               // a layer switch superseded us — abort
+            // Part of the route is waiting for Wi-Fi: zooming in there gets it now.
+            if missing.contains(where: { loaded[$0.id] == nil && !failed.contains($0.id) }) { idle = .zoomOut }
         }
         evict(near: rects)
         // A stationary map fires no more regionDidChange, so drive the next batch ourselves until the
@@ -943,7 +952,15 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
         settle(idle: idle, asked: gated ? [] : rects)
     }
 
+    private func isInView(_ e: ChartCatalog.Entry) -> Bool {
+        lastVisibleRect.map { isClose($0) && e.mapRect.intersects($0) } ?? false
+    }
+
     /// Fetch `entries` one after another, mounting each as it lands. Returns whether any did.
+    ///
+    /// A chart missing UNDER THE VIEW is fetched on any connection, cellular included, whatever "Wi-Fi only" says.
+    /// The owner's decision: being without the chart is worse than the data it costs. The rest of the route was not
+    /// asked for by looking at it, so it obeys the setting.
     private func download(_ entries: [ChartCatalog.Entry], routeOnly: Bool, generation gen: Int) async -> Bool {
         phase = .downloading
         var any = false
@@ -953,6 +970,11 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
             guard !inFlight.contains(e.id) else { continue }
             // The route has changed since this run started and no longer needs this one.
             if routeOnly, !pinned.contains(e.id) { continue }
+            if routeOnly, !isInView(e) {
+                let may = await library.mayPrefetch()
+                guard gen == generation else { return any }
+                guard may, loaded[e.id] == nil, !inFlight.contains(e.id) else { continue }
+            }
             inFlight.insert(e.id); failed.remove(e.id)
             let url = await library.ensureOnDisk(e)
             // A layer switch cleared `inFlight`, and the new layer's own marks may be in it by now.
@@ -988,7 +1010,8 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
         // the pilot set themselves sends them hunting for a network problem that is not there.
         phase = Self.settled(missing: Set(missing.map(\.id)), failed: failed,
                              paused: library.network.isPaused(.charts), anyLoaded: !loaded.isEmpty, idle: idle,
-                             why: library.usingFAA ? "Not built yet — see Downloads" : "Chart download failed")
+                             why: library.usingFAA ? "Not built yet — see Downloads"
+                                : library.noRoom ? "No space left for this chart" : "Chart download failed")
     }
 
     nonisolated static func settled(missing: Set<String>, failed: Set<String>, paused: Bool, anyLoaded: Bool,

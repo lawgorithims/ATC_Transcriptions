@@ -146,8 +146,8 @@ final class PlateBag: ObservableObject {
     }
 
     /// Airports referenced by a filed plan: departure / destination / alternate, plus route legs that
-    /// look like airport idents that actually publish plates. Deduped.
-    static func routeAirports(_ plan: FlightPlan?) -> [String] {
+    /// look like airport idents that actually publish plates. Each once, in that order.
+    nonisolated static func routeAirports(_ plan: FlightPlan?) -> [String] {
         guard let plan else { return [] }
         var out: [String] = []
         for s in [plan.departure, plan.destination, plan.alternate] {
@@ -160,6 +160,7 @@ final class PlateBag: ObservableObject {
                 out.append(t)
             }
         }
-        return Array(Set(out))
+        var seen: Set<String> = []
+        return out.filter { seen.insert($0).inserted }
     }
 }

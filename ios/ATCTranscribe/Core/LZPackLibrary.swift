@@ -10,7 +10,7 @@ import SwiftUI
 /// to the Downloads screen — but deliberately not two of its policies:
 ///
 /// PIN-ONLY. NO LRU, NO INCIDENTAL CACHE.
-/// Charts run a 600 MB least-recently-used budget over packs that are small and numerous, and free
+/// Charts once ran a 600 MB least-recently-used budget over packs that are small and numerous, and free
 /// panning quietly downloads more of them. Neither fits here. A cell is ~88 MB, so seven of them
 /// exceed that whole budget and an LRU would spend a flight evicting and re-fetching; and the
 /// budget's recency proxy is file modification date, which is really "when it was downloaded", not

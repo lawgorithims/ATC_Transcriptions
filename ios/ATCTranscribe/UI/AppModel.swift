@@ -286,13 +286,12 @@ final class AppModel: ObservableObject {
             if let fp = flightPlan { fp.save() } else { FlightPlan.clear() }
             pushFlightPlanContext()
             pushPlatePriming()             // prime the decode+corrector with the route's chart freqs/fixes
-            // The two persistent DOWNLOADS (route chart packs + Flight Bag plates) must not fire for a
+            // The persistent DOWNLOADS (the flight's chart packs and plates) must not fire for a
             // SANDBOX plan — a test-bench run would silently cache other airports' content on disk. The
             // real plan gets them on its normal edits; the bench restores without leaving a trace.
-            if !diagnosticActive { prefetchRouteCharts() }
+            if !diagnosticActive { flightPacker.planChanged(flightPlan); countLandabilityGap() }
             if didFinishInit, flightPlan != oldValue {
                 refreshEFBGrounding()          // L4: plan changed → rebuild grounding
-                if !diagnosticActive { autoPackFlightBagIfEnabled() }   // download the route's plates
             }
             if didFinishInit {                 // a plan is an `eonetActive` input (route hazard alerts)
                 syncEONET()
@@ -556,15 +555,20 @@ final class AppModel: ObservableObject {
         transientMessage = nil
     }
     private var deviceGPSPausedForBackground = false   // GPS was running when we backgrounded → resume on foreground
-    /// Auto-download the filed route's plates when a plan is entered (the "pack your flight bag" flow).
-    @Published var autoPackFlightBag = (UserDefaults.standard.object(forKey: "atc.autoPackBag") as? Bool ?? true) {
-        didSet { UserDefaults.standard.set(autoPackFlightBag, forKey: "atc.autoPackBag") }
+    /// Download the filed flight's charts and plates without being asked (see `FlightPacker`).
+    @Published var autoPackFlightBag = (UserDefaults.standard.object(forKey: "atc.autoPackBag") == nil
+        || UserDefaults.standard.bool(forKey: "atc.autoPackBag")) {
+        didSet {
+            UserDefaults.standard.set(autoPackFlightBag, forKey: "atc.autoPackBag")
+            guard autoPackFlightBag != oldValue else { return }
+            Task { if autoPackFlightBag { await flightPacker.packAgain() } else { await flightPacker.refresh() } }
+        }
     }
-    private var lastPackedRouteSignature = ""
-    /// The route the running bag job is for, and the last one tried. A failed route is tried again on the
-    /// next foreground, not at once: offline, every job end would start the next.
-    private var packingRouteSignature: String?
-    private var attemptedRouteSignature = ""
+    /// Opened from the notice that the flight is not packed.
+    @Published var showFlightBag = false
+    /// The one-time offer to download every US chart, while it is on screen.
+    @Published var fullChartOffer: FullChartOffer?
+    private var offeringFullCharts = false
     /// QA-arg one-shot: present the Flight Bag when the Plates tab first appears (`--flight-bag`).
     @Published var showFlightBagOnLaunch = false
     /// QA-arg one-shot: a plate PDF to auto-open full-page in the Plates viewer (`--preview-plate-full`).
@@ -735,52 +739,10 @@ final class AppModel: ObservableObject {
         ensureMinimaForActiveApproach()        // this plate may have just been downloaded
         return true
     }
-    /// Download the filed route's plates into the Flight Bag (departure/destination/alternate + route
-    /// airports) when enabled and the route changed. Cheap when everything is cached (PlateBag skips
-    /// those), and it won't interrupt a manual/region job in progress.
-    private func autoPackFlightBagIfEnabled() {
-        guard autoPackFlightBag else { return }
-        let airports = PlateBag.routeAirports(flightPlan)
-        guard !airports.isEmpty else { return }
-        let sig = airports.sorted().joined(separator: ",")
-        guard sig != lastPackedRouteSignature else { return }   // don't re-pack an unchanged route
-        guard sig != attemptedRouteSignature else { return }
-        // Record nothing while another job (e.g. a region bundle) is in flight: `plateJobChanged` calls
-        // back here when it ends (C5).
-        guard !plateBag.isRunning else { return }
-        attemptedRouteSignature = sig
-        plateBag.download(airports: airports, label: "Packing flight bag · \(airports.count) airports")
-        packingRouteSignature = plateBag.isRunning ? sig : nil
-    }
-
-    /// Only a job that got everything has packed the route. One the pilot cancelled is left alone.
-    nonisolated static func routeIsSettled(done: Int, total: Int, failed: Int) -> Bool {
-        failed == 0 || done < total
-    }
-
-    /// A bag job moved. When it ends, settle the route it was for and pick up one filed meanwhile.
-    private func plateJobChanged() {
-        guard !plateBag.isRunning else { return }
-        if let sig = packingRouteSignature {
-            packingRouteSignature = nil
-            let job = plateBag.job
-            if Self.routeIsSettled(done: job.done, total: job.total, failed: job.failed) {
-                lastPackedRouteSignature = sig
-            } else {
-                say("\(job.failed) plate\(job.failed == 1 ? "" : "s") for this route did not download. "
-                    + "Obelisk tries again when you next open it.", icon: "wifi.exclamationmark", tone: .warn)
-            }
-        }
-        if !diagnosticActive { autoPackFlightBagIfEnabled() }
-    }
-
-    /// Once per launch and per foreground: a plan restored at launch fires no `didSet`, and a route whose
-    /// plates failed earlier may have a signal now.
-    private func retryFlightBagPacking() {
-        guard !diagnosticActive else { return }
-        attemptedRouteSignature = ""
-        autoPackFlightBagIfEnabled()
-    }
+    /// Packs the filed flight's charts and plates, and says how it stands. Views observe it directly.
+    private(set) lazy var flightPacker = FlightPacker(library: .shared, bag: plateBag, hooks: .init(
+        automatic: { [weak self] in self.map { $0.autoPackFlightBag && !$0.diagnosticActive } ?? false },
+        inFlight: { [weak self] in self?.movingLikeAFlight ?? false }))
 
     func clearPlateOverlay() { plateOverlay = nil; showPlateMenu = false }
 
@@ -2962,7 +2924,7 @@ final class AppModel: ObservableObject {
     /// ("Copy to ForeFlight"), or nil when nothing is filed / nothing resolves. The export is the
     /// SENDABLE plan (approach slot + orphaned procedures dropped — see
     /// `ForeFlightExport.sendablePlan`). Resolution touches the nav DB + CIFP (SQLite), so it runs
-    /// off-main (a cold nav DB parses a few MB — same detached pattern as `prefetchRouteCharts`).
+    /// off-main (a cold nav DB parses a few MB — same detached pattern as `countLandabilityGap`).
     func writeFPLFile() async -> URL? {
         guard let plan = flightPlan, !plan.isEmpty else { return nil }    // state check (rule 7)
         let sendable = ForeFlightExport.sendablePlan(plan)
@@ -3454,7 +3416,6 @@ final class AppModel: ObservableObject {
             .sink { [weak self] _ in
                 Task { @MainActor in
                     self?.ensureMinimaForActiveApproach()
-                    self?.plateJobChanged()
                 }
             }
             .store(in: &plateCancellables)
@@ -4712,67 +4673,73 @@ final class AppModel: ObservableObject {
     /// The raster layers worth pre-downloading: the remembered layer when it's a chart, else VFR sectional.
     private var prefetchChartLayers: [ChartLayer] { chartLayer.isRaster ? [chartLayer] : [.sectional] }
 
-    /// Prefetch the FAA packs the filed route crosses. Called when a plan is filed/edited so the charts
-    /// are on disk before the pilot opens the map. Resolves the route OFF the main thread (first nav-DB
-    /// access parses a few MB) and no-ops when nothing is filed.
-    func prefetchRouteCharts() {
+    /// Landability coverage for the route is OFFERED, never fetched: a cell is about 88 MB, so this only counts what
+    /// is missing and lets the Downloads screen say so.
+    private func countLandabilityGap() {
         guard let legs = flightPlan?.fullRoute, !legs.isEmpty else { return }
-        let layers = prefetchChartLayers
         Task {
-            guard await !NetPath.isExpensive() else { return }   // background bulk pull: Wi-Fi only
             let points = await Task.detached(priority: .utility) {
                 _ = NavDatabase.count
                 return RouteResolver.resolve(legs).points
             }.value
             let rects = ChartGeo.routeRects(points)
             guard !rects.isEmpty else { return }
-            await ChartLibrary.shared.prefetch(rects: rects, layers: layers, cap: 12)
-
-            // Landability coverage for the same route is OFFERED, never fetched. Chart packs are
-            // small enough that pulling them silently on Wi-Fi is a kindness; a landability cell is
-            // ~88 MB, so the most this may do is count what is missing and let the Downloads screen
-            // say so. Nothing here starts a transfer.
-            await MainActor.run {
-                let lib = LZPackLibrary.shared
-                self.lzRouteCoverageGap = lib.missingCells(covering: rects).count
-            }
+            lzRouteCoverageGap = LZPackLibrary.shared.missingCells(covering: rects).count
         }
     }
 
-    /// Prefetch the charts around the device (GPS, or the Stratux fix when connected) plus the last filed
-    /// route — kicked on launch and each foreground so the map is warm by the time it's opened.
+    /// Bring this device's charts and plates up to what the pilot needs, on launch and each foreground: the filed
+    /// flight first, then what was asked for and has not arrived, then around the device, then the next cycle.
     func prefetchChartsOnLaunch() {
         let layers = prefetchChartLayers
         let stratux = stratuxGPS?.coordinate
         Task {
-            // HEAT/BATTERY: launch prefetch can pull hundreds of MB of packs (around-me + route). Let
-            // the launch settle first, and never do it uninvited on a cellular/hotspot path — the
-            // on-demand path still downloads whatever the map actually needs when the pilot looks.
+            // HEAT/BATTERY: this can pull hundreds of MB of packs. Let the launch settle first.
             // Set the queue depth before any bulk work is scheduled, not after.
             await NetworkActivity.shared.refreshLimitFromPath()
             try? await Task.sleep(nanoseconds: 8_000_000_000)
-            retryFlightBagPacking()
-            if await !NetPath.isExpensive() {
-                if let here = await ChartLibrary.shared.nearestFix(preferring: stratux) {
-                    await ChartLibrary.shared.prefetchAround(here, layers: layers)
+            if !diagnosticActive { await flightPacker.appBecameActive(flightPlan) }
+            countLandabilityGap()
+            // Everything here asks `DownloadPolicy`, the pilot's own setting. In its own task, because it can take an
+            // hour.
+            let library = ChartLibrary.shared
+            library.watchConnection()
+            Task {
+                await library.resumeDownloads()
+                if let here = await library.nearestFix(preferring: stratux) {
+                    await library.prefetchAround(here, layers: layers)
                 }
-                prefetchRouteCharts()
+                await library.precacheNextCycle()
             }
-            // OUTSIDE that guard, deliberately. `NetPath.isExpensive` is a fixed opinion from before
-            // the pilot had a say; `DownloadPolicy` is the pilot's own, and the pre-cache must obey
-            // THAT or the Wi-Fi-only switch does not mean what it says in either direction — a pilot
-            // who turns it off is asking for cellular to be used, and this would still have refused.
-            // The policy refuses on its own when the switch is on, so nothing is lost by asking it.
-            //
-            // Last, and only after the around-me and route packs the pilot needs TODAY are on disk.
-            // Covers only packs they already downloaded, so it cannot grow the kit — only keep it
-            // current.
-            await ChartLibrary.shared.precacheNextCycle()
+            Task { await offerFullChartsOnce() }
             // The nav manifest was previously fetched ONLY when the pilot opened the Downloads
             // screen, so a device that never visits it could not discover a staged cycle at all.
             await NavDataLibrary.shared.refresh()
             await NavDataLibrary.shared.precacheNext()
         }
+    }
+
+    /// Wait for a quiet moment and offer the whole US set, once per install. Bounded: about ten minutes.
+    private func offerFullChartsOnce() async {
+        guard !offeringFullCharts, FullChartOffer.isAllowedHere else { return }
+        offeringFullCharts = true
+        defer { offeringFullCharts = false }
+        for _ in 0..<60 {
+            guard !FullChartOffer.isAnswered(), scenePhaseActive else { return }
+            if !movingLikeAFlight, !needsOnboarding, !showWhatsNew, !standby, !FullChartOffer.somethingIsPresented,
+               let offer = await FullChartOffer.current(ChartLibrary.shared) {
+                fullChartOffer = offer
+                return
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+        }
+    }
+
+    func answerFullChartOffer(_ yes: Bool) {
+        let layers = fullChartOffer?.layers ?? []
+        fullChartOffer = nil
+        FullChartOffer.setAnswered()
+        if yes { ChartLibrary.shared.startBulkDownload(layers: layers) }
     }
 
     // MARK: ADS-B live traffic
@@ -5012,7 +4979,9 @@ final class AppModel: ObservableObject {
             && presentPosition != nil && !rainTooFast
     }
 
-    private var rainTooFast: Bool {
+    private var rainTooFast: Bool { movingLikeAFlight }
+
+    private var movingLikeAFlight: Bool {
         Self.isTooFastForRainBanner(         // lastFix: losing GPS in cruise is not slowing down
             groundSpeedKt: GPSReadout.merge(stratux: freshStratuxGPS, device: deviceLocation.lastFix).groundSpeedKt)
     }

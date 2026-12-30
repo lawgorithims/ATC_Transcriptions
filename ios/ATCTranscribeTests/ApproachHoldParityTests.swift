@@ -45,8 +45,8 @@ final class ApproachHoldParityTests: XCTestCase {
         super.tearDown()
     }
 
-    /// A model that will not reach the network. Assigning `flightPlan` fires `prefetchRouteCharts()`
-    /// and the Flight Bag auto-pack, so activating an approach from a test would hit the live chart
+    /// A model that will not reach the network. Assigning `flightPlan` fires `FlightPacker`,
+    /// so activating an approach from a test would hit the live chart
     /// catalog and could pull a ~28 MB sectional. `diagnosticActive` is the flag the didSet already
     /// consults for exactly this reason (see AppModel's plan didSet). It also suppresses
     /// `reconcileActiveApproach`, which is a no-op here — `activeApproach` is still nil when the plan

@@ -61,7 +61,7 @@ final class AuditChartsPackTests: XCTestCase {
         suite = "audit-\(UUID().uuidString)"
         net = NetworkActivity()
         library = ChartLibrary(folder: packs, defaults: try XCTUnwrap(UserDefaults(suiteName: suite)), network: net,
-                               transport: { try await host.get($0) })
+                               policy: { _ in .allowed }, transport: { try await host.get($0) })
     }
 
     override func tearDown() async throws {
@@ -288,17 +288,12 @@ final class AuditChartsPackTests: XCTestCase {
         XCTAssertEqual(library.stalePackCount, 2)
         XCTAssertEqual(library.updatablePackIDs(), ["West_SEC", "East_SEC"], "the button promises both")
 
-        let policy = DownloadPolicy.shared, wifi = policy.wifiOnly
-        policy.wifiOnly = false
-        defer { policy.wifiOnly = wifi }
-        let allowed = await policy.verdict(.userInitiated).isAllowed
-        try XCTSkipUnless(allowed, "this machine is offline")
         host.open("West_SEC", "East_SEC")
         let went = await library.updateInstalledPacks(library.updatablePackIDs())
         XCTAssertTrue(went)
         await until("both replaced") { self.library.stalePackCount == 0 }
         XCTAssertFalse(library.servedProvenance.currency().isExpired)
-        XCTAssertEqual(library.installedPackIDs(), ["East_SEC"], "a refreshed pack is not turned into one the pilot chose")
+        XCTAssertEqual(library.installedPackIDs(), ["West_SEC", "East_SEC"], "every pack on the device is the pilot's to keep")
     }
 
     func testAStagedCycleIsNotUsedEarlyOrWhenItWouldLoseALayer() throws {
@@ -317,11 +312,9 @@ final class AuditChartsPackTests: XCTestCase {
     // MARK: map-12: the pre-load switch
 
     func testTheLastSwitchOffStopsThePreload() async throws {
-        let policy = DownloadPolicy.shared, wifi = policy.wifiOnly, pre = policy.precacheNextCycle
-        policy.wifiOnly = false; policy.precacheNextCycle = true
-        defer { policy.wifiOnly = wifi; policy.precacheNextCycle = pre }
-        let allowed = await policy.verdict(.background).isAllowed
-        try XCTSkipUnless(allowed, "this machine is offline")
+        let policy = DownloadPolicy.shared, pre = policy.precacheNextCycle
+        policy.precacheNextCycle = true
+        defer { policy.precacheNextCycle = pre }
         let now = day(-10).name, ids = ["A", "B", "C"]
         UserDefaults(suiteName: suite)?.set(ids.map { "\($0)_SEC" }, forKey: "atc.pinnedCharts")
         library.adoptServer(try list(now, next: day(20), ids: ids), live: true)

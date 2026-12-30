@@ -5,8 +5,8 @@ import SwiftUI
 /// file) whether it's up to date:
 ///
 ///  • CHARTS — the FAA raster tile packs the moving map draws: VFR sectional, IFR low, IFR high. Each
-///    pack IS a region; `ChartLibrary` downloads/pins per pack (56-day cycle). A cached file always
-///    carries the current cycle (old-cycle files are pruned), so "downloaded" == "up to date".
+///    pack IS a region (56-day cycle). A pack is kept until the pilot removes it; one from an older cycle goes only
+///    when its replacement is saved, and never counts as up to date.
 ///  • PLATES — approach charts, grouped into the FAA's US regions (`Procedures.regionNames`), fetched on
 ///    demand from the FAA via `PlateBag` (28-day d-TPP cycle) with a Current / expiring / EXPIRED badge.
 struct DownloadsView: View {
@@ -28,7 +28,7 @@ struct DownloadsView: View {
     @State private var plateStatus: [String: PlateRegionStatus] = [:]
     @State private var scanningPlates = false
     @State private var confirmRegion: String?
-    @State private var confirmBulkLayer: ChartLayer?
+    @State private var confirmBulkLayers: [ChartLayer]?
     @State private var confirmRemoveCharts = false
     @State private var confirmRemovePlates = false
     @State private var confirmLZRegion: LZPackCatalog.Region?
@@ -52,6 +52,7 @@ struct DownloadsView: View {
     var body: some View {
         let p = model.palette
         List {
+            fullSetSection
             chartsSection
             downloadSettingsSection
             ForEach(Self.rasterLayers, id: \.self) { chartLayerSection($0) }
@@ -116,16 +117,17 @@ struct DownloadsView: View {
             Text("Downloads every plate for the \(Procedures.airports(inRegion: r).count) airports in \(r). This can use significant data and storage; it runs in the background and can be cancelled.")
         }
         .confirmationDialog("Download over cellular?",
-                            isPresented: Binding(get: { confirmBulkLayer != nil },
-                                                 set: { if !$0 { confirmBulkLayer = nil } }),
-                            presenting: confirmBulkLayer) { layer in
-            Button("Download \(layer.title) — \(size(library.remainingBytes([layer])))") {
-                library.startBulkDownload(layers: [layer], allowMetered: true)
+                            isPresented: Binding(get: { confirmBulkLayers != nil },
+                                                 set: { if !$0 { confirmBulkLayers = nil } }),
+                            presenting: confirmBulkLayers) { layers in
+            Button("Download now — \(size(library.remainingBytes(layers)))") {
+                library.startBulkDownload(layers: layers, allowMetered: true)
             }
+            Button("Start when I am on Wi-Fi") { library.startBulkDownload(layers: layers) }
             Button("Cancel", role: .cancel) {}
-        } message: { layer in
-            Text("You're not on Wi-Fi. Downloading every \(layer.title) region "
-                 + "(\(size(library.remainingBytes([layer])))) may use your mobile data. "
+        } message: { layers in
+            Text("You're not on Wi-Fi. Downloading every \(layers.map(\.title).joined(separator: ", ")) chart "
+                 + "(\(size(library.remainingBytes(layers)))) may use your mobile data. "
                  + "This override applies to this download only.")
         }
         .confirmationDialog("Download over cellular?",
@@ -149,7 +151,8 @@ struct DownloadsView: View {
             }
             Button("Keep", role: .cancel) {}
         } message: {
-            Text("Deletes every downloaded chart pack, including pinned offline downloads. You'll need a connection to get them back — do this only on the ground.")
+            Text("Deletes every downloaded chart, and stops any chart download under way. You'll need a connection to get them back — do this only on the ground. "
+                 + (model.autoPackFlightBag && model.flightPlan != nil ? "The charts for your filed flight download again by themselves." : ""))
         }
         .confirmationDialog("Clear all downloaded plates?", isPresented: $confirmRemovePlates, titleVisibility: .visible) {
             Button("Clear \(bag.cachedCount) plates", role: .destructive) {
@@ -216,7 +219,7 @@ struct DownloadsView: View {
                             .padding(.horizontal, 12).padding(.vertical, 6)
                             .background(Capsule().fill(p.accent))
                     }
-                    .buttonStyle(.plainHaptic).disabled(library.bulk.isRunning)
+                    .buttonStyle(.plainHaptic)
                     .accessibilityIdentifier("charts-redownload-stale")
                     if staleUpdateDeclined {
                         Label("Skipped — you are on a metered connection. Reconnect to Wi-Fi and tap "
@@ -319,7 +322,42 @@ struct DownloadsView: View {
                 }
             }
         } header: { Text("Charts · VFR & IFR tile maps") }
-        footer: { Text("The FAA raster charts the moving map draws. A cached pack always matches the current 56-day cycle — old cycles are removed automatically, so a re-download is only needed when a new cycle lands.") }
+        footer: { Text("The FAA raster charts the moving map draws. A chart stays on this device until you remove it. Each new 56-day cycle downloads by itself when your settings allow, and the old copy is kept, marked as old, until the new one is saved.") }
+    }
+
+    /// A download that ended short says so, with what is missing.
+    @ViewBuilder private var unfinishedRow: some View {
+        let p = model.palette
+        switch library.bulk {
+        case .incomplete(let missing, let why):
+            VStack(alignment: .leading, spacing: 6) {
+                Label("\(missing.count) chart\(missing.count == 1 ? "" : "s") still to download", systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout.weight(.semibold)).foregroundStyle(p.warn)
+                Text((why ?? "They were tried several times and did not arrive.") + " Still to come: "
+                     + FlightPackRows.names(missing)
+                     + ". " + Self.nextTry(missing.filter { library.comesByItself([$0]) }.count, of: missing.count))
+                    .font(.caption2).foregroundStyle(p.textDim).fixedSize(horizontal: false, vertical: true)
+                Button("Try again") { library.get(Set(missing), ask: .pilot) }
+                    .font(.dsLabelSBold).foregroundStyle(p.accent).buttonStyle(.plainHaptic)
+                    .accessibilityIdentifier("charts-try-again")
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("charts-unfinished")
+        case .failed(let why):
+            Label(why, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(p.warn)
+        case .idle where library.stoppedByPilot:
+            Text("You cancelled a download. No chart downloads by itself until you ask for one, file another flight, "
+                 + "or a new cycle starts.")
+                .font(.caption2).foregroundStyle(p.textDim).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("charts-cancelled")
+        default: EmptyView()
+        }
+    }
+
+    /// What happens to the charts still to come: `alone` of them are tried again without a tap.
+    nonisolated static func nextTry(_ alone: Int, of all: Int) -> String {
+        if alone == all { return "They are tried again by themselves when a connection you allow is there." }
+        return alone == 0 ? "Tap Try again to get them." : "Not all of them are tried again by themselves. Tap Try again to get them."
     }
 
     /// The way out when the chart server has nothing current: build the charts here from the FAA's own files.
@@ -417,25 +455,7 @@ struct DownloadsView: View {
         let allDone = cached == entries.count
         return Button {
             Haptics.impact(.light)
-            Task {
-                // The policy, not a bare cellular test: with Wi-Fi-only on, a metered path is a
-                // refusal the pilot has already asked for, and the dialog is how they release it.
-                //
-                // `requires:` matters here. Without it this asked only the network question, so a
-                // Flight Bag subscriber tapping "download all IFR-low" was offered a MOBILE-DATA
-                // OVERRIDE for content no amount of data will fetch — worse than a dead button,
-                // because it is a promise. The two refusals are now told apart below.
-                let verdict = await DownloadPolicy.shared.verdict(.userInitiated,
-                                                                  requires: layer.capability)
-                switch verdict {
-                case .allowed:
-                    library.startBulkDownload(layers: [layer])
-                case .notEntitled(let capability):
-                    upgradeNeeded = capability
-                default:
-                    confirmBulkLayer = layer
-                }
-            }
+            Task { await downloadAll([layer], requires: layer.capability) }
         } label: {
             HStack {
                 Image(systemName: "arrow.down.circle.fill").foregroundStyle(allDone ? p.textDim : p.accent)
@@ -445,8 +465,64 @@ struct DownloadsView: View {
             }
         }
         .buttonStyle(.plainHaptic)
-        .disabled(allDone || library.bulk.isRunning)
+        .disabled(allDone)                          // a run under way takes this layer up too
         .accessibilityIdentifier("downloads-\(layer.rawValue)-all")
+    }
+
+    private func downloadAll(_ layers: [ChartLayer], requires capability: Capability?) async {
+        // The policy, not a bare cellular test: with Wi-Fi-only on, a metered path is a
+        // refusal the pilot has already asked for, and the dialog is how they release it.
+        //
+        // `requires:` matters here. Without it this asked only the network question, so a
+        // Flight Bag subscriber tapping "download all IFR-low" was offered a MOBILE-DATA
+        // OVERRIDE for content no amount of data will fetch — worse than a dead button,
+        // because it is a promise. The two refusals are now told apart below.
+        switch await DownloadPolicy.shared.verdict(.userInitiated, requires: capability) {
+        case .notEntitled(let capability): upgradeNeeded = capability
+        case .needsWiFi, .lowDataMode: confirmBulkLayers = layers
+        case .allowed, .offline: library.startBulkDownload(layers: layers)     // offline: saved, and starts by itself
+        }
+    }
+
+    /// Every US chart of every layer the pilot's tier includes, as one thing to have or not have.
+    private var fullSetSection: some View {
+        let p = model.palette
+        let layers = Self.rasterLayers.filter { $0.capability.map(EntitlementStore.shared.can) ?? false }
+        let all = library.coverage(layers: layers)
+        return Section {
+            if layers.isEmpty {
+                Text("Your plan does not include charts to download.").font(.dsLabel).foregroundStyle(p.textDim)
+            } else if let all {
+                HStack {
+                    Text("\(all.current.count) of \(all.needed) charts on this \(DeviceName.short)")
+                        .font(.dsHeadline).foregroundStyle(p.text)
+                    Spacer()
+                    if all.isComplete { Image(systemName: "checkmark.circle.fill").foregroundStyle(p.good) }
+                    else { Text("\(size(all.bytesToGet)) left").font(.dsLabel).foregroundStyle(p.textDim) }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("downloads-full-set")
+                if !all.isComplete {
+                    Button {
+                        Haptics.impact(.medium)
+                        Task { await downloadAll(layers, requires: nil) }
+                    } label: {
+                        Label("\(library.usingFAA ? "Build" : "Download") all \(all.toGet.count) — \(size(all.bytesToGet))",
+                              systemImage: "arrow.down.circle.fill").font(.dsLabelBold)
+                    }
+                    .disabled(library.askedLayers.isSuperset(of: layers) && library.bulk.isRunning)
+                    .accessibilityIdentifier("downloads-everything")
+                }
+            } else {
+                Text(warming ? "Loading the chart list\u{2026}" : "The chart list could not be loaded. Connect to the internet and open this page again.")
+                    .font(.dsLabel).foregroundStyle(p.textDim)
+            }
+            unfinishedRow
+        } header: { Text("All US charts") } footer: {
+            let not = Self.rasterLayers.filter { !layers.contains($0) }.map(\.title)
+            Text("Have them all before you fly: in the air there may be no signal to get one."
+                 + (not.isEmpty ? "" : " Not included in your plan: \(not.joined(separator: ", "))."))
+        }
     }
 
     private func chartRow(_ e: ChartCatalog.Entry) -> some View {
@@ -1077,8 +1153,9 @@ struct DownloadsView: View {
     private var downloadSettingsFooter: String {
         var out = policy.wifiOnly
             ? "Chart and database downloads wait for Wi-Fi. A personal hotspot counts as cellular, "
-              + "because the data comes off your phone's plan. You can still override any single "
-              + "download when you need it."
+              + "because the data comes off your phone's plan. You can still override a "
+              + "download when you need it. Two things do not wait: a chart missing where you are looking on the map, "
+              + "because flying without it is worse, and the plates for your filed flight."
             : "Downloads may use cellular data. Full chart coverage is several gigabytes."
         out += policy.precacheNextCycle
             ? " The FAA publishes each cycle weeks early, so the charts and databases you already have "
@@ -1187,7 +1264,7 @@ struct DownloadsView: View {
             if library.cachedBytes > 0 {
                 Button("Remove downloaded charts", role: .destructive) {
                     Haptics.impact(.light); confirmRemoveCharts = true
-                }.disabled(library.bulk.isRunning)
+                }
             }
             if bag.cachedCount > 0 {
                 Button("Clear downloaded plates", role: .destructive) {

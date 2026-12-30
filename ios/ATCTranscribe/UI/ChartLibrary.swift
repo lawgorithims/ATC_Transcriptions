@@ -1,6 +1,8 @@
 import Foundation
+import Combine
 import MapKit
 import CoreLocation
+import Network
 
 /// Legacy shim for the BACKGROUND prefetchers' "is this link metered" question.
 ///
@@ -33,7 +35,22 @@ final class ChartLibrary: ObservableObject {
     /// App-lifetime singleton. `AppModel` drives its prefetch; the map sheet's per-open `ChartStore`
     /// reads packs from it. A single instance means the catalog is warmed once and the on-disk cache is
     /// shared across every map open.
-    static let shared = ChartLibrary()
+    static let shared = makeShared()
+
+    private static func makeShared() -> ChartLibrary {
+        #if DEBUG
+        // UI tests: a device with no charts, in a folder and settings of its own. The real ones are left alone.
+        if CommandLine.arguments.contains("--no-charts-yet"), let d = UserDefaults(suiteName: "atc.no-charts-yet") {
+            d.removePersistentDomain(forName: "atc.no-charts-yet")
+            let empty = FileManager.default.temporaryDirectory.appendingPathComponent("no-charts-yet", isDirectory: true)
+            try? FileManager.default.removeItem(at: empty)
+            do { try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true) }
+            catch { assertionFailure("--no-charts-yet: \(error)") }
+            return ChartLibrary(folder: empty, defaults: d)
+        }
+        #endif
+        return ChartLibrary()
+    }
 
     /// The network step of a pack download, and where packs and their records are kept. Replaced only by tests.
     typealias Transport = @Sendable (URL) async throws -> (URL, URLResponse)
@@ -43,12 +60,24 @@ final class ChartLibrary: ObservableObject {
     /// The queue packs wait in: the app's own, except in tests.
     let network: NetworkActivity
 
+    /// What the pilot's connection settings say, and how much space is free. Also replaced by tests.
+    typealias PolicyCheck = @MainActor (DownloadPolicy.Intent) async -> DownloadPolicy.Verdict
+    private let policy: PolicyCheck
+    private let freeSpace: (URL) -> Int64?
+
     /// Never from the local cache: a pack is saved here anyway, and a list asked for again must be the server's.
     init(folder: URL? = nil, defaults: UserDefaults = .standard, network: NetworkActivity? = nil,
+         policy: @escaping PolicyCheck = { await DownloadPolicy.shared.verdict($0) },
+         freeSpace: @escaping (URL) -> Int64? = {
+             (try? $0.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+                 .volumeAvailableCapacityForImportantUsage
+         },
+         retryDelay: TimeInterval = 3,
          transport: @escaping Transport = {
              try await URLSession.shared.download(for: URLRequest(url: $0, cachePolicy: .reloadIgnoringLocalCacheData))
          }) {
         self.folder = folder; self.defaults = defaults; self.network = network ?? .shared; self.transport = transport
+        self.policy = policy; self.freeSpace = freeSpace; self.retryDelay = retryDelay
     }
 
     private(set) var catalog: ChartCatalog?
@@ -56,7 +85,11 @@ final class ChartLibrary: ObservableObject {
 
     /// Progress of an explicit "download all US charts" run, for the Settings UI.
     enum BulkDownload: Equatable {
-        case idle, running(done: Int, total: Int), finished(added: Int), failed(String)
+        case idle, running(done: Int, total: Int), finished(added: Int)
+        /// It ended without these packs. `why` is what stopped it, or nil when they were tried and did not arrive.
+        /// They are asked for again by `resumeDownloads`.
+        case incomplete(missing: [String], why: String?)
+        case failed(String)
         var isRunning: Bool { if case .running = self { return true }; return false }
     }
     @Published var bulk: BulkDownload = .idle
@@ -94,6 +127,8 @@ final class ChartLibrary: ObservableObject {
     @Published private(set) var serverUnreachable = false
     /// The catalog came from the server itself this time, not from the remembered copy.
     private var indexIsLive = false
+    /// The chart server answered this time, and its packs can be downloaded.
+    var serverHasCharts: Bool { indexIsLive && !serverUnreachable && !usingFAA }
     /// Bumped whenever the pack files on disk or the cycle they are read at change, so an open map and the
     /// currency banner follow without waiting for a relaunch.
     @Published private(set) var packRevision = 0
@@ -130,17 +165,33 @@ final class ChartLibrary: ObservableObject {
     private var transfers: [String: Transfer] = [:]
     private let location = OneShotLocation()
 
-    /// Pack ids the user explicitly downloaded for offline use — **pinned**: exempt from the LRU cap so a
-    /// full-country download is never silently evicted. Persisted and keyed to the chart cycle.
-    private var pinned: Set<String> = []
+    // The record of what to keep (see `recorded`). The first key's name is from when only some packs were kept.
     private let pinnedKey = "atc.pinnedCharts"
-    private let pinnedCycleKey = "atc.pinnedChartsCycle"
+    private let layersKey = "atc.chartLayersWanted"
+    private let adoptedKey = "atc.chartsOnDiskRecorded"
+    /// The cycle during which the pilot last cancelled a download.
+    private let stoppedKey = "atc.chartsStoppedAtCycle"
 
-    /// Modest ceiling on the *incidental* on-disk pack cache (route/around-me prefetch + free-pan) for the
-    /// current cycle. Pinned offline downloads don't count against it. Old cycles are pruned outright;
-    /// within a cycle we LRU-evict non-pinned packs by file date so free-panning can't silently fill the device.
-    private let diskBudgetBytes = 600 * 1024 * 1024
+    /// What the run under way is getting, and for whom. Layers wait here for the chart list.
+    private var asks: [String: Ask] = [:]
+    /// The packs the filed flight needs (see `FlightPacker`): the first to go, and not held back when a larger
+    /// download does not fit.
+    var flightPacks: Set<String> = []
+    private var layerAsks: [ChartLayer: Ask] = [:]
+    private static let triesPerPack = 3
+    /// The server is not answering: stop there instead of waiting out a time limit for each pack left.
+    private static let mostFailsInRow = 9
+    private let retryDelay: TimeInterval
 
+    private var pathMonitor: NWPathMonitor?
+    private var switches: AnyCancellable?
+    /// Bumped when a connection returns, so the map asks again for a chart it could not get.
+    @Published private(set) var linkRevision = 0
+    /// When the list in use came from the server.
+    private var listedAt = Date.distantPast
+    private static let listSeconds = 12.0 * 3600
+    /// The last pack asked for did not fit on the device.
+    private(set) var noRoom = false
     // MARK: Catalog
 
     /// Fetch the pack catalog once per launch (coalesced across concurrent callers) so opening the
@@ -182,19 +233,11 @@ final class ChartLibrary: ObservableObject {
         case offline
     }
 
-    /// The packs a cycle update should restore: the ones the pilot DELIBERATELY downloaded.
-    ///
-    /// Deliberately not "every file on disk". The charts directory holds two populations — pinned packs
-    /// the pilot chose, and packs that route/around-me prefetch and free panning pulled in incidentally,
-    /// which `enforceDiskBudget` is free to evict under a 600 MB LRU. Re-downloading the incidental set
-    /// at a new cycle would promote a pack the pilot never asked for into a permanent resident and
-    /// defeat that budget. Read the PERSISTED pins, since an in-memory set is dropped on a cycle change.
+    /// The packs this device should have at every cycle: all that were ever downloaded and not removed, and all that
+    /// were asked for. Read from the saved record, so a pack that has yet to arrive is in it too.
     func installedPackIDs() -> Set<String> {
-        let out = Set(defaults.stringArray(forKey: pinnedKey) ?? [])
-        assert(out.count <= 4096, "pinned pack set out of range")
-        return out
+        recorded.union((catalog?.entries ?? []).filter(wants).map(\.id))
     }
-
     /// Re-fetch the catalog and report what it means for THIS install.
     func checkForNewCycle() async -> CycleCheck {
         let before = cycle
@@ -214,29 +257,14 @@ final class ChartLibrary: ObservableObject {
     /// exactly what those checks exist to prevent.
     @discardableResult
     func updateInstalledPacks(_ ids: Set<String>, allowExpensive: Bool = false) async -> Bool {
-        // Filter by entitlement BEFORE `addIntent`. Recording intent for a pack the download funnel
-        // will refuse would leave the app believing the pilot asked for coverage they cannot have,
-        // and `pruneOldCycleFiles` reasons about that intent set.
         let wanted = (catalog?.entries ?? []).filter {
             ids.contains($0.id) && !isCached($0) && EntitlementStore.shared.can($0.capability)
         }
         guard !wanted.isEmpty else { if bulkTask == nil { bulk = .idle }; return true }
-        if !allowExpensive, !(await DownloadPolicy.shared.verdict(.userInitiated)).isAllowed { return false }
-        // Record the pilot's INTENT before a single byte moves. loadPinned() clears the pin set on a
-        // cycle change, so the first completed download used to rewrite UserDefaults with only that one
-        // id — and an update interrupted after 3 of 40 packs left the app believing the pilot had ever
-        // wanted 3. pruneOldCycleFiles then deleted the other 37 old-cycle files, which were the only
-        // copies they still had. Their coverage must survive a cancelled or crashed update.
-        // An update also covers packs that only panning brought in. Those are refreshed, not promoted.
-        let keep = ids.intersection(installedPackIDs())
-        addIntent(keep)                    // intent first; `pinned` follows each pack that lands
-        bulkTask?.cancel()
-        bulkGeneration &+= 1
-        let gen = bulkGeneration
-        bulkTask = Task { [weak self] in await self?.runBulkEntries(wanted, pinning: keep, generation: gen) }
+        if !allowExpensive, !(await policy(.userInitiated)).isAllowed { return false }
+        get(Set(wanted.map(\.id)), ask: allowExpensive ? .pilotOnAnyLink : .pilot)
         return true
     }
-
     @discardableResult
     func warm() async -> Bool {
         rollIfInForce()
@@ -258,7 +286,7 @@ final class ChartLibrary: ObservableObject {
                 }
                 let cat = try JSONDecoder().decode(ChartCatalog.self, from: data)
                 guard let self else { return false }
-                self.serverUnreachable = false; self.indexIsLive = true
+                self.serverUnreachable = false; self.indexIsLive = true; self.listedAt = Date()
                 self.adoptServer(cat, live: true)
                 self.writeCachedCatalog(data)     // the copy an offline launch will fly on
                 return true
@@ -314,15 +342,14 @@ final class ChartLibrary: ObservableObject {
 
     /// Everything that must follow a catalog becoming current, from either source.
     ///
-    /// `keepingOld` when this device moved to the new cycle by its own clock: there may be no signal, so an old
-    /// pack deleted now might be the only copy of that chart.
+    /// `keepingOld` when this device moved to the new cycle by its own clock, which may be wrong: nothing goes until
+    /// the server says the same, or a pack of the new cycle arrives from it.
     private func adopt(_ cat: ChartCatalog, keepingOld: Bool = false) {
+        adoptPacksOnDisk()
         catalog = cat
         cycle = cat.cycle
-        // Not while building our own: the map never compiles a chart just because the pilot panned to it, so an
-        // old pack deleted here would leave a hole that nothing fills.
-        if usingFAA { pruneSuperseded() } else if !keepingOld { pruneOldCycleFiles() }
-        loadPinned()
+        if !keepingOld { pruneSuperseded() }
+        updateMissing()
         refreshCachedBytes()
         packRevision &+= 1
     }
@@ -415,9 +442,8 @@ final class ChartLibrary: ObservableObject {
     /// The pack file to actually OPEN: this cycle's if it is there, else the newest older-cycle copy
     /// still on disk.
     ///
-    /// ⚠️ WITHOUT THIS, PUBLISHING A NEW CYCLE BLANKS EVERY PILOT'S OFFLINE KIT. `pruneOldCycleFiles`
-    /// deliberately KEEPS pinned packs across a rollover and its comment promises they survive "as a
-    /// labeled-expired fallback" — but nothing implemented the fallback. `localURL` returns only
+    /// ⚠️ WITHOUT THIS, PUBLISHING A NEW CYCLE BLANKS EVERY PILOT'S OFFLINE KIT. `pruneSuperseded` keeps an
+    /// old pack until its replacement is saved, but `localURL` returns only
     /// `<id>-<currentCycle>.mbtiles`, so the instant a newly published index.json was adopted every
     /// downloaded pack became invisible: the files were on disk, the reader asked for a name that did
     /// not exist yet, and the chart went blank. On a metered or absent connection the multi-gigabyte
@@ -556,52 +582,29 @@ final class ChartLibrary: ObservableObject {
         FileManager.default.fileExists(atPath: localURL(e).path)
     }
 
-    /// Delete cached packs from previous cycles so the pilot never reads an expired chart off disk — but
-    /// NEVER a PINNED pack (an explicit offline download). At an AIRAC rollover the pilot often opens the
-    /// map while briefly online BEFORE the new cycle is downloaded; the old code then wiped the whole pinned
-    /// US kit in the background, and if signal dropped they'd fly with zero charts (a red-hat finding). A
-    /// pinned old-cycle pack is kept as a labeled-expired fallback, and `readableURL` now actually
-    /// serves it when this cycle's file is absent — the Downloads screen reports it as an older cycle
-    /// (`stalePackCount`) and offers the re-download, so it is never silently passed off as current.
-    /// (This comment used to claim the reader only ever opened the current-cycle filename. It did,
-    /// which is precisely why a cycle roll blanked the map.) Incidental un-pinned prefetch packs are
-    /// still pruned to reclaim space.
-    private func pruneOldCycleFiles() {
-        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
-        let suffix = "-\(cycle).mbtiles"
-        // Read the PERSISTED pin ids, not the in-memory `pinned`: prune runs BEFORE loadPinned() (and
-        // loadPinned drops the in-memory set on a cycle change), so only UserDefaults still knows which packs
-        // the pilot explicitly downloaded. Those must survive the rollover; incidental prefetch is prunable.
-        let pinnedIDs = Set(defaults.stringArray(forKey: pinnedKey) ?? [])
-        for f in files where f.pathExtension == "mbtiles" && !f.lastPathComponent.hasSuffix(suffix) {
-            if Self.packID(f.lastPathComponent).map(pinnedIDs.contains) == true { continue }   // keep pilot's downloads
-            try? FileManager.default.removeItem(at: f)
-        }
-    }
-
-    /// While building our own: drop older copies of a pack only once this cycle's own copy is saved.
-    private func pruneSuperseded() {
-        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
-        for name in Self.superseded(files.map(\.lastPathComponent), by: cycle) {
+    /// Drop older copies of a pack once this cycle's own copy is saved, and never before: until then the old one is
+    /// the only chart there is, and the map draws it labeled as old.
+    private func pruneSuperseded(only id: String? = nil) {
+        for name in Self.superseded(packNames() ?? [], by: cycle) where id == nil || Self.packID(name) == id {
             try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
         }
     }
-
     /// Packs from cycles strictly BEFORE `cycle` whose own `cycle` copy is present. Never a later one: offline, the
     /// list in use can be older than a pre-cached pack that has since come into force.
     nonisolated static func superseded(_ names: [String], by cycle: String) -> [String] {
-        guard let now = ChartCatalog.cycleDate(cycle) else { return [] }
         let have = Set(names.filter { packCycle($0) == cycle }.compactMap(packID))
-        return names.filter { n in
-            guard let id = packID(n), have.contains(id), let c = packCycle(n) else { return false }
-            return ChartCatalog.cycleDate(c).map { $0 < now } ?? true            // legacy "2607" names predate them all
-        }
+        return names.filter { n in packID(n).map(have.contains) == true && isOlder(n, than: cycle) }
+    }
+
+    /// Is this pack file from a cycle before `cycle`? False when `cycle` cannot be dated.
+    nonisolated static func isOlder(_ name: String, than cycle: String) -> Bool {
+        guard let now = ChartCatalog.cycleDate(cycle), let c = packCycle(name) else { return false }
+        return ChartCatalog.cycleDate(c).map { $0 < now } ?? true                // legacy "2607" names predate them all
     }
 
     /// Pack ids with a copy the map could open now.
     func idsOnDisk() -> Set<String> {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
-        return Set(names.filter { !Self.isFuturePack($0, asOf: Date()) }.compactMap(Self.packID))
+        Set((packNames() ?? []).filter { !Self.isFuturePack($0, asOf: Date()) }.compactMap(Self.packID))
     }
 
     /// The pack id from an on-disk `<id>-<cycle>.mbtiles` filename.
@@ -610,7 +613,7 @@ final class ChartLibrary: ObservableObject {
     /// current FAA effective date `MM-DD-YYYY`, and an older 4-digit `YYNN`. The date form CONTAINS TWO
     /// DASHES, so the previous rule — everything before the LAST dash — returned "New_York_SEC-05-14"
     /// for every file the app writes today and matched no catalog id at all. That silently broke the one
-    /// guarantee `pruneOldCycleFiles` exists to make: unable to recognise a pinned pack, it deleted the
+    /// guarantee pruning has to make: unable to recognise a pinned pack, it deleted the
     /// pilot's explicitly-downloaded kit at the next cycle rollover — exactly the cockpit failure its
     /// own comment describes preventing.
     ///
@@ -666,7 +669,7 @@ final class ChartLibrary: ObservableObject {
     /// current catalog, and the charts it draws, exactly as they were.
     func buildFromFAA(now: Date = Date()) async -> FAAStart {
         let c = FAAChartSource.cycle(asOf: now)
-        let verdict = await DownloadPolicy.shared.verdict(.userInitiated)
+        let verdict = await policy(.userInitiated)
         guard verdict.isAllowed else { return .declined(verdict.explanation ?? "Waiting for Wi-Fi.") }
         let own = ChartCatalog(faaCycle: c, panels: ChartPanel.bundled)
         let ids = updatablePackIDs()
@@ -711,7 +714,7 @@ final class ChartLibrary: ObservableObject {
         building = true
         defer { building = false }
         // Asked again here because the wait can be many minutes, and the Wi-Fi may be gone.
-        if !allowMetered, !(await DownloadPolicy.shared.verdict(.userInitiated)).isAllowed { return nil }
+        if !allowMetered, !(await policy(.userInitiated)).isAllowed { return nil }
         if Task.isCancelled { return nil }
         let work = Self.buildDir
         try? fm.removeItem(at: work)                                       // anything an interrupted build left
@@ -740,7 +743,7 @@ final class ChartLibrary: ObservableObject {
             try? fm.removeItem(at: dst)
             try fm.moveItem(at: out, to: dst)
             buildFailures.removeAll { $0 == e.id }
-            landed(e.id)
+            landed(e.id, cycle: cycle)
             return dst
         } catch {
             // A stop is not remembered in `stoppedPacks`: that keeps the map from re-queueing a download, and
@@ -751,10 +754,21 @@ final class ChartLibrary: ObservableObject {
         }
     }
 
-    /// A pack file was just saved.
-    private func landed(_ id: String) { stoppedPacks.remove(id); packRevision &+= 1 }
+    /// A pack file was just saved. Whatever asked for it, it is now the pilot's: kept until they remove it, and
+    /// replaced each cycle.
+    private func landed(_ id: String, cycle saved: String) {
+        stoppedPacks.remove(id)
+        addIntent([id])
+        if saved == cycle { pruneSuperseded(only: id) }
+        updateMissing(); refreshCachedBytes()
+        packRevision &+= 1
+    }
 
     /// Download `e` to the file name for `cycle`, if it is not already there.
+    ///
+    /// ⚠️ "WI-FI ONLY" IS NOT CHECKED HERE, ON PURPOSE. This is how the map gets a chart that is missing under the
+    /// view, and the owner's decision is that it always does, on any connection including cellular: flying without
+    /// the chart is worse than the data it costs. Callers fetching anything else ask `DownloadPolicy` first.
     ///
     /// `expectStamp` is checked against the pack's own `faa_cycle` metadata when non-nil. The
     /// pre-cache passes it; the ordinary path does not, and the asymmetry is deliberate. A staged
@@ -784,6 +798,9 @@ final class ChartLibrary: ObservableObject {
         // starts one: never a pan, never a prefetch, never in the background.
         if usingFAA { return askedFor ? await buildOnDevice(e, cycle: cycle, to: dst, whenPaused: whenPaused,
                                                                allowMetered: allowMetered) : nil }
+        // One chart may use nearly all the space there is, but not the last of it.
+        noRoom = !hasHeadroom(for: e.bytes, reserve: Self.onScreenReserveBytes)
+        if noRoom { return nil }
         // Resolved again by id: a long run holds entries from the list it started with, and if a new cycle has been
         // adopted since, their old paths would be saved under the new cycle's name.
         var e = expectStamp == nil ? (catalog?.entries.first { $0.id == e.id } ?? e) : e
@@ -818,6 +835,8 @@ final class ChartLibrary: ObservableObject {
     @MainActor private final class Transfer {
         let task: Task<URL?, Never>
         var callers = 0, left = 0
+        /// The pilot removed this pack while it was on its way: do not save it.
+        var unwanted = false
         init(_ task: Task<URL?, Never>) { self.task = task }
     }
 
@@ -850,20 +869,36 @@ final class ChartLibrary: ObservableObject {
 
     private func relist() async {
         defer { relisting = nil }
-        guard let (fresh, data) = await fetchList(), let now = catalog, !usingFAA, fresh.cycle == now.cycle else { return }
-        catalog = fresh                                          // the same cycle: no file on disk changes meaning
+        guard let (fresh, data) = await fetchList(), let now = catalog, !usingFAA, fresh.rolled().cycle == now.cycle else { return }
+        catalog = fresh.rolled()                                          // the same cycle: no file on disk changes meaning
         writeCachedCatalog(data)
     }
 
+    /// Get the server's list if the one in use was only remembered, or is half a day old. The one in use stays until
+    /// the new one is here, so the map never waits on this.
+    private func refreshList() async {
+        rollIfInForce()
+        guard catalog != nil else { _ = await warm(); return }
+        guard !indexIsLive || Date().timeIntervalSince(listedAt) > Self.listSeconds else { return }
+        guard let (fresh, data) = await fetchList() else { return }
+        serverUnreachable = false; indexIsLive = true; listedAt = Date()
+        adoptServer(fresh, live: true)
+        writeCachedCatalog(data)
+    }
+
+    /// The list just as the server gave it: `adoptServer` has to know whether the server or this clock moved the cycle.
     private func fetchList() async -> (ChartCatalog, Data)? {
         let transport = self.transport
+        #if DEBUG
+        if CommandLine.arguments.contains("--chart-server-down") { return nil }
+        #endif
         guard let (tmp, resp) = try? await network.run("Chart index", category: .charts, whenPaused: .giveUp, {
             try await transport(ChartCatalog.url)
         }) else { return nil }
         defer { try? FileManager.default.removeItem(at: tmp) }
         guard (resp as? HTTPURLResponse)?.statusCode == 200, let data = try? Data(contentsOf: tmp),
               let list = try? JSONDecoder().decode(ChartCatalog.self, from: data) else { return nil }
-        return (list.rolled(), data)
+        return (list, data)
     }
 
     /// Whether to keep a downloaded file. One that is a sound pack of the wrong size is checked against the list as
@@ -892,10 +927,11 @@ final class ChartLibrary: ObservableObject {
             // NavDataLibrary.run.)
             defer { try? FileManager.default.removeItem(at: tmp) }
             guard (resp as? HTTPURLResponse)?.statusCode == 200,
-                  await accepts(tmp, e, cycle: cycle, key: dst.lastPathComponent, stamp: expectStamp) else { return nil }
+                  await accepts(tmp, e, cycle: cycle, key: dst.lastPathComponent, stamp: expectStamp),
+                  transfers[dst.lastPathComponent]?.unwanted != true else { return nil }    // removed while on its way
             try? FileManager.default.removeItem(at: dst)
             try FileManager.default.moveItem(at: tmp, to: dst)
-            landed(e.id)
+            landed(e.id, cycle: cycle)
             return dst
         } catch is NetworkActivity.Paused {
             // The pilot has chart packs switched off, before or during this transfer. Not a failure and not
@@ -910,7 +946,11 @@ final class ChartLibrary: ObservableObject {
             // remembering that kept the pack off the map until relaunch. (A pause is caught above.) Nor does
             // stopping the next cycle's copy say anything about today's.
             let stopped = error is CancellationError || (error as? URLError)?.code == .cancelled
-            if stopped, !Task.isCancelled, expectStamp == nil { stoppedPacks.insert(e.id) }
+            if stopped, !Task.isCancelled, expectStamp == nil {
+                stoppedPacks.insert(e.id)
+                // Nothing of it is here, so there is nothing to keep up to date either.
+                if packNames()?.contains(where: { Self.packID($0) == e.id }) == false { dropIntent(e.id) }
+            }
             return nil
         }
     }
@@ -931,6 +971,17 @@ final class ChartLibrary: ObservableObject {
     /// before queueing, so a stop is not undone by the next pan.
     func wasStopped(_ id: String) -> Bool { stoppedPacks.contains(id) }
 
+    // MARK: What an area needs, and what is here
+
+    /// How this device stands on the charts of `layers` over `rects`, or over the whole country when nil. Reads the
+    /// disk once. nil while there is no chart list, which is not the same as nothing needed. Does not look at what
+    /// the pilot's tier includes: ask only for layers it does.
+    func coverage(of rects: [MKMapRect]? = nil, layers: [ChartLayer]) -> ChartCoverage? {
+        guard let catalog else { return nil }
+        let needed = ChartCoverage.needed(layers.flatMap { $0.entries(catalog) }, over: rects)
+        return ChartCoverage(needed: needed, onDisk: packNames() ?? [], cycle: cycle)
+    }
+
     // MARK: Prefetch
 
     /// Catalog entries for `layer` whose bounds intersect any of `rects`.
@@ -950,21 +1001,23 @@ final class ChartLibrary: ObservableObject {
         // went straight to `ensureOnDisk`. Up to 8 packs per call, 30–70 MB each, on whatever link
         // happened to be up. That is the single most expensive thing this app can do without being
         // asked, and it was the one bulk path with no opinion about the connection at all.
-        guard await DownloadPolicy.shared.verdict(.background).isAllowed else { return }
-        // The pilot's own switch, checked before any row is created. `ensureOnDisk` refuses too, but
-        // doing it here as well keeps a paused category from even walking the catalog.
-        guard !network.isPaused(.charts) else { return }
+        guard await mayPrefetch() else { return }
         for layer in layers where layer.isRaster {
             var todo = packsCovering(rects, layer: layer)
                 .filter { !isCached($0) && !inFlight.contains($0.id) && !stoppedPacks.contains($0.id) }
             if todo.count > cap { todo = Array(todo.prefix(cap)) }
-            for e in todo {
+            for e in todo where hasHeadroom(for: e.bytes) {
                 inFlight.insert(e.id)
                 _ = await ensureOnDisk(e, cycle: cycle, expectStamp: nil, priority: .background)
                 inFlight.remove(e.id)
             }
         }
-        enforceDiskBudget()
+    }
+
+    /// Whether a download nobody asked for may start now: the pilot's connection settings, and their switch for charts.
+    func mayPrefetch() async -> Bool {
+        guard !network.isPaused(.charts) else { return false }
+        return await policy(.background).isAllowed
     }
 
     /// Prefetch the packs around a single position (device GPS / Stratux fix) — used on app open so
@@ -980,32 +1033,6 @@ final class ChartLibrary: ObservableObject {
     func nearestFix(preferring stratux: Coord?) async -> Coord? {
         if let stratux { return stratux }
         return await location.fix()
-    }
-
-    // MARK: Disk budget (LRU by file date)
-
-    /// Keep the current-cycle pack cache under `diskBudgetBytes` by deleting the oldest files first.
-    /// Deleting a pack a live reader still has open is safe on iOS (the fd stays valid until closed);
-    /// the file simply re-downloads next time it's needed.
-    private func enforceDiskBudget() {
-        // Nothing refills this cache while we build our own charts, and each pack cost the pilot a minute.
-        if usingFAA { return }
-        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
-        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys) else { return }
-        // Pinned offline downloads are exempt — only the incidental cache is bounded.
-        var packs = files.filter { $0.pathExtension == "mbtiles" && !isPinnedFile($0) }
-        func size(_ u: URL) -> Int { (try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 }
-        func date(_ u: URL) -> Date { (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast }
-        var total = packs.reduce(0) { $0 + size($1) }
-        guard total > diskBudgetBytes else { return }
-        packs.sort { date($0) < date($1) }                                  // oldest (least-recently-downloaded) first
-        for f in packs {
-            if total <= diskBudgetBytes { break }
-            let sz = size(f)
-            try? FileManager.default.removeItem(at: f)
-            total -= sz
-        }
-        refreshCachedBytes()
     }
 
     // MARK: Offline "download all US charts"
@@ -1037,130 +1064,280 @@ final class ChartLibrary: ObservableObject {
         return layers.filter { $0.isRaster }.flatMap { $0.entries(catalog) }
     }
 
-    /// Start downloading every US pack for the chosen layers (idempotent — skips what's already on disk).
-    /// Downloaded packs are **pinned** so the LRU cap never evicts them. No-op while one is already running.
+    /// Who wants a pack, which decides the connection it may use. A stronger ask replaces a weaker one.
+    enum Ask: Int {
+        case automatic              // nobody tapped anything: obeys the Wi-Fi setting and Low Data Mode
+        case pilot                  // the pilot asked: obeys the Wi-Fi setting
+        case pilotOnAnyLink         // the pilot asked, and agreed to use mobile data for it
+    }
+
+    /// Download every US pack of these layers. The request is saved before it starts and holds until it is met,
+    /// cancelled, or its charts are removed, so what one run does not get, a later one does.
     func startBulkDownload(layers: [ChartLayer], allowMetered: Bool = false) {
-        guard bulkTask == nil else { return }
+        let mine = layers.filter { $0.capability.map(EntitlementStore.shared.can) ?? false }
+        guard !mine.isEmpty else { return }
+        record(layers: askedLayers.union(mine))
+        liftStop()
+        for l in mine { layerAsks[l] = Self.stronger(layerAsks[l], allowMetered ? .pilotOnAnyLink : .pilot) }
+        spreadLayerAsks()
+        startRun()
+    }
+
+    /// Download these packs and keep them. Safe to call while a run is under way: they join it.
+    /// `.automatic` never builds a chart from the FAA's files and does nothing after a Cancel (see `stoppedByPilot`).
+    func get(_ ids: Set<String>, ask: Ask) {
+        let mine = catalog.map { c in
+            Set(c.entries.filter { ids.contains($0.id) && EntitlementStore.shared.can($0.capability) }.map(\.id))
+        } ?? ids
+        guard !mine.isEmpty, ask != .automatic || (!stoppedByPilot && !usingFAA) else { return }
+        addIntent(mine)
+        if ask != .automatic { liftStop(); stoppedPacks.subtract(mine) }
+        for id in mine { asks[id] = Self.stronger(asks[id], ask) }
+        startRun()
+    }
+
+    /// Finish whatever was asked for, or is held from an older cycle, and is not here yet. Called at launch, on
+    /// coming to the front, and when a connection returns. Obeys the pilot's download settings.
+    func resumeDownloads() async {
+        await refreshList()
+        if !usingFAA, !stoppedByPilot {
+            let left = (catalog?.entries ?? []).filter { wants($0) && !isCached($0) && !stoppedPacks.contains($0.id) }
+            get(Set(left.map(\.id)), ask: .automatic)          // a run under way, for the flight say, takes these up too
+        }
+        await bulkTask?.value
+    }
+
+    /// The pilot's Cancel. What this run was getting and has not arrived is forgotten; an earlier request for other
+    /// charts is not. Nothing resumes by itself until the pilot asks again or a new cycle needs the charts already
+    /// here to be replaced.
+    func cancelBulkDownload() {
+        let running = Set(asks.keys), waiting = Set(layerAsks.keys)
+        endRun()
+        defer { bulk = .idle }                                  // last: the screen reads the record when this changes
+        defaults.set(cycle, forKey: stoppedKey)
+        guard let names = packNames() else { return }
+        let dropped = running.subtracting(names.compactMap(Self.packID))
+        let cut = askedLayers.filter { l in waiting.contains(l) || l.entries(catalog).contains { dropped.contains($0.id) } }
+        for l in cut { addIntent(Set(l.entries(catalog).map(\.id))) }     // no longer wanted whole, but the rest still is
+        record(layers: askedLayers.subtracting(cut))
+        defaults.set(recorded.subtracting(dropped).sorted(), forKey: pinnedKey)
+    }
+
+    /// Whether the run under way is getting any of these.
+    func isGetting(_ ids: Set<String>) -> Bool { bulk.isRunning && asks.keys.contains(where: ids.contains) }
+
+    /// Whether these download without another tap, once the connection and the settings allow it. `packing`: the
+    /// flight is packed by itself, which asks for them if nothing has yet.
+    func comesByItself(_ ids: Set<String>, packing: Bool = false) -> Bool {
+        guard !usingFAA, !stoppedByPilot, stoppedPacks.isDisjoint(with: ids) else { return false }
+        return packing || ids.isSubset(of: installedPackIDs())
+    }
+
+    /// What the pilot's settings and the connection say to a download they tap now.
+    func connection() async -> DownloadPolicy.Verdict { await policy(.userInitiated) }
+
+    /// The pilot cancelled a download during this cycle and has not asked for one since.
+    var stoppedByPilot: Bool { !cycle.isEmpty && defaults.string(forKey: stoppedKey) == cycle }
+    /// Something the pilot did asks for charts again: a tap on a download, or a new flight plan.
+    func liftStop() { defaults.removeObject(forKey: stoppedKey) }
+
+    private static func stronger(_ a: Ask?, _ b: Ask) -> Ask { a.map { $0.rawValue > b.rawValue ? $0 : b } ?? b }
+
+    /// Turn "this whole layer" into its packs, once there is a list to read them from.
+    private func spreadLayerAsks() {
+        guard let catalog else { return }
+        for (layer, ask) in layerAsks {
+            for e in layer.entries(catalog) {
+                asks[e.id] = Self.stronger(asks[e.id], ask)
+                stoppedPacks.remove(e.id)
+            }
+            addIntent(Set(layer.entries(catalog).map(\.id)))
+        }
+        layerAsks = [:]
+    }
+
+    private func startRun() {
+        guard bulkTask == nil else { return }                  // the run under way takes up what was just added
         bulkGeneration &+= 1
         let gen = bulkGeneration
-        bulkTask = Task { await self.runBulk(layers: layers, allowMetered: allowMetered, generation: gen) }
+        bulkTask = Task { [weak self] in await self?.runBulk(generation: gen) }
     }
 
-    func cancelBulkDownload() {
+    /// Let go of the run. A cancelled one may take a moment to notice, and no longer owns `bulk`.
+    private func endRun() {
         bulkTask?.cancel()
-        bulkGeneration &+= 1               // the cancelled run may take a moment to notice; it no longer owns `bulk`
         bulkTask = nil
-        bulk = .idle
+        bulkGeneration &+= 1
+        asks = [:]; layerAsks = [:]
     }
 
-    /// Bulk-download an explicit entry list (the cycle-update path), sharing the bulk progress state.
-    private func runBulkEntries(_ list: [ChartCatalog.Entry], pinning keep: Set<String>, generation: Int) async {
-        // bulkTask is the mutual-exclusion token for bulk downloading, so EVERY exit must release it —
-        // leaking it permanently poisons startBulkDownload's `guard bulkTask == nil` and the
-        // "Download all" row becomes a dead button for the rest of the launch. The generation check
-        // stops a finishing run from clearing a NEWER run's handle, which would let two bulk downloads
-        // proceed at once and leave the Cancel button wired to neither.
-        defer { if generation == bulkGeneration { bulkTask = nil; bulk = .idle } }
-        var done = 0
-        bulk = .running(done: 0, total: list.count)
-        for e in list.prefix(4096) {                                          // bounded (rule 2)
-            if Task.isCancelled { return }
-            _ = await download(e, pin: keep.contains(e.id))
-            guard generation == bulkGeneration else { return }
-            done += 1
-            bulk = .running(done: done, total: list.count)
+    private func askedEntries() -> [ChartCatalog.Entry] {
+        (catalog?.entries ?? []).filter { e in
+            guard let ask = asks[e.id], EntitlementStore.shared.can(e.capability) else { return false }
+            return ask != .automatic || !usingFAA
         }
-        refreshCachedBytes()
     }
 
-    private func runBulk(layers: [ChartLayer], allowMetered: Bool = false, generation: Int) async {
-        // As in `runBulkEntries`: a run that has been replaced must not touch the newer run's handle or progress.
-        func finish(_ s: BulkDownload) { if generation == bulkGeneration { bulk = s; bulkTask = nil } }
-        let warmed = await warm()
+    /// The next pack to try: what the pilot asked for first, then what the flight needs. One that failed waits for
+    /// all the others.
+    private func nextPack(_ tries: [String: Int]) -> ChartCatalog.Entry? {
+        func rank(_ e: ChartCatalog.Entry) -> (Int, Int, Int) {
+            (-(asks[e.id]?.rawValue ?? 0), tries[e.id] ?? 0, flightPacks.contains(e.id) ? 0 : 1)
+        }
+        let most = usingFAA ? 1 : Self.triesPerPack              // a build that failed would only fail again, slowly
+        return askedEntries()
+            .filter { !isCached($0) && !stoppedPacks.contains($0.id) && (tries[$0.id] ?? 0) < most }
+            .min { rank($0) < rank($1) }
+    }
+
+    /// Work through `asks`. Every exit but a replaced run releases `bulkTask`, or nothing could be downloaded again
+    /// until the next launch.
+    private func runBulk(generation: Int) async {
+        let listed = await warm()
         guard generation == bulkGeneration else { return }
-        guard warmed else { finish(.failed("Chart index unavailable")); return }
-        let all = entries(for: layers)
-        let total = all.count
-        var done = 0, added = 0
-        bulk = .running(done: 0, total: total)
-        for e in all {
-            if Task.isCancelled { finish(.idle); return }
-            // RE-CHECKED EVERY PACK, not just at the start. A full-country download is ~2 GB over
-            // tens of minutes; an iPad that began on home Wi-Fi and is now in a car on a hotspot has
-            // changed the answer, and a promise about data cost that is only evaluated once is not a
-            // promise. The probe is a few milliseconds against a pack that takes seconds.
-            if !allowMetered {
-                let verdict = await DownloadPolicy.shared.verdict(.userInitiated, requires: e.capability)
-                if !verdict.isAllowed {
-                    finish(.failed(verdict.explanation ?? "Paused."))
-                    return
-                }
-            }
-            var ok = isCached(e)
-            if !ok, await ensureOnDisk(e, cycle: cycle, expectStamp: nil, askedFor: true,
-                                         allowMetered: allowMetered) != nil { ok = true; added += 1 }
-            if ok { markDownloaded(e.id) }                  // persist each so a mid-download kill keeps its pins
+        guard listed else { endRun(); bulk = .failed("The chart list could not be loaded."); return }
+        spreadLayerAsks()
+        var tries: [String: Int] = [:], added = 0, failsInRow = 0, why: String?
+        while let e = nextPack(tries) {                         // bounded: a few tries for each pack of a finite list
+            if tries[e.id] != nil { try? await Task.sleep(nanoseconds: UInt64(retryDelay * 1_000_000_000)) }
+            let ask = asks[e.id]
+            why = await obstacle(to: e)
             guard generation == bulkGeneration else { return }
-            done += 1
-            bulk = .running(done: done, total: total)
-            refreshCachedBytes()
+            if why != nil {
+                guard nextPack(tries)?.id == e.id, asks[e.id] == ask else { continue }   // asked for more meanwhile
+                break
+            }
+            showProgress()
+            tries[e.id, default: 0] += 1
+            let ok = await fetchAsked(e)
+            guard generation == bulkGeneration else { return }
+            if ok { added += 1; failsInRow = 0 } else { failsInRow += 1 }
+            if failsInRow >= Self.mostFailsInRow { why = "Several charts in a row did not arrive."; break }
         }
-        finish(.finished(added: added))
+        finishRun(added: added, why: why)
     }
 
+    private func finishRun(added: Int, why: String?) {
+        let left = askedEntries().filter { !isCached($0) }.map(\.id)
+        let stopped = !left.isEmpty && left.allSatisfy(stoppedPacks.contains)
+        let why = why ?? (stopped ? "You stopped these in Data activity." : nil)
+        endRun()
+        refreshCachedBytes()
+        bulk = left.isEmpty ? .finished(added: added) : .incomplete(missing: left, why: why)
+    }
+
+    private func showProgress() {
+        let all = askedEntries()
+        bulk = .running(done: all.filter { isCached($0) }.count, total: all.count)
+    }
+
+    private func fetchAsked(_ e: ChartCatalog.Entry) async -> Bool {
+        let ask = asks[e.id] ?? .automatic
+        let mine = downloadingIDs.insert(e.id).inserted         // false: its own row is already downloading it
+        defer { if mine { downloadingIDs.remove(e.id) } }
+        return await ensureOnDisk(e, cycle: cycle, expectStamp: nil, priority: ask == .automatic ? .background : .normal,
+                                  askedFor: ask != .automatic, allowMetered: ask == .pilotOnAnyLink) != nil
+    }
+
+    /// Why the run cannot go on, or nil. Asked before EVERY pack: a full set takes tens of minutes, and an iPad that
+    /// began on home Wi-Fi may by now be in a car on a hotspot.
+    private func obstacle(to e: ChartCatalog.Entry) async -> String? {
+        if network.isPaused(.charts) { return "Chart packs are switched off in Data activity." }
+        let ask = asks[e.id] ?? .automatic
+        let verdict = await policy(ask == .automatic ? .background : .userInitiated)
+        let agreed = ask == .pilotOnAnyLink && verdict != .offline
+        if !verdict.isAllowed, !agreed { return verdict.explanation ?? "Waiting for a connection." }
+        // Weaker asks come later, and do not hold this one back when they do not fit.
+        let waiting = askedEntries().filter { !isCached($0) && (asks[$0.id]?.rawValue ?? 0) >= ask.rawValue }
+        return spaceProblem(flightPacks.contains(e.id) ? waiting.filter { flightPacks.contains($0.id) } : waiting)
+    }
+
+    /// Packs that arrive or are removed after a run ended short are no longer missing.
+    private func updateMissing() {
+        guard case .incomplete(let ids, let why) = bulk else { return }
+        let left = (catalog?.entries ?? []).filter { ids.contains($0.id) && wants($0) && !isCached($0) }.map(\.id)
+        guard left != ids else { return }
+        bulk = left.isEmpty ? .finished(added: ids.count) : .incomplete(missing: left, why: why)
+    }
+
+    // MARK: When a connection returns
+
+    /// Watch for anything that lets downloads go on: a connection, chart packs switched back on, Wi-Fi only switched
+    /// off. Called at launch; later calls do nothing.
+    func watchConnection() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor in self?.connectionReturned() }
+        }
+        monitor.start(queue: DispatchQueue(label: "charts.path"))
+        pathMonitor = monitor
+        let unpaused = network.$pausedCategories.map { $0.contains(.charts) }.removeDuplicates().dropFirst().filter { !$0 }
+        let anyLink = DownloadPolicy.shared.$wifiOnly.removeDuplicates().dropFirst().filter { !$0 }
+        switches = unpaused.merge(with: anyLink).receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.connectionReturned() }
+    }
+
+    func connectionReturned() {
+        linkRevision &+= 1                                      // the map asks again for what it could not get
+        Task { await resumeDownloads(); await precacheNextCycle() }
+    }
     // MARK: Per-region (single-pack) offline download — the Downloads page
 
-    /// Whether a pack was deliberately downloaded for offline use (pinned, LRU-exempt) vs incidental cache.
-    func isPinned(_ e: ChartCatalog.Entry) -> Bool { pinned.contains(e.id) }
-
-    /// Download one pack for offline use and pin it (exempt from the LRU cap). Idempotent; safe to call
-    /// on an already-cached pack (just pins it). Returns whether the pack is on disk afterwards.
+    /// Download one pack. Idempotent. Returns whether the pack is on disk afterwards.
     @discardableResult
-    func download(_ e: ChartCatalog.Entry, allowMetered: Bool = false, pin: Bool = true) async -> Bool {
-        // Already under way: wait for it, so a new run never counts as done a pack an old, cancelled one dropped.
+    func download(_ e: ChartCatalog.Entry, allowMetered: Bool = false) async -> Bool {
+        // Already under way: wait for it.
         while downloadingIDs.contains(e.id) {
             guard (try? await Task.sleep(nanoseconds: 250_000_000)) != nil else { return isCached(e) }
         }
+        if isCached(e) { addIntent([e.id]); return true }
+        guard EntitlementStore.shared.can(e.capability) else { return false }
         // A backstop, not the primary gate: the Downloads row asks the policy first so it can offer
         // the pilot an explicit override. Enforced here too because "Wi-Fi only" has to be true of
         // every caller, including ones added later.
-        if !allowMetered, !isCached(e),
-           !(await DownloadPolicy.shared.verdict(.userInitiated, requires: e.capability)).isAllowed { return false }
+        if !allowMetered, !(await policy(.userInitiated)).isAllowed { return false }
         downloadingIDs.insert(e.id)
         defer { downloadingIDs.remove(e.id) }
         stoppedPacks.remove(e.id)      // tapping Download IS asking again — forget the earlier stop
-        var ok = isCached(e)
+        addIntent([e.id])              // before a byte moves: if this is cut short, the next launch finishes it
         // `.wait`, not the default `.giveUp`: the pilot tapped Download on this exact pack. If chart
         // packs happen to be switched off it queues visibly as "paused by you" on the Data activity
         // screen, where "Get now" will let this one row through without lifting the pause.
-        if !ok { ok = await ensureOnDisk(e, cycle: cycle, expectStamp: nil, whenPaused: .wait, askedFor: true,
-                                              allowMetered: allowMetered) != nil }
-        if ok { if pin { markDownloaded(e.id) }; refreshCachedBytes() }
-        return ok
+        return await ensureOnDisk(e, cycle: cycle, expectStamp: nil, whenPaused: .wait, askedFor: true,
+                                  allowMetered: allowMetered) != nil
     }
 
-    /// Remove one downloaded pack and unpin it.
+    /// Remove one pack for good: its files, its place in the record, and any copy still on its way.
     func remove(_ e: ChartCatalog.Entry) {
+        for (key, t) in transfers where Self.packID(key) == e.id { t.unwanted = true }
+        asks[e.id] = nil
+        // The layer is no longer wanted whole, or this pack would be back at the next launch. The others still are.
+        for layer in askedLayers where layer.capability == e.capability {
+            addIntent(Set(layer.entries(catalog).map(\.id)))
+            record(layers: askedLayers.subtracting([layer]))
+        }
         // Every cycle's copy, not just this one's: a staged pack would reappear by itself at the roll, and an
         // older one would go straight back on the map, expired.
-        for f in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        where Self.packID(f.lastPathComponent) == e.id { try? FileManager.default.removeItem(at: f) }
-        dropIntent(e.id); refreshCachedBytes(); packRevision &+= 1
-    }
-
-    /// Delete every cached pack (incidental + pinned offline downloads) and clear the pins — the
-    /// "remove downloaded charts" action.
-    func removeAllCachedCharts() {
-        if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
-            for f in files where f.pathExtension == "mbtiles" { try? FileManager.default.removeItem(at: f) }
+        for name in packNames() ?? [] where Self.packID(name) == e.id {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
         }
-        pinned.removeAll()
-        defaults.set([String](), forKey: pinnedKey)
-        defaults.set(cycle, forKey: pinnedCycleKey)
-        refreshCachedBytes(); packRevision &+= 1
-        if case .finished = bulk { bulk = .idle }
+        dropIntent(e.id); updateMissing(); refreshCachedBytes(); packRevision &+= 1
     }
 
+    /// Delete every chart pack and forget every request — the "remove downloaded charts" action.
+    func removeAllCachedCharts() {
+        endRun(); cancelPrecache()
+        for t in transfers.values { t.unwanted = true }
+        for name in packNames() ?? [] where name.hasSuffix(".mbtiles") {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
+        }
+        defaults.set([String](), forKey: pinnedKey)
+        record(layers: [])
+        bulk = .idle
+        refreshCachedBytes(); packRevision &+= 1
+    }
     /// True when the current network path is cellular / a personal hotspot (so the UI can confirm before a
     /// ~2 GB bulk download). One-shot: reads the first path update, then tears the monitor down.
     func isExpensiveConnection() async -> Bool {
@@ -1188,9 +1365,8 @@ final class ChartLibrary: ObservableObject {
     /// been sitting there for a fortnight. Pre-caching 40 packs and pre-caching none differ only in
     /// what the map looks like the morning after.
     ///
-    /// Runs under the pilot's two settings (`DownloadPolicy`), re-checked per pack, and never touches
-    /// a pack they did not already download — pre-caching is for keeping a kit current, never for
-    /// building one.
+    /// Runs under the pilot's two settings (`DownloadPolicy`), re-checked per pack, and covers what the pilot has or
+    /// has asked for — pre-caching is for keeping a kit current, never for building one.
     @discardableResult
     func precacheNextCycle(now: Date = Date()) async -> Precache {
         guard precacheTask == nil else { return precache }
@@ -1201,34 +1377,36 @@ final class ChartLibrary: ObservableObject {
         guard staged.effectiveDate != nil, !staged.isInForce(asOf: now), staged.cycle != cycle else {
             precache = .idle; return precache
         }
-        let wanted = installedPackIDs()
-        let mine = staged.entries.filter { wanted.contains($0.id) }
+        let mine = staged.entries.filter { wants($0) && EntitlementStore.shared.can($0.capability) }
         guard !mine.isEmpty else { precache = .idle; return precache }
 
-        let todo = mine.filter {
+        let left = mine.filter {
             !FileManager.default.fileExists(atPath: localURL($0.id, cycle: staged.cycle).path)
         }
-        guard !todo.isEmpty else {
+        guard !left.isEmpty else {
             precache = .ready(cycle: staged.cycle, packs: mine.count); return precache
         }
 
+        // The flight's own charts first, and alone when there is no room for the rest.
+        let flight = left.filter { flightPacks.contains($0.id) }
+        let fits = flight.isEmpty || hasHeadroom(for: left.reduce(0) { $0 + $1.bytes })
+        let todo = fits ? flight + left.filter { !flightPacks.contains($0.id) } : flight
         let need = todo.reduce(0) { $0 + $1.bytes }
         guard hasHeadroom(for: need) else {
             precache = .waiting("Not enough free space to pre-cache \(staged.cycle) "
                                 + "(needs \(ByteCountFormatter.string(fromByteCount: Int64(need), countStyle: .file))).")
             return precache
         }
-        let verdict = await DownloadPolicy.shared.verdict(.background)
+        let verdict = await policy(.background)
         guard verdict.isAllowed else {
             precache = .waiting(verdict.explanation ?? "Waiting.")
             return precache
         }
-        let have = mine.count - todo.count
         // Asked again after the waits above: another call may have started, or the pilot switched it off.
         guard precacheTask == nil, DownloadPolicy.shared.precacheNextCycle else { return precache }
         precacheGeneration &+= 1
         let gen = precacheGeneration
-        precacheTask = Task { [weak self] in await self?.runPrecache(staged, todo: todo, have: have, generation: gen) }
+        precacheTask = Task { [weak self] in await self?.runPrecache(staged, todo: todo, generation: gen) }
         return precache
     }
 
@@ -1239,19 +1417,20 @@ final class ChartLibrary: ObservableObject {
         precache = .idle
     }
 
-    private func runPrecache(_ staged: ChartCatalog.Staged, todo: [ChartCatalog.Entry], have: Int, generation: Int) async {
+    private func runPrecache(_ staged: ChartCatalog.Staged, todo: [ChartCatalog.Entry], generation: Int) async {
         // Checked after every wait: a stopped run must not clear a newer one's handle, or nothing can stop that one.
         defer { if generation == precacheGeneration { precacheTask = nil } }
         guard generation == precacheGeneration else { return }
         var done = 0
         precache = .running(done: 0, total: todo.count)
         for e in todo.prefix(4096) {                                       // bounded (rule 2)
-            let verdict = await DownloadPolicy.shared.verdict(.background)
+            let verdict = await policy(.background)
             guard generation == precacheGeneration, !Task.isCancelled else { return }
             guard verdict.isAllowed else {                                 // left Wi-Fi mid-run
                 precache = .waiting(verdict.explanation ?? "Waiting.")
                 return
             }
+            guard wants(e) else { continue }                               // removed while this one waited its turn
             // `expectStamp` holds the publisher to its claim — a staged pack carrying the OLD cycle's
             // faa_cycle stamp is the exact artifact `publish_packs.read_pack` refuses to upload, and
             // the one failure that would otherwise surface as a pilot briefing off last cycle's chart
@@ -1261,10 +1440,11 @@ final class ChartLibrary: ObservableObject {
             guard generation == precacheGeneration else { return }
             precache = .running(done: done, total: todo.count)
         }
-        let onDisk = have + done, want = have + todo.count
-        precache = onDisk == want
-            ? .ready(cycle: staged.cycle, packs: want)
-            : .partial(cycle: staged.cycle, have: onDisk, want: want)
+        let mine = staged.entries.filter { wants($0) && EntitlementStore.shared.can($0.capability) }
+        let have = mine.filter { FileManager.default.fileExists(atPath: localURL($0.id, cycle: staged.cycle).path) }.count
+        precache = have == mine.count
+            ? .ready(cycle: staged.cycle, packs: have)
+            : .partial(cycle: staged.cycle, have: have, want: mine.count)
         refreshCachedBytes()
     }
 
@@ -1273,6 +1453,7 @@ final class ChartLibrary: ObservableObject {
 
     /// Delete the staged cycle's packs — the pilot turning pre-caching off and reclaiming the space.
     func removeStagedPacks() {
+        rollIfInForce()                                                    // once in force, they are the charts in use
         guard let staged = catalog?.next?.cycle,
               let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
         else { return }
@@ -1285,86 +1466,81 @@ final class ChartLibrary: ObservableObject {
 
     /// Is there room for `bytes` with a reserve left over?
     ///
-    /// Pre-caching is a convenience that runs unprompted, so it must never be the reason a device
-    /// fills up — a full disk on an EFB takes the logbook, the plates and the track log with it. The
-    /// 2 GB reserve is deliberately larger than any single pack. Proceeds when the volume cannot be
-    /// queried: that is a missing answer, not a negative one, and `ensureOnDisk` cleans up after a
-    /// download that cannot complete.
-    private func hasHeadroom(for bytes: Int) -> Bool {
-        guard let free = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-            .volumeAvailableCapacityForImportantUsage else { return true }
-        return Int64(bytes) + Self.precacheReserveBytes < free
+    /// Bulk work must never be the reason a device fills up: a full disk on an EFB takes the logbook, the plates and
+    /// the track log with it. Proceeds when the volume cannot be queried: that is a missing answer, not a negative
+    /// one, and `ensureOnDisk` cleans up after a download that cannot complete.
+    private func hasHeadroom(for bytes: Int, reserve: Int64 = precacheReserveBytes) -> Bool {
+        guard let free = freeSpace(dir) else { return true }
+        return Int64(bytes) + reserve < free
     }
 
-    static let precacheReserveBytes: Int64 = 2 * 1024 * 1024 * 1024
-
-    // MARK: Pinned-pack persistence
-
-    /// Is this file one of the pilot's explicit downloads, and therefore exempt from the disk budget?
-    ///
-    /// ⚠️ CYCLE-AGNOSTIC, AND IT HAS TO BE. This matched only `-<currentCycle>.mbtiles`, which was
-    /// right when the reader opened nothing else. It is not any more: `readableURL` deliberately
-    /// serves an OLDER-cycle pack when this cycle's is absent, and `pruneOldCycleFiles` deliberately
-    /// keeps those files for it. `enforceDiskBudget` asked this function whether they were pinned,
-    /// was told no, and was free to delete the very packs the map had fallen back to — turning the
-    /// cycle-roll fix into a slower version of the bug it fixed.
-    ///
-    /// `loadPinned` drops the in-memory pin set on a cycle change, so the persisted ids are consulted
-    /// too; those are what survive a rollover and what `pruneOldCycleFiles` already keys off.
-    private func isPinnedFile(_ url: URL) -> Bool {
-        guard let id = Self.packID(url.lastPathComponent) else { return false }
-        if pinned.contains(id) { return true }
-        return (defaults.stringArray(forKey: pinnedKey) ?? []).contains(id)
+    /// The most extra space these packs take while they download. An older copy goes as soon as its new one is
+    /// saved, so refreshing a full set does not need room for two of them.
+    func spaceNeeded(_ list: [ChartCatalog.Entry]) -> Int {
+        if usingFAA { return list.isEmpty ? 0 : list.reduce(0) { $0 + $1.bytes * 2 } + Int(FAAChartCompiler.scratchBytes) }
+        let old = supersededSizes()
+        let grows = list.reduce(0) { $0 + max(0, $1.bytes - (old[$1.id] ?? 0)) }
+        return grows + (list.map { min($0.bytes, old[$0.id] ?? 0) }.max() ?? 0)
     }
 
-    /// TWO SETS, ONE STORE, AND THE DIFFERENCE MATTERS.
-    ///
-    /// `pinned` (in memory) answers "is this pack downloaded at the CURRENT cycle" and drives the UI.
-    /// The persisted ids answer "which packs does this pilot want offline" — an INTENT that outlives
-    /// any one cycle, and the only record `pruneOldCycleFiles` has of which old-cycle files to keep as
-    /// fallbacks and `updateInstalledPacks` has of what to re-download.
-    ///
-    /// They used to be the same set written through one `savePinned()`, which was survivable only
-    /// because the in-memory set was simply EMPTIED on a cycle roll. Pre-caching breaks that: after a
-    /// roll some packs genuinely are present at the new cycle, so the in-memory set has to be
-    /// repopulated — and the moment it is, a shared writer would shrink the persisted intent to
-    /// whatever happened to be on disk. One pack downloaded after a partial pre-cache would drop the
-    /// other thirty-odd ids from the intent record, and the next `adopt` would delete their old-cycle
-    /// files: the pilot loses the stale-but-readable fallback for every pack the pre-cache missed.
-    /// So intent is only ever added to, and only removed when the pilot deletes a pack.
-    private func loadPinned() {
-        let intent = installedPackIDs()
-        if defaults.string(forKey: pinnedCycleKey) == cycle {
-            pinned = intent
-        } else {
-            // A cycle roll. Anything the pre-cache already landed under the NEW cycle's name is
-            // present and stays "downloaded" — that is the whole point of pre-caching, and reporting
-            // it as absent would offer the pilot a re-download of bytes they already have.
-            pinned = intent.filter { FileManager.default.fileExists(atPath: localURL($0, cycle: cycle).path) }
-            defaults.set(cycle, forKey: pinnedCycleKey)
+    /// Bytes on disk, by pack id, that go once this cycle's copy is saved.
+    private func supersededSizes() -> [String: Int] {
+        var out: [String: Int] = [:]
+        for name in packNames() ?? [] where Self.isOlder(name, than: cycle) {
+            guard let id = Self.packID(name) else { continue }
+            let size = (try? FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent(name).path))?[.size] as? NSNumber
+            out[id, default: 0] += size?.intValue ?? 0
         }
+        return out
     }
 
-    /// Record that `id` is on disk at the current cycle, and that the pilot wants it offline.
-    private func markDownloaded(_ id: String) {
-        pinned.insert(id)
-        addIntent([id])
+    /// What to tell the pilot when these packs do not fit, or nil when they do.
+    func spaceProblem(_ list: [ChartCatalog.Entry]) -> String? {
+        let need = spaceNeeded(list)
+        guard need > 0, !hasHeadroom(for: need) else { return nil }
+        func text(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
+        return "Not enough space. The charts need \(text(Int64(need))), with \(text(Self.precacheReserveBytes)) left free, "
+            + "and this device has \(text(freeSpace(dir) ?? 0)) free."
+    }
+    nonisolated static let precacheReserveBytes: Int64 = 2 * 1024 * 1024 * 1024
+    /// What one chart needed on screen must leave free. Less than bulk work: a missing chart is worse than a tight disk.
+    static let onScreenReserveBytes: Int64 = 200 * 1024 * 1024
+
+    // MARK: What the pilot has, and has asked for
+
+    /// The record of what to keep: pack ids, and layers wanted whole. It outlives any one cycle, and is what brings
+    /// each new cycle's copies in. Only added to, except when the pilot removes a pack or cancels a download.
+    private var recorded: Set<String> { Set(defaults.stringArray(forKey: pinnedKey) ?? []) }
+
+    /// Layers the pilot asked for whole, so that a pack the publisher adds later is part of the request.
+    var askedLayers: Set<ChartLayer> {
+        Set((defaults.stringArray(forKey: layersKey) ?? []).compactMap(ChartLayer.init(rawValue:)))
     }
 
-    /// Union into the persisted intent. Never a replace — see `loadPinned`.
+    private func record(layers: Set<ChartLayer>) { defaults.set(layers.map(\.rawValue).sorted(), forKey: layersKey) }
+
+    private func wants(_ e: ChartCatalog.Entry) -> Bool {
+        recorded.contains(e.id) || askedLayers.contains { $0.capability == e.capability }
+    }
+
     private func addIntent(_ ids: Set<String>) {
-        guard !ids.isEmpty else { return }
-        let merged = installedPackIDs().union(ids)
-        defaults.set(Array(merged), forKey: pinnedKey)
-        defaults.set(cycle, forKey: pinnedCycleKey)
+        guard !ids.isSubset(of: recorded) else { return }
+        defaults.set(recorded.union(ids).sorted(), forKey: pinnedKey)
     }
 
-    /// The pilot deleted a pack: drop it from both sets, so prune may reclaim its old-cycle copies.
     private func dropIntent(_ id: String) {
-        pinned.remove(id)
-        defaults.set(Array(installedPackIDs().subtracting([id])), forKey: pinnedKey)
-        defaults.set(cycle, forKey: pinnedCycleKey)
+        defaults.set(recorded.subtracting([id]).sorted(), forKey: pinnedKey)
     }
+
+    /// Earlier builds did not record packs that panning or a route brought in. Taken in once, before anything is pruned.
+    private func adoptPacksOnDisk() {
+        guard !defaults.bool(forKey: adoptedKey), let names = packNames() else { return }
+        addIntent(Set(names.compactMap(Self.packID)))
+        defaults.set(true, forKey: adoptedKey)
+    }
+
+    /// Every file name in the charts folder. nil if it cannot be read, which is not the same as empty.
+    private func packNames() -> [String]? { try? FileManager.default.contentsOfDirectory(atPath: dir.path) }
 }
 
 // MARK: - Route / location geometry helpers (shared by the map sheet and prefetch)
@@ -1384,6 +1560,22 @@ enum ChartGeo {
             let a = pts[i - 1], b = pts[i]
             return MKMapRect(x: min(a.x, b.x) - eps, y: min(a.y, b.y) - eps,
                              width: abs(a.x - b.x) + 2 * eps, height: abs(a.y - b.y) + 2 * eps)
+        }
+    }
+
+    /// The area a flight needs charts for: about `radiusNM` either side of each leg, and around `alone`, places
+    /// that may not be on it. Squares along the leg, so a long diagonal one does not pull in everything
+    /// inside its bounding box.
+    static func corridor(_ route: [Coord], alone: [Coord] = [], radiusNM: Double = 50) -> [MKMapRect] {
+        var at = alone + route.prefix(1)
+        for (a, b) in zip(route, route.dropFirst()) {
+            let steps = min(max(Int((Geo.nmBetween(a, b) / (radiusNM / 2)).rounded(.up)), 1), 1000)   // bounded (rule 2)
+            for i in 1..<steps { at.append(Geo.interpolate(a, b, fraction: Double(i) / Double(steps))) }
+            at.append(b)
+        }
+        return at.flatMap { c -> [MKMapRect] in
+            let r = rect(around: c, radiusNM: radiusNM)
+            return r.spans180thMeridian ? [r.intersection(.world), r.remainder] : [r]
         }
     }
 

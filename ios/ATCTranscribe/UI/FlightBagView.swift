@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// The Flight Bag: manage downloaded plates. Shows the chart-cycle validity (with an expiry badge),
-/// downloads the filed route's plates ("pack the bag"), the current airport's plates, or a whole
-/// region bundle, and reports/clears the on-disk cache. All downloads run in the background via
-/// `PlateBag` with a cancellable progress bar.
+/// The Flight Bag: whether the filed flight's charts and plates are on this device, and the button that packs them
+/// (`FlightPacker`). Also the plate cycle's validity, the current airport's plates, whole region bundles, and the
+/// on-disk plates. Plate downloads run in the background via `PlateBag` with a cancellable progress bar.
 struct FlightBagView: View {
     @EnvironmentObject var model: AppModel
     // Observed DIRECTLY (not through `model`) — a nested ObservableObject's changes don't propagate to
@@ -29,7 +28,7 @@ struct FlightBagView: View {
             .navigationTitle("Flight Bag")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
-            .onAppear { bag.refreshCacheStats() }
+            .onAppear { bag.refreshCacheStats(); Task { await model.flightPacker.refresh() } }
         }
         .tint(model.palette.accent)
         .confirmationDialog("Download region bundle?",
@@ -50,7 +49,7 @@ struct FlightBagView: View {
 
     private var cycleSection: some View {
         let p = model.palette
-        return Section("Chart cycle") {
+        return Section("Plate cycle") {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Cycle \(Procedures.cycle.isEmpty ? "—" : Procedures.cycle)")
@@ -111,19 +110,13 @@ struct FlightBagView: View {
     // MARK: route
 
     private var routeSection: some View {
-        let airports = PlateBag.routeAirports(model.flightPlan)
-        return Section("Your route") {
-            Toggle("Auto-pack when I file a flight plan", isOn: $model.autoPackFlightBag)
-            if airports.isEmpty {
-                Text("File a flight plan and its airports' plates download automatically.")
+        Section("Your route") {
+            Toggle("Pack charts and plates automatically when I file a flight plan", isOn: $model.autoPackFlightBag)
+            if !FlightArea.goesSomewhere(model.flightPlan) {
+                Text("File a flight plan to pack its charts and plates.")
                     .font(.dsLabel).foregroundStyle(model.palette.textDim)
             } else {
-                Button {
-                    bag.download(airports: airports, label: "Route · \(airports.count) airports")
-                } label: {
-                    Label("Pack \(airports.joined(separator: ", ")) · \(totalPlates(airports)) charts", systemImage: "arrow.down.circle")
-                }
-                .disabled(bag.isRunning)
+                FlightPackRows(packer: model.flightPacker, palette: model.palette)
             }
         }
     }
@@ -207,9 +200,6 @@ struct FlightBagView: View {
 
     // MARK: helpers
 
-    private func totalPlates(_ airports: [String]) -> Int {
-        airports.reduce(0) { $0 + Procedures.forAirport($1).count }
-    }
     private static let df: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "MMM d"; f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = TimeZone(identifier: "UTC")   // cycle dates are UTC — show them as-is, not shifted local

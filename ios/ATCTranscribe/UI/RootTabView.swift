@@ -64,6 +64,8 @@ struct RootTabView: View {
                 // rather than waiting to be found in Settings. It renders nothing when all is current.
                 DataCurrencyBanner { model.showSettings = true }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+                FlightPackBanner(packer: model.flightPacker, palette: model.palette) { model.showFlightBag = true }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 // A planned flight in a fixed-wing aircraft with no turn-back number of the pilot's own.
                 TurnbackPromptBanner()
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -89,6 +91,10 @@ struct RootTabView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             ChartLibrary.shared.rollIfInForce()        // a pre-loaded cycle takes over without any signal
         }
+        .sheet(isPresented: $model.showFlightBag) {
+            FlightBagView(bag: model.plateBag, currentAirport: nil).environmentObject(model)
+        }
+        .modifier(FullChartOfferAlert())
         .task { model.refreshDataCurrency() }
         .onReceive(ChartLibrary.shared.$packRevision.dropFirst().debounce(for: .milliseconds(500), scheduler: RunLoop.main)) { _ in
             model.refreshDataCurrency()

@@ -43,6 +43,10 @@ enum WhatsNew {
                     title: "Earlier builds could show minimums that were too low",
                     detail: "On some approach plates, the Minima panel and the approach brief showed the wrong figure. An LNAV/VNAV altitude could be labeled LNAV MDA, minimums that need a certain fix or equipment could appear as the normal ones, and a visibility such as 1\u{00BE} could be read as \u{00BC}. These are corrected. When Obelisk is not sure of a line, it now leaves it out or tells you to use the plate, so you will see that more often. Always check minimums against the plate."),
                 WhatsNewHighlight(
+                    icon: "arrow.down.circle",
+                    title: "Your charts are on the device before you fly",
+                    detail: "Filing a flight plan now packs every chart along the route, in every layer your subscription includes, plus the plates. The Flight Bag shows what is packed, and a bar over the tabs tells you when something is missing. Charts stay until you remove them, and each new cycle downloads by itself on Wi-Fi, about 2.2 GB if you keep them all. Settings \u{203A} Downloads can get every US chart at once. If a chart is still missing where you are looking on the map, it downloads on any connection, including cellular."),
+                WhatsNewHighlight(
                     icon: "location.slash",
                     title: "An old position no longer looks live",
                     detail: "When GPS stops, or you come back to the app, your last position is no longer shown as current. The GPS bar says No signal, and the aircraft comes off the plate until a new fix arrives."),

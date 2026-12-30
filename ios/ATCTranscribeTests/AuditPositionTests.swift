@@ -300,12 +300,10 @@ final class AuditPositionTests: XCTestCase {
 
     // MARK: state-6 — packing the flight bag
 
-    func testARouteIsPackedOnlyWhenEveryPlateArrived() {
-        XCTAssertTrue(AppModel.routeIsSettled(done: 40, total: 40, failed: 0))
-        XCTAssertTrue(AppModel.routeIsSettled(done: 0, total: 0, failed: 0), "all on disk already")
-        XCTAssertFalse(AppModel.routeIsSettled(done: 40, total: 40, failed: 40))
-        XCTAssertFalse(AppModel.routeIsSettled(done: 40, total: 40, failed: 1))
-        XCTAssertTrue(AppModel.routeIsSettled(done: 8, total: 40, failed: 2), "the pilot cancelled it")
+    func testOnlyACancelledPlateJobIsLeftAlone() {
+        XCTAssertFalse(FlightPacker.wasCancelled(done: 40, total: 40), "tried them all, whether or not they arrived")
+        XCTAssertFalse(FlightPacker.wasCancelled(done: 0, total: 0), "all on disk already")
+        XCTAssertTrue(FlightPacker.wasCancelled(done: 8, total: 40), "the pilot cancelled it")
     }
 
     // MARK: state-8 — expired after 'expires soon' was closed
