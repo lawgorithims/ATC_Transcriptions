@@ -127,7 +127,7 @@ final class GlobePlacementRenderTests: XCTestCase {
         c.inGlideGaps = s.gaps; c.inLZGlidePlan = s.glide
         c.inStormCells = s.cells; c.inStormThreatIDs = []; c.inStormAt = Self.now
         c.cacheInputs(layer: .sectional, routeCoords: s.route, breadcrumbCoords: [], radarTemplate: nil, holds: s.holds,
-                      ownship: nil, ownshipCourse: nil, ownshipAccuracyM: nil, ownshipIntegrity: .nominal, ownshipSpeedKt: nil,
+                      ownship: nil, ownshipCourse: nil, ownshipAccuracyM: nil, ownshipIntegrity: .nominal, ownshipOldAge: nil, ownshipSpeedKt: nil,
                       traffic: [], wxTrend: [], tfrs: s.tfrs, showAirspace: true, showNearby: true, showAirways: true,
                       declutter: false, plateOverlay: nil, routeIdents: [], routeLegs: [], focus: nil, restoreCamera: nil,
                       onTap: { _ in }, onAnchors: { _ in }, searchHighlight: nil)
