@@ -14,6 +14,7 @@ enum ProcedureRoute {
     static let maxLegs = 600
     static let maxProcedureLegs = 120
     static let maxEnroute = 256
+    static let maxArcSweepDeg = 300.0
 
     /// The ordered, plottable path for `plan`. Consecutive duplicate idents are collapsed (a procedure's
     /// first fix often repeats the enroute fix it joins). Never exceeds `maxLegs`.
@@ -100,7 +101,7 @@ enum ProcedureRoute {
             if let from = out.last?.coord, let centre {
                 // Appended DIRECTLY, not through appendDeduped: these carry no ident, and that guard
                 // would drop them — while its consecutive-ident collapse would fold them into one.
-                for p in arcPoints(from: from, to: coord, centre: centre) where out.count < maxLegs {
+                for p in arcPoints(from: from, to: coord, centre: centre, turn: leg.turnDirection) where out.count < maxLegs {
                     out.append(ResolvedLeg(ident: "", kind: .waypoint, coord: p, isPathOnly: true))
                 }
             }
@@ -121,7 +122,11 @@ enum ProcedureRoute {
     /// disagree by more than a tenth of the mean, the "centre" is not the centre of this curve, and a
     /// fabricated arc would be worse than the honest chord. (On the shipped data they agree to within
     /// 0.2 NM on 1,159 of 1,173 legs.)
-    static func arcPoints(from: Coord, to: Coord, centre: Coord) -> [Coord] {
+    ///
+    /// ⚠️ THE PUBLISHED TURN DECIDES WHICH WAY ROUND. The shorter way is wrong on 77 of the 1,459 coded
+    /// RF arcs and 4 AF arcs in the shipped cycle: KMSO's RNAV (RNP) Z 12 turns RIGHT through 219
+    /// degrees, and drawing the other 141 put the path on the far side of the centre. The shorter way is used only when the source publishes no turn.
+    static func arcPoints(from: Coord, to: Coord, centre: Coord, turn: String = "") -> [Coord] {
         let r1 = Geo.nmBetween(centre, from), r2 = Geo.nmBetween(centre, to)
         let r = (r1 + r2) / 2
         guard r > 0.5, abs(r1 - r2) <= max(0.2, r * 0.1) else { return [] }   // not an arc about this point
@@ -129,6 +134,14 @@ enum ProcedureRoute {
         var sweep = a2 - a1
         while sweep > 180 { sweep -= 360 }                                    // bounded: |sweep| < 360
         while sweep < -180 { sweep += 360 }
+        switch turn.uppercased() {
+        case "R": if sweep < 0 { sweep += 360 }
+        case "L": if sweep > 0 { sweep -= 360 }
+        default: break
+        }
+        // The largest published arc is 267.5 degrees. Nearly a full circle means `from` is not where this
+        // arc starts (the two ends are on one radial), so the chord stands.
+        guard abs(sweep) <= maxArcSweepDeg else { return [] }
         // One point per ~3 degrees keeps a 20 NM arc within a few hundred feet of the true curve.
         let steps = min(60, max(0, Int(abs(sweep) / 3.0)))
         guard steps > 1 else { return [] }
