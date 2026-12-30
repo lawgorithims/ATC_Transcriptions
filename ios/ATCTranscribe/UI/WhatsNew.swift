@@ -49,7 +49,7 @@ enum WhatsNew {
                 WhatsNewHighlight(
                     icon: "calendar.badge.checkmark",
                     title: "Current data built in",
-                    detail: "This version ships with the FAA cycle that took effect on December 24."),
+                    detail: "Procedures, plates, airports, airspace and the waypoints you type into a route all come from the FAA cycle that took effect on December 24. Some waypoints had been out of date since summer."),
                 WhatsNewHighlight(
                     icon: "doc.text.magnifyingglass",
                     title: "No more plates that cannot open",
