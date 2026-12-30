@@ -19,8 +19,8 @@ enum AlternateMinimaParser {
     /// Parse `ident`'s block out of the booklet's text.
     ///
     /// `publishedRunways` is REQUIRED and is the whole reason this can be done correctly — see `split`.
-    /// Returns nil when the airport is not listed, which is the normal case and means STANDARD alternate
-    /// minima apply, not that anything failed.
+    /// Returns nil when the airport is not found. The caller must not read that as "standard minima
+    /// apply": see `AlternateMinimaStore`.
     static func parse(text: String, ident: String,
                       publishedRunways: [String]) -> AlternateMinima? {
         let lines = text.components(separatedBy: .newlines)
@@ -92,7 +92,7 @@ enum AlternateMinimaParser {
     /// the first match is still the fallback for a booklet that sets its leaders differently.
     private static func blockStart(_ lines: [String], ident: String) -> Int? {
         let key = "(" + ident.trimmingCharacters(in: .whitespaces).uppercased() + ")"
-        // The booklet keys by the BARE FAA code, never the ICAO one: "(LEW)", not "(KLEW)".
+        // The booklet keys by the FAA code, never the ICAO one: "(LEW)", not "(KLEW)"; "(ANC)", not "(PANC)".
         let bare = "(" + AirportKey.forms(ident).alternate + ")"
         var first: Int?
         for (i, l) in lines.enumerated().prefix(20_000) {                    // bounded (rule 2)

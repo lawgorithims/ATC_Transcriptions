@@ -6,15 +6,15 @@ import Foundation
 /// PDFKit work, fine once and far too much per redraw. Keyed by booklet, airport AND cycle, so a new
 /// 28-day cycle never serves last cycle's restrictions.
 ///
-/// ⚠️ THREE OUTCOMES, NOT TWO. "Not listed" means STANDARD alternate minima apply and is the normal
-/// answer for most airports; "unreadable" means the app does not know. Collapsing them would tell a
-/// pilot that a restricted field is unrestricted — measured on the shipped cycle, 2,050 of the 2,051
-/// listed airports parse, and one booklet in the FAA's own index is a 404 page rather than a chart.
+/// ⚠️ "NOT FOUND" IS NOT "STANDARD MINIMUMS APPLY". The FAA index names a booklet for 2,066 of the
+/// 3,195 charted airports — the ones the booklet lists — and only those get here. So a field that was
+/// not found in its booklet is one the app failed to match, and saying "standard" would tell a pilot
+/// that a restricted field is unrestricted. Every Alaska, Hawaii and Puerto Rico field read that way.
 @MainActor
 final class AlternateMinimaStore: ObservableObject {
 
     struct Result: Equatable {
-        /// The airport's block, or nil when the booklet was read and does not list it.
+        /// The airport's block, or nil when the booklet was read and the field was not found in it.
         let minima: AlternateMinima?
         /// Set only when the booklet itself could not be read.
         let refusal: String?
@@ -22,6 +22,10 @@ final class AlternateMinimaStore: ObservableObject {
 
     @Published private(set) var results: [String: Result] = [:]
     @Published private(set) var loading: Set<String> = []
+
+    /// Shown when the booklet was read but this field was not found in it.
+    static let unmatchedNote = "This field could not be matched in the booklet, so its alternate minimums "
+        + "are not known here. Open the booklet to read them."
 
     /// Cap on retained parses (rule 2).
     static let maxCached = 200

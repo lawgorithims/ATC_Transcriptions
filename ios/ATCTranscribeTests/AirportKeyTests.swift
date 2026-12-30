@@ -15,10 +15,11 @@ final class AirportKeyTests: XCTestCase {
     }
 
     func testTheUSPrefixIsNotOnlyK() {
-        // Stripping only a leading K left Alaska, Hawaii, Guam and Puerto Rico resolving to nothing.
-        XCTAssertEqual(AirportKey.forms("PANC").alternate, "NC")
-        XCTAssertEqual(AirportKey.forms("PHNL").alternate, "NL")
-        XCTAssertEqual(AirportKey.forms("TJSJ").alternate, "SJ")
+        // Stripping only a leading K left Alaska, Hawaii, Guam and Puerto Rico resolving to nothing, and
+        // stripping two letters gave "NC" for a field whose FAA code is ANC. The airport table knows.
+        XCTAssertEqual(AirportKey.forms("PANC").alternate, "ANC")
+        XCTAssertEqual(AirportKey.forms("PHNL").alternate, "HNL")
+        XCTAssertEqual(AirportKey.forms("TJSJ").alternate, "SJU")
     }
 
     func testAThreeCharacterCodeIsLeftAlone() {
