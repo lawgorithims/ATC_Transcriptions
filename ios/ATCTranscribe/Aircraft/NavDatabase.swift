@@ -85,7 +85,7 @@ enum NavDatabase {
         var out: [NavPoint] = []
         for (ident, cands) in table where ident.hasPrefix(q) {
             guard let c = cands.first, c.count >= 3 else { continue }
-            out.append(NavPoint(ident: ident, coord: Coord(lat: c[0], lon: c[1]), kind: kind(forCode: Int(c[2]))))
+            out.append(NavPoint(ident: ident, coord: Coord(lat: c[0], lon: c[1]), kind: kind(forCode: code(c[2]))))
         }
         out.sort { ($0.ident == q ? 0 : 1, $0.ident.count, $0.ident) < ($1.ident == q ? 0 : 1, $1.ident.count, $1.ident) }
         return Array(out.prefix(limit))
@@ -100,6 +100,9 @@ enum NavDatabase {
         }
     }
 
+    /// A stored kind code, with anything unreadable taken as a plain fix.
+    private static func code(_ v: Double) -> Int { Int(exactly: v) ?? 2 }
+
     /// Nav points whose coordinate falls in `region`, for map context. Scans the full table (~90k idents)
     /// — call once off-main per settled region, not per camera frame. `types` filters by kind code
     /// (0=airport, 1=navaid, 2=fix). The default omits fixes (too dense for a regional view); the map
@@ -109,7 +112,7 @@ enum NavDatabase {
         var out: [NavPoint] = []
         for (ident, cands) in table {
             for c in cands where c.count >= 3 {
-                let t = Int(c[2])
+                let t = code(c[2])
                 if types.contains(t), region.contains(lat: c[0], lon: c[1]) {
                     out.append(NavPoint(ident: ident, coord: Coord(lat: c[0], lon: c[1]), kind: kind(forCode: t)))
                 }
@@ -146,7 +149,7 @@ enum NavDatabase {
     /// ident sets would compare the wrong things.
     static func idents(ofKind kind: Int) -> Set<String> {
         var out = Set<String>()
-        for (ident, entries) in table where entries.contains(where: { $0.count >= 3 && Int($0[2]) == kind }) {
+        for (ident, entries) in table where entries.contains(where: { $0.count >= 3 && code($0[2]) == kind }) {
             out.insert(ident)
         }
         return out

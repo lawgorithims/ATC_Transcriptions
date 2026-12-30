@@ -86,7 +86,8 @@ struct Aircraft: Identifiable, Equatable, Sendable {
 
     /// Decode a `/v2/point` response into normalized contacts plus the server clock (for a skew
     /// sanity check at the call site). Tolerant: a malformed `ac` element is skipped (never fatal),
-    /// and an unknown `alt_baro` is treated as on-ground rather than throwing.
+    /// an unreadable `alt_baro` is an unknown altitude, and a number no aircraft can have is dropped
+    /// while the aircraft is kept.
     static func decode(_ data: Data, fetchedAt: Date) throws -> (aircraft: [Aircraft], serverNow: Date?) {
         let resp = try JSONDecoder().decode(ADSBResponse.self, from: data)
         // `now` is a unix timestamp; these feeds emit milliseconds — normalize to seconds.
@@ -127,38 +128,44 @@ private struct ADSBResponse: Decodable {
         func aircraft(fetchedAt: Date) -> Aircraft? {
             guard let hex, !hex.isEmpty else { return nil }
             let cs = flight?.trimmingCharacters(in: .whitespaces)
+            let position = FeedNumber.coordinate(lat: lat, lon: lon)
             return Aircraft(
                 hex: hex,
                 callsign: (cs?.isEmpty == false) ? cs : nil,
                 registration: r?.trimmingCharacters(in: .whitespaces).nilIfEmpty,
                 typeCode: t?.nilIfEmpty,
-                lat: lat, lon: lon,
+                lat: position?.lat, lon: position?.lon,
                 altBaroFt: altBaro?.feet,
                 onGround: altBaro?.isGround ?? false,
-                gsKt: gs, trackDeg: track,
+                gsKt: FeedNumber.speedKt(gs), trackDeg: FeedNumber.trackDeg(track),
                 squawk: squawk?.nilIfEmpty,
-                distanceNm: dst,
+                distanceNm: FeedNumber.distanceNm(dst),
                 fetchedAt: fetchedAt,
                 // A contact with no `seen` is treated as ancient so the freshness prune drops it.
-                seenSec: seen ?? 1_000_000_000,
-                seenPosSec: seenPos)
+                // An age below zero is in the future, and would never go stale.
+                seenSec: max(0, seen ?? 1_000_000_000),
+                seenPosSec: seenPos.map { max(0, $0) })
         }
     }
 }
 
-/// `alt_baro` is either an integer (feet) or the string "ground". Tolerant: anything else → ground.
+/// `alt_baro` is either a number (feet) or the string "ground". Tolerant: anything else is unknown, never
+/// ground, which would show an airplane in the air as parked.
 private enum AltBaro: Decodable {
     case feet(Int)
     case ground
+    case unknown
 
     var feet: Int? { if case .feet(let f) = self { return f } else { return nil } }
     var isGround: Bool { if case .ground = self { return true } else { return false } }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
-        if let i = try? c.decode(Int.self) { self = .feet(i) }
-        else if let d = try? c.decode(Double.self) { self = .feet(Int(d)) }
-        else { self = .ground }
+        if let d = try? c.decode(Double.self) {
+            self = FeedNumber.altitudeFt(d).map(AltBaro.feet) ?? .unknown
+        } else {
+            self = (try? c.decode(String.self)) == "ground" ? .ground : .unknown
+        }
     }
 }
 

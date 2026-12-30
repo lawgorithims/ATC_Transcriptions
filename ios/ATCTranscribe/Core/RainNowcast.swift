@@ -39,6 +39,8 @@ enum RainNowcast {
     /// `ReflectivityAtLowestAltitude` frame, 2026-11-14). Anything at or below this is NOT dry, it is
     /// unknown.
     static let noCoverageDBZ: Float = -500
+    /// Giant hail reads about 75. Anything over this is not a measurement.
+    static let maxDBZ: Float = 100
     /// Disc radius at zero displacement: a mile of slop for the grid and the beam.
     static let baseRadiusNm = 1.0
     /// With no measured vector: a fixed disc. Growing it with time would turn nearby rain into a start
@@ -265,6 +267,10 @@ enum RainNowcast {
         return (upstream, min(maxRadiusNm, r))
     }
 
+    /// Radar saw this point. A value above anything radar can measure is a damaged frame: it says
+    /// nothing about rain, and would crash the conversion to a histogram bin.
+    static func isReading(_ v: Float) -> Bool { v.isFinite && v > noCoverageDBZ && v <= maxDBZ }
+
     /// Read the window in a disc. Points off the window or without coverage count as unknown.
     static func sampleDisc(_ w: Grib2Decoder.Window, at c: Coord, radiusNm: Double,
                            minute: Int, histogram: inout [Int]) -> Sample {
@@ -286,7 +292,7 @@ enum RainNowcast {
                 let j = cj + dj, i = ci + di
                 guard j >= 0, j < w.nj, i >= 0, i < w.ni else { continue }
                 let v = w.values[j * w.ni + i]
-                guard v.isFinite, v > noCoverageDBZ else { continue }
+                guard isReading(v) else { continue }
                 valid += 1
                 if v >= rainDBZ { wet += 1 }
                 histogram[min(histogramBins - 1, max(0, Int(v)))] += 1
@@ -317,7 +323,7 @@ enum RainNowcast {
                 let i = ci + di
                 guard i >= 0, i < w.ni else { continue }
                 let v = w.values[j * w.ni + i]
-                guard v.isFinite, v >= rainDBZ else { continue }
+                guard isReading(v), v >= rainDBZ else { continue }
                 let y = Double(dj) * nmPerRow, x = Double(di) * nmPerCol
                 best = min(best, (x * x + y * y).squareRoot())
             }
