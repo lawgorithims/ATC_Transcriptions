@@ -105,7 +105,7 @@ final class DamagedFeedNumberTests: XCTestCase {
             let cells = RadarCellFinder.cells(from: window(bad), observedAt: at)
             let c = try XCTUnwrap(cells.first)
             XCTAssertNil(c.topsFtMSL)
-            XCTAssertEqual(ConvectiveCellDraw.topsText(c), "—")
+            XCTAssertEqual(ConvectiveCellDraw.topsText(c), "--")
             let own = ConvectiveOwnship(position: c.centroid, altitudeFtMSL: 60_000, trackDeg: nil, groundSpeedKt: nil)
             XCTAssertEqual(ConvectiveAlert.threats(cells: [c], ownship: own, now: at).count, 1)
         }
@@ -116,7 +116,7 @@ final class DamagedFeedNumberTests: XCTestCase {
         let c = ConvectiveCell(id: "X", label: "X", polygon: ring, topsFtMSL: 1e19, baseFtMSL: -1e19,
                                observedAt: Date(timeIntervalSince1970: Double(Int.max)), validUntil: .distantFuture,
                                severity: nil, movingFromDeg: nil, motionKt: nil)
-        XCTAssertEqual(ConvectiveCellDraw.altBlock(c), "—\nSFC")
+        XCTAssertEqual(ConvectiveCellDraw.altBlock(c), "--\nSFC")
         XCTAssertTrue(c.dismissKey.hasPrefix("X@"))
     }
 

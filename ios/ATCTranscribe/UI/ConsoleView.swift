@@ -1814,7 +1814,7 @@ struct FlightPlanBar: View {
             // of the reach model (see `RouteGlideExposure`). Tap for the gaps and a climb suggestion.
             Button { showGlideGaps = true } label: {
                 stat(p, "OUT OF GLIDE", RouteGlideGapView.cellText(
-                    model.routeGlideExposure, tas: model.selectedAircraft?.cruiseKts.map(Double.init)))
+                    model.routeGlideExposure, tas: model.selectedAircraft?.usableCruiseKts))
             }
             .buttonStyle(.plain)
             .disabled(model.routeGlideExposure == nil)
