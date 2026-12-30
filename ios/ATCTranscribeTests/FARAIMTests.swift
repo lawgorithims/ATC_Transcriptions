@@ -49,6 +49,37 @@ final class FARAIMTests: XCTestCase {
 
     // MARK: CFRParser
 
+    /// One stuck or refused page must not end the download, and a real error must not be tried again.
+    func testAStuckOrRefusedRequestIsTriedAgain() async throws {
+        let url = URL(string: "https://www.faa.gov")!
+        func answer(_ code: Int) -> URLResponse { HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil)! }
+        var tries = 0
+        let (n, _) = try await FARAIMLibrary.retrying(waits: [0, 0, 0]) { () -> (Int, URLResponse) in
+            tries += 1
+            if tries == 1 { throw URLError(.timedOut) }
+            return (tries, answer(tries == 2 ? 403 : 200))
+        }
+        XCTAssertEqual(n, 3)
+        tries = 0
+        do {
+            _ = try await FARAIMLibrary.retrying(waits: [0, 0]) { () -> (Int, URLResponse) in tries += 1; throw URLError(.notConnectedToInternet) }
+            XCTFail("no connection is an error")
+        } catch { XCTAssertEqual(tries, 1) }
+        tries = 0
+        let (_, last) = try await FARAIMLibrary.retrying(waits: [0, 0]) { () -> (Int, URLResponse) in tries += 1; return (0, answer(403)) }
+        XCTAssertEqual(tries, 3)
+        XCTAssertEqual((last as? HTTPURLResponse)?.statusCode, 403, "the refusal is reported once the tries run out")
+    }
+
+    /// A refused burst or a server fault is worth another try; a missing page is not.
+    func testOnlyRefusalsAndServerFaultsAreRetried() {
+        func r(_ code: Int) -> URLResponse {
+            HTTPURLResponse(url: URL(string: "https://www.faa.gov")!, statusCode: code, httpVersion: nil, headerFields: nil)!
+        }
+        for code in [403, 429, 500, 503] { XCTAssertTrue(FARAIMLibrary.worthRetrying(r(code)), "\(code)") }
+        for code in [200, 304, 404] { XCTAssertFalse(FARAIMLibrary.worthRetrying(r(code)), "\(code)") }
+    }
+
     func testParsesHeadingSubpartsAndSections() throws {
         let r = try XCTUnwrap(CFRParser.parse(Data(part91.utf8)))
         XCTAssertEqual(r.heading, "PART 91—GENERAL OPERATING AND FLIGHT RULES")

@@ -700,9 +700,11 @@ final class FARAIMLibrary: ObservableObject {
                     if let rel = it.next() {
                         group.addTask {
                             let dst = staging.appendingPathComponent(rel)
-                            var req = URLRequest(url: AIMHTML.base.appendingPathComponent(rel)); req.timeoutInterval = 120
-                            guard let (tmp, resp) = try? await NetworkActivity.download(for: req, "AIM figure", .other, .normal),
-                                  (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
+                            var req = URLRequest(url: AIMHTML.base.appendingPathComponent(rel)); req.timeoutInterval = 30
+                            guard let (tmp, resp) = try? await Self.retrying({
+                                try await NetworkActivity.download(for: req, "AIM figure", .other, .normal)
+                            }) else { return false }
+                            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
                             try? FileManager.default.removeItem(at: dst)
                             return (try? FileManager.default.moveItem(at: tmp, to: dst)) != nil
                         }
@@ -757,9 +759,33 @@ final class FARAIMLibrary: ObservableObject {
         aimPageMap = map
     }
 
+    /// Seconds between tries. The FAA's site refuses some requests in a burst (403) and leaves others unanswered
+    /// while it serves the rest, and one lost page out of 53 used to throw away the whole text edition.
+    nonisolated private static let retryWaits: [UInt64] = [2, 10, 30]
+    nonisolated static func worthRetrying(_ resp: URLResponse) -> Bool {
+        guard let code = (resp as? HTTPURLResponse)?.statusCode else { return false }
+        return code == 403 || code == 429 || (500...599).contains(code)
+    }
+    nonisolated static func worthRetrying(_ error: Error) -> Bool {
+        [.timedOut, .networkConnectionLost].contains((error as? URLError)?.code)
+    }
+
+    /// `load`, tried again while the answer is a refusal, a server fault or silence.
+    nonisolated static func retrying<T>(waits: [UInt64] = retryWaits,
+                                        _ load: () async throws -> (T, URLResponse)) async throws -> (T, URLResponse) {
+        for wait in waits {
+            do {
+                let out = try await load()
+                guard worthRetrying(out.1) else { return out }
+            } catch { guard worthRetrying(error) else { throw error } }
+            try await Task.sleep(nanoseconds: wait * 1_000_000_000)
+        }
+        return try await load()
+    }
+
     nonisolated private static func fetchText(_ url: URL, label: String) async throws -> String {
-        var req = URLRequest(url: url); req.timeoutInterval = 60
-        let (data, resp) = try await NetworkActivity.data(for: req, label, .other, .normal)
+        var req = URLRequest(url: url); req.timeoutInterval = 20      // silence, not the whole transfer
+        let (data, resp) = try await retrying { try await NetworkActivity.data(for: req, label, .other, .normal) }
         try ok(resp)
         guard let s = String(data: data, encoding: .utf8) else { throw FARAIMError.unreadable }
         return s

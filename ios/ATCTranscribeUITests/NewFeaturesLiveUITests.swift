@@ -128,22 +128,22 @@ final class NewFeaturesLiveUITests: XCTestCase {
         shot("3-01-layer-on")
         app.terminate()
 
-        // One airport inside the radar's area and one outside it.
+        // Outside the radar's area is covered by RainNowcastServiceTests: --preview-airport knows no airport there.
         let inside = precipitationHeadline("KATL")
         shot("3-02-KATL-weather")
         let known = ["precipitation", "radar"]                     // every forecast says one, every refusal the other
         XCTAssertTrue(known.contains { inside.localizedCaseInsensitiveContains($0) }, "not a forecast or a reason: \(inside)")
         XCTAssertFalse(inside.contains("contiguous US only"), "Atlanta is inside the covered area")
         XCTAssertFalse(inside.contains("Map layers"), "the card says the layer is off after it was turned on")
-
-        let outside = precipitationHeadline("PAJN")
-        shot("3-03-PAJN-weather")
-        XCTAssertTrue(outside.contains("contiguous US only"), "Juneau has no radar here, but the card says: \(outside)")
     }
 
     private func precipitationHeadline(_ airport: String) -> String {
         let app = openWeather(airport)
-        let headline = el(app, "rain-nowcast-headline")
+        // By its words: the section's identifier replaces the headline's own.
+        let headline = app.staticTexts.matching(NSPredicate(format:
+            "(label CONTAINS[c] 'precipitation' OR label CONTAINS[c] 'contiguous US' OR label CONTAINS[c] 'radar') "
+            + "AND label != 'Precipitation, next hour' AND label != 'Reading the radar…' AND NOT label BEGINSWITH 'No clear echo' "
+            + "AND NOT label CONTAINS 'NOAA'")).firstMatch
         XCTAssertTrue(dragUntil(app, headline, first: 90), "\(airport): the radar card never gave a headline")
         let text = headline.label
         app.terminate()
@@ -160,11 +160,15 @@ final class NewFeaturesLiveUITests: XCTestCase {
     }
 
     private func checkColdTemperature(airport: String, plate: String, limitC: Int, reporting: String, step: Int) {
-        let weather = openWeather(reporting)
-        let raw = weather.staticTexts.matching(NSPredicate(format: "label MATCHES %@", ".*\\b\(reporting) \\d{6}Z .*")).firstMatch
-        let reported = dragUntil(weather, raw, first: 30) ? Self.temperatureC(raw.label) : nil
-        shot("4-0\(step)-\(reporting)-metar")
-        weather.terminate()
+        // Asked of the weather service directly, so the app is checked against something other than itself.
+        var raw = ""
+        let answered = expectation(description: "METAR")
+        URLSession.shared.dataTask(with: URL(string: "https://aviationweather.gov/api/data/metar?ids=\(reporting)&format=raw")!) { d, _, _ in
+            raw = d.flatMap { String(data: $0, encoding: .utf8) } ?? ""; answered.fulfill()
+        }.resume()
+        wait(for: [answered], timeout: 60)
+        let reported = Self.temperatureC(raw)
+        print("COLD \(reporting): \(raw) -> \(reported.map(String.init) ?? "none")")
 
         let app = launch(["--preview-plate-full", airport, plate])
         XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 40), "\(airport): the plate did not open")
