@@ -3,8 +3,10 @@ import SwiftUI
 /// "Light precipitation starting in ~12 min" over the aircraft: a full-width bar in the console stack, never a modal,
 /// in the same style as `ConvectiveAlertBanner` and ranked below it. Tap opens the point card at the
 /// aircraft, where the whole hour is shown; ✕ silences it until the forecast stops calling for a start.
-/// The minutes count down between refreshes, and the bar goes away once the start time has passed.
+/// The minutes count down between refreshes, and the bar goes away once the start time has passed or the
+/// position is lost.
 struct RainNowcastBanner: View {
+    @EnvironmentObject var model: AppModel
     let result: RainNowcast.Result
     let palette: Palette
     let onOpen: () -> Void
@@ -12,7 +14,9 @@ struct RainNowcastBanner: View {
 
     var body: some View {
         TimelineView(.periodic(from: result.computedAt ?? .now, by: 60)) { ctx in
-            if let live = RainNowcast.banner(result, now: max(ctx.date, Date()),
+            // Asked again each minute: a position that goes stale redraws nothing by itself.
+            if model.rainNowcastBanner != nil,
+               let live = RainNowcast.banner(result, now: max(ctx.date, Date()),
                                              leadMin: AppModel.rainBannerLeadMin) {
                 bar(live)
             }

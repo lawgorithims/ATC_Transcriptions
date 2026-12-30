@@ -1,5 +1,6 @@
 import XCTest
 import MapKit
+import MapLibre
 @testable import ATCTranscribe
 
 /// M4 (remediation): a returning mic-permission grant may start capture ONLY if nothing moved under
@@ -97,6 +98,20 @@ final class MapCameraTests: XCTestCase {
         // One tap of zoom in is the pilot's own view and does come back.
         XCTAssertEqual(SavedMapCamera(center: us, zoom: 4.2, visible: phoneLaunchRect, now: now)
             .restorePose(viewSize: phone)?.zoom, 4.2)
+    }
+
+    /// A route or first fix that arrives mid-drag must not pull the map away, so a gesture counts as
+    /// framing when it starts. The app's own camera moves must not count, or a late fix never frames.
+    func testOnlyAPilotGestureCountsAsFraming() {
+        let gestures: [MLNCameraChangeReason] = [.gesturePan, .gesturePinch, .gestureRotate, .gestureZoomIn,
+                                                 .gestureZoomOut, .gestureOneFingerZoom, .gestureTilt]
+        for g in gestures {
+            XCTAssertTrue(MapLibreChartView.Coordinator.isPilotGesture(g))
+            XCTAssertTrue(MapLibreChartView.Coordinator.isPilotGesture([.programmatic, g]))
+        }
+        for r: MLNCameraChangeReason in [[], .programmatic, .resetNorth, .transitionCancelled] {
+            XCTAssertFalse(MapLibreChartView.Coordinator.isPilotGesture(r))
+        }
     }
 
     func testAMapLibreViewComesBackExactly() throws {

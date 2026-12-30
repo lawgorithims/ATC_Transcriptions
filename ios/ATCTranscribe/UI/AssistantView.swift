@@ -120,7 +120,9 @@ struct AssistantView: View {
     @ViewBuilder private func resultsSection(_ q: String) -> some View {
         let p = model.palette
         let hits = assistant.passages
+        let stale = hits.contains { lib.isStale($0.chunk.target) }
         Section {
+            if stale { staleLabel }
             if hits.isEmpty && !searching {
                 Text("Nothing in the FAR/AIM on this device matches that. Try the words the rule would use, or download more parts.")
                     .foregroundStyle(p.textDim)
@@ -134,8 +136,16 @@ struct AssistantView: View {
         } header: {
             Text("From the FAR/AIM · \(q)").textCase(nil).lineLimit(2)
         } footer: {
-            Text("Each shows its closest-matching sentence, exactly as published. Found by matching words, not meaning — if these miss, try the words the rule would use. Tap one to read it in full.")
+            Text("Each shows its closest-matching sentence, \(stale ? "as stored on this device" : "exactly as published"). Found by matching words, not meaning — if these miss, try the words the rule would use. Tap one to read it in full.")
         }
+    }
+
+    /// Some of the FAR text shown was stored by an older version of the app.
+    private var staleLabel: some View {
+        Label("Some of these FAR passages were stored by an older version of the app. Fractions and tables can be wrong. Install the update in FAR/AIM to correct them.",
+              systemImage: "exclamationmark.triangle")
+            .font(.dsLabel).foregroundStyle(model.palette.warn)
+            .accessibilityIdentifier("assistant-stale")
     }
 
     private var disclaimerSection: some View {
@@ -180,9 +190,10 @@ struct AssistantView: View {
     }
 
     private func footer(_ r: AssistantResult) -> String? {
-        guard let e = r.engine, case .answered = r.outcome else { return nil }
+        guard let e = r.engine, case .answered(_, let quotes, _) = r.outcome else { return nil }
+        let stale = quotes.contains { lib.isStale($0.source.target) }
         let first = assistant.firstQuoteSeconds.map { "First quote \(String(format: "%.0f", $0)) s, done " } ?? ""
-        return "Sentences chosen by the \(e) from the FAR/AIM on this device, shown exactly as published. Check the citation is the rule you asked about. \(first)\(String(format: "%.0f", r.seconds)) s."
+        return "Sentences chosen by the \(e) from the FAR/AIM on this device, shown \(stale ? "as stored" : "exactly as published"). Check the citation is the rule you asked about. \(first)\(String(format: "%.0f", r.seconds)) s."
     }
 
     @ViewBuilder private func answerCard(outcome: AssistantResult.Outcome, context: CockpitContext,
@@ -191,6 +202,7 @@ struct AssistantView: View {
         Section {
             switch outcome {
             case .answered(let summary, let quotes, let flags):
+                if quotes.contains(where: { lib.isStale($0.source.target) }) { staleLabel }
                 ForEach(quotes) { q in
                     VStack(alignment: .leading, spacing: 6) {
                         Text("“\(q.text)”").font(.body).foregroundStyle(p.text).textSelection(.enabled)

@@ -159,6 +159,8 @@ final class FARAIMTests: XCTestCase {
         }
         XCTAssertEqual(LibraryQuery("AIM 6−4−2").text, "6-4-2")
         XCTAssertEqual(LibraryQuery("far from clouds").text, "far from clouds", "a word, not a prefix")
+        XCTAssertEqual(LibraryQuery("section 91.155").text, "91.155")
+        XCTAssertEqual(LibraryQuery("Section 4").text, "Section 4", "a heading, not a citation")
 
         let secs = try XCTUnwrap(CFRParser.parse(Data(part91.utf8))).sections
         XCTAssertEqual(CFRSearch.search(LibraryQuery("FAR 91.155"), in: secs).first.map { secs[$0.index].number }, "91.155")
@@ -167,6 +169,16 @@ final class FARAIMTests: XCTestCase {
         XCTAssertNotNil(words.first?.snippet)
         XCTAssertTrue(CFRSearch.search(LibraryQuery("runway parachute"), in: secs).isEmpty)
         XCTAssertTrue(CFRSearch.search(LibraryQuery("5-4-9"), in: secs).isEmpty, "a paragraph number is not three words")
+    }
+
+    func testPartFilterMarksThePublishedText() throws {
+        let secs = try XCTUnwrap(CFRParser.parse(Data(part91.utf8))).sections
+        let vfr = try XCTUnwrap(secs.first { $0.number == "91.155" })
+        XCTAssertEqual(CFRSearch.mark(LibraryQuery("FAR 91.155(b)"), in: vfr), "91.155")
+        XCTAssertEqual(CFRSearch.mark(LibraryQuery("basic vfr"), in: vfr), "Basic VFR")
+        XCTAssertNil(CFRSearch.mark(LibraryQuery(" "), in: vfr))
+        let dashed = CFRSection(number: "91.1", title: "x", subpart: nil, paragraphs: ["Use two\u{2010}way radio."])
+        XCTAssertEqual(CFRSearch.mark(LibraryQuery("two-way"), in: dashed), "two\u{2010}way")
     }
 
     // MARK: AIM discovery
@@ -261,6 +273,19 @@ final class FARAIMTests: XCTestCase {
     }
 
     @MainActor
+    func testCheckIgnoresAnswersAboutCopiesDeletedOrReplacedMeanwhile() throws {
+        let lib = try library()
+        lib.applyCheck(["aim": true, "14-91": true], started: .distantPast)
+        XCTAssertEqual(lib.updates, [], "both were downloaded after the check began")
+        XCTAssertFalse(lib.aimPDFSuperseded)
+
+        lib.deleteAIM()
+        lib.applyCheck(["aim": true, "14-91": false])
+        XCTAssertFalse(lib.aimPDFSuperseded)
+        XCTAssertEqual(lib.updates, [], "a deleted AIM is not offered as an update")
+    }
+
+    @MainActor
     func testUnreadablePublicationsPageLeavesTheStoredAIM() async throws {
         let lib = try library()
         let before = lib.aim
@@ -289,6 +314,13 @@ final class FARAIMTests: XCTestCase {
         XCTAssertEqual(lib.updates, ["14-91"])
         lib.applyCheck(["aim": false, "14-91": false])
         XCTAssertEqual(lib.updates, ["14-91"], "an unchanged regulation still has to be read again")
+
+        XCTAssertTrue(lib.isStale(.far(part: "14-91", section: "91.155")), "Ask warns about its passages")
+        XCTAssertFalse(lib.isStale(.aim(paragraph: "6-4-2")))
+        let doc = try XCTUnwrap(lib.parts["14-91"]), section = try XCTUnwrap(doc.sections.first)
+        XCTAssertTrue(doc.sharedText(section).contains(CFRDocument.staleNote))
+        let current = try XCTUnwrap(try library().parts["14-91"])
+        XCTAssertFalse(current.sharedText(section).contains(CFRDocument.staleNote))
     }
 
     @MainActor

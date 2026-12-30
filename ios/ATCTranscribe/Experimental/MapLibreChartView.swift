@@ -865,6 +865,18 @@ struct MapLibreChartView: UIViewRepresentable {
             updateAvoid(inAvoidSignature, on: mapView)   // a map left unchanged all flight must still draw
         }
 
+        /// The pilot's hand on the map counts as the framing from the first touch. Waiting for the settle
+        /// below would let a route or first fix that arrives mid-drag pull the map away.
+        func mapView(_ mapView: MLNMapView, regionWillChangeWith reason: MLNCameraChangeReason, animated: Bool) {
+            if Coordinator.isPilotGesture(reason) { didFrame = true }
+        }
+
+        /// True when a touch gesture moved the camera, rather than the app or the map itself.
+        static func isPilotGesture(_ reason: MLNCameraChangeReason) -> Bool {
+            !reason.isDisjoint(with: [.gesturePan, .gesturePinch, .gestureRotate, .gestureZoomIn,
+                                      .gestureZoomOut, .gestureOneFingerZoom, .gestureTilt])
+        }
+
         /// Load the chart packs under the region the user settles on (as MapHostView does), so panning the
         /// globe pulls in coverage; and refresh the vector overlays for the new region. DEBOUNCED 0.4s (like
         /// the production MK coordinator) so a momentum pan / pinch burst coalesces to ONE pack-load + overlay
@@ -880,8 +892,9 @@ struct MapLibreChartView: UIViewRepresentable {
                 let lon = c.longitude.isFinite ? c.longitude.remainder(dividingBy: 360) : 0   // may be unwrapped
                 let center = CLLocationCoordinate2D(latitude: c.latitude, longitude: lon)
                 let rect = Coordinator.visibleMapRect(mapView)
-                // The pilot has moved off the launch view: that is the framing now. Without this, the save
-                // below would come back as a "restore" and could pull the map back mid-pan.
+                // A button or a search moved the map off the launch view (a gesture is caught when it
+                // starts): that is the framing now. Without this, the save below would come back as a
+                // "restore" and could pull the map back.
                 if !SavedMapCamera.isLaunchPose(.init(center: Coord(lat: c.latitude, lon: lon), zoom: zoom)) {
                     self.didFrame = true
                 }

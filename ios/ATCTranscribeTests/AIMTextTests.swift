@@ -166,6 +166,15 @@ final class AIMTextTests: XCTestCase {
         XCTAssertNil(AIMReaderView.place(anchor: "9-9-9", file: nil, in: index))
     }
 
+    func testPlaceIsSavedWhenReturningFromAnAppendix() {
+        let appendix = AIMTextPage(file: "appendix_3.html", chapter: nil, title: "Appendix 3", paragraphs: [])
+        let index = AIMTextIndex(edition: "Change 3", pages: self.index.pages + [appendix], downloaded: Date(), missingFigures: 0)
+        XCTAssertEqual(AIMReaderView.place(opened: "appendix_3.html", anchor: "6-4-1", in: index), "appendix_3.html")
+        XCTAssertEqual(AIMReaderView.place(opened: "chap6_section_4.html", anchor: "6-4-1", in: index), "chap6_section_4.html#6-4-1",
+                       "the paragraph did not change, so only the page load reports it")
+        XCTAssertNil(AIMReaderView.place(opened: "chap6_section_4.html", anchor: "5-1-1", in: index), "still the last page's paragraph")
+    }
+
     func testListsThatCarryTheirOwnNumberGetNoSecondMarker() {
         XCTAssertTrue(AIMListStyle.css.contains("ol.ol.authored-marker { list-style-type: none !important;"))
     }

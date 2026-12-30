@@ -427,9 +427,9 @@ enum RainNowcastText {
         case .rainingNow(let end?):
             return "\(kind) now\(later), easing in \(minutes(end))"
         case .starts(let start, nil):
-            return "\(kind) starting in \(minutes(start))\(later)"
+            return "\(kind) \(startPhrase(r, start))\(later)"
         case .starts(let start, let end?):
-            return "\(kind) starting in \(minutes(start))\(later), easing \(minutes(end)) from now"
+            return "\(kind) \(startPhrase(r, start))\(later), easing \(minutes(end)) from now"
         case .noneNextHour:
             guard r.confidence == .persistence, let nm = r.nearbyRainNm else {
                 return "No precipitation on radar for the next hour"
@@ -438,6 +438,14 @@ enum RainNowcastText {
         case .unavailable(let reason):
             return reason
         }
+    }
+
+    /// The first minute seen on radar is only the latest start when earlier minutes have no coverage.
+    private static func startPhrase(_ r: RainNowcast.Result, _ start: Int) -> String {
+        assert(start > 0, "a start is ahead")
+        assert(start <= RainNowcast.horizonMin, "inside the hour")
+        let gap = r.samples.contains { $0.minute < start && !$0.known }
+        return gap ? "by \(minutes(start)) or sooner (gap in radar coverage)" : "starting in \(minutes(start))"
     }
 
     /// The band when it begins (minute 0 if it already has), plus what it builds to: "Light

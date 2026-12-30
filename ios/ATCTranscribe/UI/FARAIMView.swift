@@ -144,7 +144,7 @@ struct FARAIMView: View {
                     } label: {
                         PartRow(part: part, palette: p, update: lib.updates.contains(part.id),
                                 detail: "Amended \(Self.isoDay(doc.amendedOn)) · \(doc.sections.count) sections",
-                                warning: doc.isStale ? CFRPartView.staleNote : nil)
+                                warning: doc.isStale ? CFRDocument.staleNote : nil)
                     }
                     .accessibilityIdentifier("faraim-part-\(part.part)")
                     .swipeActions { Button("Delete", role: .destructive) { lib.delete(part) } }
@@ -291,6 +291,10 @@ private struct FARAIMSearchResults: View {
         }
         if !hits.isEmpty {
             Section("Regulations · \(hits.count)\(hits.count >= 120 ? "+" : "")") {
+                if hits.contains(where: { $0.doc.isStale }) {
+                    Text("Some of these parts were stored by an older version of the app. Fractions and tables can be wrong. Install the update to correct them.")
+                        .font(.dsLabelS).foregroundStyle(p.warn)
+                }
                 ForEach(hits) { h in
                     NavigationLink {
                         CFRSectionView(doc: h.doc, section: h.section, highlight: h.mark)
@@ -615,9 +619,8 @@ struct AIMReaderView: View {
             UserDefaults.standard.set(place, forKey: Self.lastTextKey)
         }
         .onChange(of: text.file) { _, f in
-            // A page with no numbered paragraphs reports no anchor, so remember the page itself.
-            guard let f, lib.aimText?.page(f)?.paragraphs.isEmpty == true else { return }
-            UserDefaults.standard.set(f, forKey: Self.lastTextKey)
+            guard let f, let place = Self.place(opened: f, anchor: text.anchor, in: lib.aimText) else { return }
+            UserDefaults.standard.set(place, forKey: Self.lastTextKey)
         }
         .onAppear {
             text.onExternalLink = { openURL($0) }
@@ -635,6 +638,16 @@ struct AIMReaderView: View {
     /// paragraph before the web view says it finished loading, so `file` can still be the last page.
     nonisolated static func place(anchor: String, file: String?, in index: AIMTextIndex?) -> String? {
         (index?.paragraph(anchor)?.file ?? file).map { "\($0)#\(anchor)" }
+    }
+
+    /// The place to save when a page finishes loading. A page with no numbered paragraphs reports no
+    /// anchor, so it is the page itself. Coming back from one to the same paragraph changes no anchor,
+    /// so that is saved here too. nil when the anchor is still another page's.
+    nonisolated static func place(opened file: String, anchor: String?, in index: AIMTextIndex?) -> String? {
+        guard let page = index?.page(file) else { return nil }
+        if page.paragraphs.isEmpty { return file }
+        guard let anchor, page.paragraphs.contains(where: { $0.id == anchor }) else { return nil }
+        return "\(file)#\(anchor)"
     }
 
     private func loadText(file: String, anchor: String?, highlight: String? = nil) {
@@ -898,8 +911,6 @@ private struct AIMPDFView: UIViewRepresentable {
 /// One part, grouped by subpart, with its own filter.
 struct CFRPartView: View {
     @EnvironmentObject var model: AppModel
-    /// For a part an older app version stored (`CFRDocument.isStale`).
-    static let staleNote = "Stored by an older version of the app. Fractions, line breaks in tables and indenting can be wrong. Install the update to correct them."
     let doc: CFRDocument
     @State private var filter = ""
 
@@ -935,17 +946,18 @@ struct CFRPartView: View {
 
     var body: some View {
         let p = model.palette
+        let q = LibraryQuery(filter)
         List {
             Section {
                 Text("Amended \(FARAIMView.isoDay(doc.amendedOn)) · current to \(FARAIMView.isoDay(doc.asOf))")
                     .font(.dsLabelS).foregroundStyle(p.textDim)
-                if doc.isStale { Text(Self.staleNote).font(.dsLabelS).foregroundStyle(p.warn) }
+                if doc.isStale { Text(CFRDocument.staleNote).font(.dsLabelS).foregroundStyle(p.warn) }
             }
             ForEach(groups) { g in
                 Section {
                     ForEach(g.sections) { s in
                         NavigationLink {
-                            CFRSectionView(doc: doc, section: s, highlight: filter.isEmpty ? nil : filter)
+                            CFRSectionView(doc: doc, section: s, highlight: CFRSearch.mark(q, in: s))
                         } label: {
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
                                 if !s.isAppendix {
@@ -996,7 +1008,7 @@ struct CFRSectionView: View {
                     Button { web.find() } label: { Image(systemName: "magnifyingglass") }
                         .accessibilityLabel("Find in this section")
                 }
-                ShareLink(item: shareText) { Image(systemName: "square.and.arrow.up") }
+                ShareLink(item: doc.sharedText(section)) { Image(systemName: "square.and.arrow.up") }
                 if !section.isAppendix {
                     Link(destination: doc.part.webURL(section: section.number)) { Image(systemName: "safari") }
                         .accessibilityLabel("Open on eCFR")
@@ -1034,7 +1046,7 @@ struct CFRSectionView: View {
         <meta name="viewport" content="width=device-width, initial-scale=1"></head><body>
         <div class="doc-label">\(e(section.isAppendix ? doc.part.citation : section.label))</div>
         <h2 class="doc-title">\(e(section.isAppendix ? section.number + " — " + section.title : section.title))</h2>
-        \(doc.isStale ? "<div class=\"note\">\(e(CFRPartView.staleNote))</div>" : "")
+        \(doc.isStale ? "<div class=\"note\">\(e(CFRDocument.staleNote))</div>" : "")
         \(section.html ?? "")
         <p class="doc-footer">\(e(doc.part.citation)) · amended \(e(FARAIMView.isoDay(doc.amendedOn))) · eCFR current to \(e(FARAIMView.isoDay(doc.asOf)))</p>
         </body></html>
@@ -1050,6 +1062,7 @@ struct CFRSectionView: View {
                 Text(section.label).font(.dsDataMonoL).foregroundStyle(p.accent)
                 Text(section.title).font(.dsDisplayM).foregroundStyle(p.text)
                     .fixedSize(horizontal: false, vertical: true)
+                if doc.isStale { Text(CFRDocument.staleNote).font(.dsLabelS).foregroundStyle(p.warn) }
                 Divider().overlay(p.hairline)
                 ForEach(blocks) { b in
                     switch b.kind {
@@ -1073,11 +1086,6 @@ struct CFRSectionView: View {
             .frame(maxWidth: .infinity)
         }
         .background(p.bg)
-    }
-
-    private var shareText: String {
-        ([ "\(doc.part.title) CFR \(section.label) \(section.title)" ] + section.paragraphs.map(CFRSection.plain))
-            .joined(separator: "\n\n")
     }
 
     private struct Block: Identifiable {

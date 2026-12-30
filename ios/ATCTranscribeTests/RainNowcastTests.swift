@@ -196,6 +196,21 @@ final class RainNowcastTests: XCTestCase {
         XCTAssertEqual(RainNowcast.classify(s), .rainingNow(endsInMin: 10))
     }
 
+    /// Dry to minute 9, no coverage to 39, precipitation from 40: it could start any time after 9.
+    func testAGapBeforeTheStartSaysItCouldBeSooner() {
+        func headline(gap: Bool) -> String {
+            let s = (0...60).map { RainNowcast.Sample(minute: $0, dbz: $0 >= 40 ? 25 : 0, coverage: $0 >= 40 ? 1 : 0,
+                                                      known: !(gap && (10..<40).contains($0))) }
+            let status = RainNowcast.classify(s)
+            XCTAssertEqual(status, .starts(inMin: 40, endsInMin: nil))
+            return RainNowcastText.headline(RainNowcast.Result(
+                status: status, samples: s, peak: RainNowcast.peakBand(s, status), frameAt: noon,
+                motion: westerly(30), confidence: .tracked, computedAt: noon))
+        }
+        XCTAssertEqual(headline(gap: true), "Light precipitation by ~40 min or sooner (gap in radar coverage)")
+        XCTAssertEqual(headline(gap: false), "Light precipitation starting in ~40 min")
+    }
+
     // MARK: - ageing between refreshes
 
     private func bandUpwind() -> RainNowcast.Result {
@@ -235,10 +250,22 @@ final class RainNowcastTests: XCTestCase {
     }
 
     func testAFailedFetchDoesNotBringBackADismissedBanner() {
+        func forecast(_ w: Grib2Decoder.Window) -> RainNowcast.Result {
+            RainNowcast.forecast(window: w, frameAt: noon, motion: westerly(40), at: target, now: noon)
+        }
         XCTAssertFalse(AppModel.rearmsRainBanner(.unavailable("Radar unavailable")))
-        XCTAssertFalse(AppModel.rearmsRainBanner(.starts(inMin: 14, endsInMin: nil)))
-        XCTAssertTrue(AppModel.rearmsRainBanner(.noneNextHour))
-        XCTAssertTrue(AppModel.rearmsRainBanner(.rainingNow(endsInMin: 5)))
+        XCTAssertFalse(AppModel.rearmsRainBanner(forecast(window(background: noCoverage))))
+        XCTAssertFalse(AppModel.rearmsRainBanner(bandUpwind()))
+        XCTAssertTrue(AppModel.rearmsRainBanner(forecast(window())))
+        XCTAssertTrue(AppModel.rearmsRainBanner(forecast(window { _, _ in 30 })))
+    }
+
+    /// Near the edge of coverage every dry forecast ends in unknown minutes; it still ends a dismissal.
+    func testADryForecastWithACoverageGapRearmsTheBanner() {
+        let w = window { x, _ in x < -8 ? self.noCoverage : nil }
+        let r = RainNowcast.forecast(window: w, frameAt: noon, motion: westerly(40), at: target, now: noon)
+        guard case .unavailable = r.status else { return XCTFail("expected unknown, got \(r.status)") }
+        XCTAssertTrue(AppModel.rearmsRainBanner(r))
     }
 
     // MARK: - motion on reflectivity

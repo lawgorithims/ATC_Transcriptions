@@ -111,8 +111,8 @@ struct RainNowcastSection: View {
     }
 }
 
-/// One bar per minute, height by reflectivity, colour by band; ticks at 15/30/45. Unknown minutes are
-/// shaded grey, so they do not look dry.
+/// One bar per minute, height by reflectivity, colour by band; ticks at 15/30/45. Unknown minutes, and
+/// those past the end of an ageing forecast, are shaded grey, so they do not look dry.
 struct RainNowcastStrip: View {
     let samples: [RainNowcast.Sample]
     let palette: Palette
@@ -137,6 +137,11 @@ struct RainNowcastStrip: View {
         ctx.fill(Path(base), with: .color(palette.hairline))
         for s in samples.prefix(n) where !s.known {                     // bounded by the horizon
             let r = CGRect(x: CGFloat(s.minute) * w, y: 0, width: w, height: size.height - 1)
+            ctx.fill(Path(r), with: .color(palette.textDim.opacity(0.2)))
+        }
+        if samples.count < n {                                          // `aged` dropped the minutes that passed
+            let x = CGFloat(samples.count) * w
+            let r = CGRect(x: x, y: 0, width: size.width - x, height: size.height - 1)
             ctx.fill(Path(r), with: .color(palette.textDim.opacity(0.2)))
         }
         for s in samples.prefix(n) where s.isRain {                     // bounded by the horizon

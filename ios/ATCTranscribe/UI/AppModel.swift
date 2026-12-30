@@ -4880,15 +4880,19 @@ final class AppModel: ObservableObject {
 
     private func applyOwnshipRainNowcast(_ result: RainNowcast.Result) {
         guard rainNowcastPolling else { return }   // one that was in flight when the poll stopped
+        // A receiver that goes silent sends no edge, so the lost position is noticed here.
+        guard rainNowcastActive else { syncRainNowcast(); return }
         ownshipRainNowcast = result
-        if Self.rearmsRainBanner(result.status) { rainBannerDismissed = false }   // for the next shower
+        if Self.rearmsRainBanner(result) { rainBannerDismissed = false }   // for the next shower
     }
 
-    /// Only a forecast that no longer calls for a start ends a dismissal. A failed fetch says nothing.
-    nonisolated static func rearmsRainBanner(_ status: RainNowcast.Status) -> Bool {
-        switch status {
+    /// Only a forecast that no longer calls for a start ends a dismissal. A failed fetch says nothing and
+    /// has no samples; a dry forecast that runs into a coverage gap has them.
+    nonisolated static func rearmsRainBanner(_ result: RainNowcast.Result) -> Bool {
+        switch result.status {
         case .rainingNow, .noneNextHour: return true
-        case .starts, .unavailable: return false
+        case .starts: return false
+        case .unavailable: return !result.samples.isEmpty
         }
     }
 

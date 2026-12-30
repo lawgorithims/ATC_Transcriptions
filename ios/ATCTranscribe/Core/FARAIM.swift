@@ -121,6 +121,14 @@ struct CFRDocument: Codable, Sendable {
 
     /// Read by an older parser. The XML is not kept, so only a new download corrects it.
     var isStale: Bool { (parser ?? 1) < CFRParser.version }
+    /// Shown wherever the text of a stale part is.
+    static let staleNote = "Stored by an older version of the app. Fractions, line breaks in tables and indenting can be wrong. Install the update to correct them."
+
+    /// A section as plain text for the share sheet, with the warning when the copy is stale.
+    func sharedText(_ s: CFRSection) -> String {
+        (["\(part.title) CFR \(s.label) \(s.title)"] + (isStale ? ["Note: " + Self.staleNote] : []) + s.paragraphs.map(CFRSection.plain))
+            .joined(separator: "\n\n")
+    }
 
     struct Subpart: Codable, Hashable, Sendable { let letter: String; let title: String }
 }
@@ -525,6 +533,12 @@ final class FARAIMLibrary: ObservableObject {
         RegulationPart.catalog.compactMap { parts[$0.id] }
     }
 
+    /// Whether a passage comes from a FAR part an older parser read, so its figures can be wrong.
+    func isStale(_ t: ReferenceTarget) -> Bool {
+        guard case .far(let id, _) = t else { return false }
+        return parts[id]?.isStale == true
+    }
+
     var storageBytes: Int64 { Self.bytes(under: dir) }
 
     nonisolated static func bytes(under url: URL) -> Int64 {
@@ -824,12 +838,13 @@ final class FARAIMLibrary: ObservableObject {
     func checkForUpdates() async {
         guard hasAnything, await allowed() else { return }
         busy.insert("check"); defer { busy.remove("check") }
+        let started = Date()
         var newer: [String: Bool] = [:]    // absent = could not be checked
         if let stored = aim { newer[Self.aimID] = await aimIsSuperseded(stored) }
         for doc in downloadedParts {
             if let amended = try? await Self.latestAmendment(doc.part) { newer[doc.part.id] = amended > doc.amendedOn }
         }
-        applyCheck(newer)
+        applyCheck(newer, started: started)
     }
 
     /// nil when the FAA could not be asked.
@@ -843,13 +858,17 @@ final class FARAIMLibrary: ObservableObject {
     }
 
     /// Records what a check learned: id → whether the source has something newer. An id that is
-    /// missing was not checked, so it keeps the badge it had and is never called current.
-    func applyCheck(_ newer: [String: Bool]) {
+    /// missing was not checked, so it keeps the badge it had and is never called current. Anything
+    /// downloaded since `started` is current: the answer was about the copy it replaced.
+    func applyCheck(_ answers: [String: Bool], started: Date = .distantFuture) {
+        var newer = answers
+        if let aim, aim.downloaded >= started { newer[Self.aimID] = false }
+        for doc in downloadedParts where doc.downloaded >= started { newer[doc.part.id] = false }
         var onDevice = downloadedParts.map { ($0.part.id, $0.part.shortLabel) }
         if aim != nil { onDevice.insert((Self.aimID, "the AIM"), at: 0) }
         let unchecked = onDevice.filter { newer[$0.0] == nil }
-        if let a = newer[Self.aimID] { aimPDFSuperseded = a }
-        updates = Set(onDevice.map(\.0).filter { newer[$0] == true })    // one may have been deleted meanwhile
+        if aim != nil, let a = newer[Self.aimID] { aimPDFSuperseded = a }    // it may have been deleted meanwhile
+        updates = Set(onDevice.map(\.0).filter { newer[$0] == true })
             .union(updates.intersection(unchecked.map(\.0)))
             .union(localUpdates)
         refreshAIMBadge()

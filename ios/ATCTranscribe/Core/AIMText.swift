@@ -300,7 +300,8 @@ struct AIMPageMap: Codable, Sendable {
 // MARK: - Search
 
 /// What was typed in a library search box, ready to compare with FAR and AIM text: citation
-/// prefixes dropped ("14 CFR 91.155", "FAR 91.155(b)", "§ 91.155" → "91.155"), and any dash,
+/// prefixes dropped ("14 CFR 91.155", "FAR 91.155(b)", "section 91.155" → "91.155"; "Section 4"
+/// is a heading, so it stays), and any dash,
 /// apostrophe or space matching any other (the FAA writes "Two‐way" with U+2010).
 struct LibraryQuery: Sendable {
     let text: String
@@ -311,7 +312,7 @@ struct LibraryQuery: Sendable {
     init(_ typed: String) {
         var t = typed.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: #"[\x{2212}\x{2010}-\x{2013}]"#, with: "-", options: .regularExpression)
-        t = t.replacingOccurrences(of: #"(?i)^(?:(?:(?:14|49)\s*)?(?:cfr|fars?|aim)\b\s*)?(?:(?:§+|sections?\b)\s*)?(?=\d)"#,
+        t = t.replacingOccurrences(of: #"(?i)^(?:(?:(?:14|49)\s*)?(?:cfr|fars?|aim)\b\s*)?(?:§+\s*|sections?\s+(?=\d+[.\-]\d))?(?=\d)"#,
                                    with: "", options: .regularExpression)
         if let r = t.range(of: #"^\d+\.\d+[a-z]?(?=\s*\([A-Za-z0-9]{1,5}\)[()A-Za-z0-9 ]*$)"#, options: .regularExpression) { t = String(t[r]) }
         text = t
@@ -397,6 +398,16 @@ enum CFRSearch {
             }
         }
         return Array(heads.prefix(limit)) + bodies
+    }
+
+    /// What the reader should mark in a section the query found: the text as published, else as typed.
+    static func mark(_ q: LibraryQuery, in s: CFRSection) -> String? {
+        guard !q.text.isEmpty else { return nil }
+        if let r = q.range(in: s.title) { return String(s.title[r]) }
+        for p in s.paragraphs.lazy.map(CFRSection.plain) {
+            if let r = q.range(in: p) { return String(p[r]) }
+        }
+        return q.text
     }
 
     private static func body(_ i: Int, _ paragraph: String, _ r: Range<String.Index>?) -> Hit? {
