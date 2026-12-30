@@ -105,20 +105,22 @@ def _ensure_extent(workdir):
     a cell was rebuilt: n35w108's terrain was rebuilt after a failed DEM stream, and the packer
     happily reused the extent plane derived from the BROKEN slope — so the corrected pack still
     said the whole cell had nowhere to land, at the right file size, with nothing in the log but a
-    line saying the plane was already present. Rebuild whenever an input is newer."""
+    line saying the plane was already present. Rebuild whenever an input is newer.
+
+    AND A PLANE BUILT BY AN OLDER RULE IS STALE TOO, however new it is: see `extent.RULE`."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import extent as _extent
     path = os.path.join(workdir, "extent.npy")
     inputs = [os.path.join(workdir, n) for n in ("class.npy", "slope.npy")]
     if os.path.exists(path):
         mine = os.path.getmtime(path)
         stale = [p for p in inputs if os.path.exists(p) and os.path.getmtime(p) > mine]
-        if not stale:
+        if not stale and _extent.is_current(workdir):
             return
-        print("   extent.npy is older than "
-              + ", ".join(os.path.basename(p) for p in stale) + " — rebuilding it (8s)")
+        why = ("older than " + ", ".join(os.path.basename(p) for p in stale)) if stale else "from an older rule"
+        print(f"   extent.npy is {why} — rebuilding it (8s)")
     else:
         print("   extent.npy absent — building it (8s)")
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import extent as _extent
     rc = _extent.build(workdir)
     assert rc == 0 and os.path.exists(path), "package: extent plane could not be built"
 

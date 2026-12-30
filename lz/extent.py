@@ -39,6 +39,7 @@ USAGE
 """
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -61,6 +62,35 @@ OPEN_CLASSES = (
 # including it would let a mountainside inflate the extent of the flat ground beside it.
 OPEN_MAX_SLOPE_DEG = 15.0
 
+# What the plane on disk was built with, written beside it. RAISE THIS whenever the mask or the
+# measurement changes: `is_current` is how a plane from an older rule is told from a good one, and the
+# packer rebuilds what is not current. Rule 1 (never recorded) compared a slope in degrees with a limit
+# in SLOPE_STEP_DEG units, so ground up to 75 deg counted as open.
+RULE = 2
+RULE_NAME = "extent.rule.json"
+
+
+def _rule():
+    return {"rule": RULE, "open_max_slope_deg": OPEN_MAX_SLOPE_DEG, "open_classes": sorted(OPEN_CLASSES)}
+
+
+def is_current(workdir):
+    """Was the extent plane in `workdir` built with today's rule? A plane with no record was not."""
+    try:
+        with open(os.path.join(workdir, RULE_NAME)) as fh:
+            return json.load(fh) == _rule()
+    except (OSError, json.JSONDecodeError):
+        return False
+
+
+def open_mask(cls, slope):
+    """Cells a run may cross. `slope` is slope.npy: DEGREES as floats, NaN where there is no elevation
+    (package.py turns it into coded bytes only when it packs)."""
+    # NO DATA IS NOT OPEN: ground we could not measure must not add length to a run a pilot may rely on.
+    with np.errstate(invalid="ignore"):
+        slope_ok = np.isfinite(slope) & (slope <= OPEN_MAX_SLOPE_DEG)
+    return np.isin(cls, OPEN_CLASSES) & slope_ok
+
 
 def build(workdir):
     C.require_numpy()
@@ -69,11 +99,7 @@ def build(workdir):
     assert cls.shape == slope.shape, "extent: class and slope grids disagree"
 
     t0 = time.time()
-    mask = np.isin(cls, OPEN_CLASSES)
-    # Slope is stored as magnitude in SLOPE_STEP_DEG units, with a no-data sentinel. NO DATA IS NOT
-    # OPEN: ground we could not measure must not contribute length to a run a pilot may rely on.
-    slope_ok = (slope != C.SLOPE_NODATA) & (slope <= int(OPEN_MAX_SLOPE_DEG / C.SLOPE_STEP_DEG))
-    mask &= slope_ok
+    mask = open_mask(cls, slope)
     print(f"   open mask: {mask.mean()*100:.1f}% of the grid  ({time.time()-t0:.0f}s)")
 
     best = np.zeros(mask.shape, dtype=np.int16)
@@ -93,7 +119,14 @@ def build(workdir):
     out[~mask] = 0
 
     path = os.path.join(workdir, "extent.npy")
+    # The record goes before the plane is touched and comes back after it: a build that dies between the
+    # two leaves a plane with no record, which is rebuilt.
+    rule_path = os.path.join(workdir, RULE_NAME)
+    if os.path.exists(rule_path):
+        os.remove(rule_path)
     np.save(path, out)
+    with open(rule_path, "w") as fh:
+        json.dump(_rule(), fh)
     usable = out[out > 0]
     print(f"   wrote {os.path.basename(path)}  "
           f"open cells {usable.size/1e6:.1f}M, median run "
@@ -181,7 +214,8 @@ def verify(workdir):
     ok = True
 
     if ext.shape != cls.shape:
-        print(f"FAIL shape {ext.shape} != class {cls.shape}"); ok = False
+        print(f"FAIL shape {ext.shape} != class {cls.shape}")
+        return 1                       # nothing below can be compared
     else:
         print(f"ok   shape {ext.shape}")
 
@@ -198,6 +232,14 @@ def verify(workdir):
         print(f"FAIL forest carries a run"); ok = False
     else:
         print("ok   forest carries no run")
+
+    # Nor may ground too steep to land on, or never measured.
+    slope = np.load(os.path.join(workdir, "slope.npy"), mmap_mode="r")
+    leaked = (np.asarray(ext) > 0) & ~open_mask(np.asarray(cls), np.asarray(slope))
+    if leaked.any():
+        print(f"FAIL {int(leaked.sum())} cells over {OPEN_MAX_SLOPE_DEG:.0f} deg, or unmeasured, carry a run"); ok = False
+    else:
+        print(f"ok   nothing over {OPEN_MAX_SLOPE_DEG:.0f} deg carries a run")
 
     open_ext = ext[np.asarray(ext) > 0]
     if open_ext.size == 0:

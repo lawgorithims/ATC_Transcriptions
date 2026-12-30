@@ -58,6 +58,7 @@ os.environ["HF_HUB_DISABLE_XET"] = "1"          # FORCED, not setdefault (see he
 
 import argparse
 import hashlib
+import http.client
 import json
 import sqlite3
 import sys
@@ -325,14 +326,29 @@ def local_packs(only=None):
 # 3. THE HOSTED SIDE
 # ---------------------------------------------------------------------------------------------
 
+class HostedIndexError(RuntimeError):
+    """The live catalog exists, or may exist, and could not be read."""
+
+
 def fetch_hosted_index():
     """The live catalog, or None when there isn't one yet. Anonymous — the same request the app
-    makes, so a failure here is also a signal about what the app would see."""
+    makes, so a failure here is also a signal about what the app would see.
+
+    ONLY A 404 MEANS "NOT YET". Anything else — a timeout, a 503, half an answer — raises: read as
+    "nothing is hosted", it made a publish during a short outage replace the whole catalog with the
+    cells that happened to be on this machine."""
     try:
         with urllib.request.urlopen(f"{BASE_URL}/{INDEX_NAME}", timeout=30) as r:
-            return json.loads(r.read().decode())
-    except (urllib.error.URLError, json.JSONDecodeError, OSError):
-        return None
+            index = json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise HostedIndexError(f"HTTP {e.code}") from e
+    except (OSError, ValueError, http.client.HTTPException) as e:   # URLError and timeouts are OSError
+        raise HostedIndexError(f"{type(e).__name__}: {e}") from e
+    if not isinstance(index, dict) or not isinstance(index.get("cells"), list):
+        raise HostedIndexError("it is not a catalog")
+    return index
 
 
 def merged_catalog(entries, hosted):
@@ -437,6 +453,12 @@ def do_publish(cells, token, force):
     if not token:
         _fail("no HF_TOKEN and no ~/.hf_token — a WRITE token is required to publish")
 
+    # Before the first upload, so that a catalog that cannot be read stops the run with nothing changed.
+    try:
+        hosted = fetch_hosted_index()
+    except HostedIndexError as e:
+        _fail(f"could not read the hosted catalog, so nothing was published: {e}")
+
     api = HfApi()
     try:
         create_repo(REPO, repo_type=REPO_TYPE, token=token, exist_ok=True)
@@ -471,7 +493,7 @@ def do_publish(cells, token, force):
         except Exception as ex:                         # noqa: BLE001
             _fail(f"README upload failed: {ex}")
 
-    catalog = merged_catalog(entries, fetch_hosted_index())
+    catalog = merged_catalog(entries, hosted)
     idx_tmp = os.path.join(OUT_DIR, INDEX_NAME)
     with open(idx_tmp, "w") as fh:
         json.dump(catalog, fh, indent=2, sort_keys=True)
@@ -495,9 +517,12 @@ def do_verify(expect_cells=None):
     urllib sends no Authorization header, so this is genuinely the app's request and not a
     privileged one that happens to work. A Xet-backed object answers 403 here — which is exactly
     the failure that shipped silently once and cost a re-host of every chart pack."""
-    catalog = fetch_hosted_index()
+    try:
+        catalog, why = fetch_hosted_index(), "there is none"
+    except HostedIndexError as e:
+        catalog, why = None, str(e)
     if catalog is None:
-        _fail(f"{BASE_URL}/{INDEX_NAME} is not anonymously readable — the app cannot see the catalog")
+        _fail(f"{BASE_URL}/{INDEX_NAME} is not anonymously readable ({why}) — the app cannot see the catalog")
     cells = catalog.get("cells", [])
     if expect_cells:
         missing = sorted(set(expect_cells) - {c["id"] for c in cells})
@@ -543,11 +568,18 @@ def do_verify(expect_cells=None):
 # ---------------------------------------------------------------------------------------------
 
 def do_list(cells):
-    hosted = fetch_hosted_index()
+    unread = None
+    try:
+        hosted = fetch_hosted_index()
+    except HostedIndexError as e:
+        hosted, unread = None, e
     hosted_ids = {c["id"] for c in hosted.get("cells", [])} if hosted else set()
     print(f"repo   {REPO}")
     print(f"local  {OUT_DIR}")
-    print(f"hosted {len(hosted_ids)} cell(s)" if hosted else "hosted (no catalog yet)")
+    if unread:
+        print(f"hosted UNKNOWN — the catalog could not be read: {unread}")
+    else:
+        print(f"hosted {len(hosted_ids)} cell(s)" if hosted else "hosted (no catalog yet)")
     print()
     ids = sorted(set(cells) | hosted_ids)
     if not ids:
@@ -585,7 +617,11 @@ def main():
     if args.dry_run:
         if not cells:
             _fail("no packs in lz/out — build one first (see lz/README.md)")
-        catalog = merged_catalog([catalog_entry(p) for p in cells.values()], fetch_hosted_index())
+        try:
+            hosted = fetch_hosted_index()
+        except HostedIndexError as e:
+            _fail(f"could not read the hosted catalog, so what would be published is not known: {e}")
+        catalog = merged_catalog([catalog_entry(p) for p in cells.values()], hosted)
         print(json.dumps(catalog, indent=2, sort_keys=True))
         return 0
 
