@@ -12,6 +12,6 @@ final class NorthLockTests: XCTestCase {
         defer { UserDefaults.standard.set(before, forKey: key) }
         UserDefaults.standard.set(false, forKey: key)
         XCTAssertTrue(AppModel().northLocked)
-        XCTAssertTrue(MapLibreChartView(store: ChartStore(library: ChartLibrary.shared)).northLocked, "every other globe map is locked too")
+        XCTAssertTrue(MapLibreChartView(store: ChartStore(library: ChartLibrary.shared), routeCoords: []).northLocked, "every other globe map is locked too")
     }
 }

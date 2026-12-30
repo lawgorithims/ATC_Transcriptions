@@ -65,7 +65,7 @@ enum WhatsNew {
                 WhatsNewHighlight(
                     icon: "map",
                     title: "A faster map, with current overview charts",
-                    detail: "The map opens much sooner. The zoomed-out charts built into the app are from the December 24 cycle, and the map says when one has expired. Changing your route no longer clears the chart you are looking at. The map now always stays north up: the button that let it turn is gone for now, because a turned chart could be drawn wrongly."),
+                    detail: "The map opens much sooner. The zoomed-out charts built into the app are from the December 24 cycle, and the map says when one has expired. Changing your route no longer clears the chart you are looking at. The map now always stays north up: the button that let it turn is gone for now, because a turned chart could be drawn wrongly. When you are zoomed out, holds, storm arrows, the marks for gaps in glide range and airway names now sit in their right places, and temporary flight restrictions and airspace no longer have pieces missing."),
                 WhatsNewHighlight(
                     icon: "book.closed",
                     title: "Safer logbook and notes",

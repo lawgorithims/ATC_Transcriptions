@@ -373,9 +373,9 @@ struct MapLibreChartView: UIViewRepresentable {
         @MainActor
         private func attachRulerOnMain(to map: MLNMapView) {
             let controller = MapRulerController(
-                toCoord: { [weak map] point in
-                    guard let map else { return nil }
-                    let ll = map.convert(point, toCoordinateFrom: map)
+                toCoord: { [weak self, weak map] point in
+                    guard let self, let map else { return nil }
+                    let ll = map.drawnCoordinate(at: point, onGlobe: self.globeProjection)
                     // On the globe projection a point outside the sphere converts to something
                     // non-finite or out of range; a ruler end there would poison every number taken
                     // from it, so the gesture simply declines that touch.
@@ -383,10 +383,10 @@ struct MapLibreChartView: UIViewRepresentable {
                           abs(ll.latitude) <= 90, abs(ll.longitude) <= 180 else { return nil }
                     return Coord(lat: ll.latitude, lon: ll.longitude)
                 },
-                toPoint: { [weak map] coord in
-                    guard let map else { return .zero }
-                    return map.convert(CLLocationCoordinate2D(latitude: coord.lat, longitude: coord.lon),
-                                       toPointTo: map)
+                toPoint: { [weak self, weak map] coord in
+                    guard let self, let map else { return .zero }
+                    return map.drawnPoint(for: CLLocationCoordinate2D(latitude: coord.lat, longitude: coord.lon),
+                                          onGlobe: self.globeProjection)
                 })
             controller.attach(to: map)
             ruler = controller
@@ -405,7 +405,7 @@ struct MapLibreChartView: UIViewRepresentable {
 
         func emitSearchPoint(_ map: MLNMapView) {
             guard let cc = inSearchHighlight else { onSearchPoint(nil); return }
-            onSearchPoint(map.convert(cc, toPointTo: map))
+            onSearchPoint(map.drawnPoint(for: cc, onGlobe: globeProjection))
         }
 
         var inMapCommand: MapCommandRequest?
@@ -475,9 +475,10 @@ struct MapLibreChartView: UIViewRepresentable {
             guard let wind = WindParticleView.make(frame: container.bounds) else { return }
             wind.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             container.addSubview(wind)                  // inserted AFTER the map → draws on top of it
+            let globe = globeProjection
             wind.setCameraProvider { [weak map, weak wind] in
                 guard let map, let wind else { return nil }
-                return Coordinator.camera(from: map, in: wind)
+                return Coordinator.camera(from: map, in: wind, onGlobe: globe)
             }
             windView = wind
         }
@@ -488,7 +489,7 @@ struct MapLibreChartView: UIViewRepresentable {
         /// below zoom 12 and honours chart rotation — both of which a hand-rolled projection gets wrong.
         /// The probe step scales with the visible span so it stays inside the linear region when zoomed in
         /// and above pixel quantisation when zoomed out.
-        static func camera(from map: MLNMapView, in view: UIView) -> WindCamera? {
+        static func camera(from map: MLNMapView, in view: UIView, onGlobe: Bool) -> WindCamera? {
             let bounds = map.visibleCoordinateBounds
             let lonSpan = abs(bounds.ne.longitude - bounds.sw.longitude)
             let center = map.centerCoordinate
@@ -499,9 +500,9 @@ struct MapLibreChartView: UIViewRepresentable {
             let north = CLLocationCoordinate2D(latitude: center.latitude + latStep, longitude: center.longitude)
             let east = CLLocationCoordinate2D(latitude: center.latitude, longitude: center.longitude + step)
             guard let t = WindViewportTransform.fit(center: center,
-                                                   centerPoint: map.convert(center, toPointTo: view),
-                                                   northPoint: map.convert(north, toPointTo: view),
-                                                   eastPoint: map.convert(east, toPointTo: view),
+                                                   centerPoint: map.drawnPoint(for: center, onGlobe: onGlobe, in: view),
+                                                   northPoint: map.drawnPoint(for: north, onGlobe: onGlobe, in: view),
+                                                   eastPoint: map.drawnPoint(for: east, onGlobe: onGlobe, in: view),
                                                    northDelta: latStep, eastDelta: step) else { return nil }
             return WindCamera(transform: t, zoom: map.zoomLevel,
                               lonSpan: lonSpan > 0 ? lonSpan : 360)
@@ -1002,7 +1003,7 @@ struct MapLibreChartView: UIViewRepresentable {
                            "route-glide-gap", "track",
                            "wxradar", "lz", "avoid", "lz-glide", "lz-energy", "tfr-labels", "tfr",
                            "storm-labels", "storm-arrow", "storm",
-                           "nav", "airspace-labels", "airspace", "airways", "night-veil", "land"]
+                           "nav", "airspace-labels", "airspace", "airways-labels", "airways", "night-veil", "land"]
             for id in sources where style.source(withIdentifier: id) != nil {        // bounded (rule 2)
                 if let s = style.source(withIdentifier: id) { style.removeSource(s) }
             }
@@ -1029,9 +1030,9 @@ struct MapLibreChartView: UIViewRepresentable {
                 return
             }
             assert(!data.isEmpty, "land base data empty")
-            let src = MLNShapeSource(identifier: "land", shape: shape, options: nil)
+            let src = GlobeOverlay.source("land", shape: shape)
             style.addSource(src)
-            let fill = MLNFillStyleLayer(identifier: "land-fill", source: src)
+            let fill = GlobeOverlay.fill("land-fill", source: src)
             // Muted slate-green land, clearly distinct from the #0b1a2b sea (so coastlines read outside FAA
             // coverage) but quiet enough not to fight the chart/route/airspace colors where a pack IS mounted.
             fill.fillColor = NSExpression(forConstantValue: UIColor(red: 0.20, green: 0.28, blue: 0.29, alpha: 1))
@@ -1060,9 +1061,9 @@ struct MapLibreChartView: UIViewRepresentable {
                            CLLocationCoordinate2D(latitude: -85, longitude: -180)]
             assert(corners.count == 4, "night veil must be a quad")
             let world = MLNPolygonFeature(coordinates: &corners, count: UInt(corners.count))
-            let src = MLNShapeSource(identifier: "night-veil", shape: world, options: nil)
+            let src = GlobeOverlay.source("night-veil", shape: world)
             style.addSource(src)
-            let veil = MLNFillStyleLayer(identifier: "night-veil-fill", source: src)
+            let veil = GlobeOverlay.fill("night-veil-fill", source: src)
             veil.fillColor = NSExpression(forConstantValue: MapTheme.nightVeilColor)
             veil.fillOpacity = NSExpression(forConstantValue: 0)
             veil.isVisible = false
@@ -1071,7 +1072,7 @@ struct MapLibreChartView: UIViewRepresentable {
 
         /// Airways line + airspace fill/outline, stacked bottom-most of the vector context.
         private func setupAirwayAirspaceLayers(_ style: MLNStyle) {
-            let awySrc = MLNShapeSource(identifier: "airways", shape: nil, options: nil)
+            let awySrc = GlobeOverlay.source("airways")
             style.addSource(awySrc)
             let awy = MLNLineStyleLayer(identifier: "airways-line", source: awySrc)
             awy.lineColor = NSExpression(forConstantValue: UIColor(red: 0.42, green: 0.58, blue: 0.86, alpha: 0.75))
@@ -1080,9 +1081,9 @@ struct MapLibreChartView: UIViewRepresentable {
             awy.minimumZoomLevel = 4.5              // the scale<9 gate
             style.addLayer(awy)
 
-            let aspSrc = MLNShapeSource(identifier: "airspace", shape: nil, options: nil)
+            let aspSrc = GlobeOverlay.source("airspace")
             style.addSource(aspSrc)
-            let fill = MLNFillStyleLayer(identifier: "airspace-fill", source: aspSrc)
+            let fill = GlobeOverlay.fill("airspace-fill", source: aspSrc)
             fill.fillColor = Self.aspColorExpr()
             fill.fillOpacity = Self.aspOpacityExpr()
             fill.minimumZoomLevel = 4.0
@@ -1098,26 +1099,17 @@ struct MapLibreChartView: UIViewRepresentable {
         /// TEXT LABELS (need the bundled SDF glyphs, wired via the style's "glyphs" URL): airway idents +
         /// airspace altitude blocks. The airway label reuses the already-added "airways" source.
         private func setupLabelLayers(_ style: MLNStyle) {
-            guard let awySrc = style.source(withIdentifier: "airways") as? MLNShapeSource else { return }
-            // Airway idents, REPEATED ALONG THE LINE the way a sectional prints them.
-            //
-            // ⚠️ IT WAS "line-center" AND THE LABELS SLID ACROSS THE CHART ON EVERY PAN. Reported
-            // from the air: at wide zoom the J/Q/V idents drifted instead of staying with their
-            // airway. `Airways.inRegion` hands over whole runs, never clipped to the camera, so the
-            // GEOMETRY is stable — but MapLibre tiles a shape source internally, and "line-center"
-            // resolves to the centre of each tile-clipped piece. Re-tile on a pan and the centre
-            // moves, so the label walks along the line.
-            //
-            // "line" places labels at `symbolSpacing` intervals ALONG the geometry instead of at one
-            // computed point, which is both stable under re-tiling and what a pilot expects: an
-            // airway on a sectional carries its ident repeatedly, so it can be read wherever you
-            // happen to be looking rather than only at the midpoint of the run.
-            let awyLabel = MLNSymbolStyleLayer(identifier: "airways-label", source: awySrc)
+            // Airway idents, REPEATED ALONG THE LINE the way a sectional prints them, each at a place worked
+            // out by `GlobeOverlay.names`. Not the engine's own "line" placement, which is drawn at the
+            // flat-map place on the globe, nor its "line-center", which slid along the airway on every pan.
+            let awyLabelSrc = GlobeOverlay.pointSource("airways-labels")
+            style.addSource(awyLabelSrc)
+            let awyLabel = MLNSymbolStyleLayer(identifier: "airways-label", source: awyLabelSrc)
+            awyLabel.predicate = GlobeOverlay.levelFilter()
             awyLabel.text = NSExpression(forKeyPath: "ident")
-            awyLabel.symbolPlacement = NSExpression(forConstantValue: "line")
-            // Far apart enough that a short run gets one label and a long one does not become a
-            // string of beads; MapLibre drops any that collide, so this is an upper bound on density.
-            awyLabel.symbolSpacing = NSExpression(forConstantValue: 260)
+            awyLabel.textRotation = NSExpression(forKeyPath: "rot")
+            awyLabel.textRotationAlignment = NSExpression(forConstantValue: "map")
+            awyLabel.textPitchAlignment = NSExpression(forConstantValue: "viewport")   // or it leaves the globe: see ownship
             awyLabel.textFontNames = NSExpression(forConstantValue: ["Arial Bold"])
             awyLabel.textFontSize = NSExpression(forConstantValue: 10)
             awyLabel.textColor = NSExpression(forConstantValue: UIColor.white)
@@ -1128,7 +1120,7 @@ struct MapLibreChartView: UIViewRepresentable {
             style.addLayer(awyLabel)
 
             // Airspace altitude blocks (ceiling over floor) — its own point source at each area's north edge.
-            let aspLabelSrc = MLNShapeSource(identifier: "airspace-labels", shape: nil, options: nil)
+            let aspLabelSrc = GlobeOverlay.pointSource("airspace-labels")
             style.addSource(aspLabelSrc)
             let aspLabel = MLNSymbolStyleLayer(identifier: "airspace-label", source: aspLabelSrc)
             aspLabel.text = NSExpression(forKeyPath: "alt")             // two lines: "\(ceil)\n\(floor)"
@@ -1146,7 +1138,7 @@ struct MapLibreChartView: UIViewRepresentable {
         /// below, above airspace so navaids read clearly. Reuses the app's exact symbols.
         private func setupNavLayers(_ style: MLNStyle) {
             registerNavImages(style)
-            let navSrc = MLNShapeSource(identifier: "nav", shape: nil, options: nil)
+            let navSrc = GlobeOverlay.pointSource("nav")
             style.addSource(navSrc)
             let nav = MLNSymbolStyleLayer(identifier: "nav-sym", source: navSrc)
             nav.iconImageName = NSExpression(forKeyPath: "glyph")       // "nav-vor" / "nav-fix" / … set per feature
@@ -1169,7 +1161,7 @@ struct MapLibreChartView: UIViewRepresentable {
         /// is this field" — and a pilot scanning ahead needs to spot it without reading every symbol.
         private func setupWxTrendLayer(_ style: MLNStyle) {
             guard style.source(withIdentifier: "wxtrend") == nil else { return }
-            let src = MLNShapeSource(identifier: "wxtrend", shape: nil, options: nil)
+            let src = GlobeOverlay.pointSource("wxtrend")
             style.addSource(src)
             style.setImage(WxTrendMarker.image(severity: .falling), forName: "wx-falling")
             style.setImage(WxTrendMarker.image(severity: .dropping), forName: "wx-dropping")
@@ -1220,9 +1212,9 @@ struct MapLibreChartView: UIViewRepresentable {
             // LIVE ARRIVAL-ENERGY BANDS, added FIRST so every operational overlay (TFRs, the route,
             // traffic, ownship) stays above them. This is situational shading, not chart furniture:
             // it must never sit on top of the things a pilot navigates by.
-            let energySrc = MLNShapeSource(identifier: "lz-energy", shape: nil, options: nil)
+            let energySrc = GlobeOverlay.source("lz-energy")
             style.addSource(energySrc)
-            let energyFill = MLNFillStyleLayer(identifier: "lz-energy-fill", source: energySrc)
+            let energyFill = GlobeOverlay.fill("lz-energy-fill", source: energySrc)
             energyFill.fillColor = Self.energyColorExpr()
             energyFill.fillOpacity = Self.energyOpacityExpr()
             style.addLayer(energyFill)
@@ -1238,15 +1230,15 @@ struct MapLibreChartView: UIViewRepresentable {
             // ground and must not outrank a TFR or the traffic that could hit you on the way.
             //
             // Dashed on purpose. Every other track on this map is a published or filed route; a
-            // dashed line is the cheapest way to say at a glance that this one is neither.
-            let glideSrc = MLNShapeSource(identifier: "lz-glide", shape: nil, options: nil)
+            // dashed line is the cheapest way to say at a glance that this one is neither. (Dashed lines
+            // are cut into pieces by the app, never by the engine: see `GlobeOverlay`.)
+            let glideSrc = GlobeOverlay.source("lz-glide")
             style.addSource(glideSrc)
             let glideLine = MLNLineStyleLayer(identifier: "lz-glide-line", source: glideSrc)
             glideLine.lineColor = NSExpression(forConstantValue: UIColor(red: 1.0, green: 0.72,
                                                                         blue: 0.10, alpha: 1.0))
             glideLine.lineWidth = NSExpression(forConstantValue: 2.6)
-            glideLine.lineDashPattern = NSExpression(forConstantValue: [2.0, 1.6])
-            glideLine.lineCap = NSExpression(forConstantValue: "round")
+            glideLine.predicate = GlobeOverlay.levelFilter()
             glideLine.lineJoin = NSExpression(forConstantValue: "round")
             style.addLayer(glideLine)
 
@@ -1256,9 +1248,9 @@ struct MapLibreChartView: UIViewRepresentable {
             // half of what makes it true. Above the energy shading and the armed glide, because those
             // are plans and this is weather that is already there.
             let storm = currentMapTheme.convective
-            let stormSrc = MLNShapeSource(identifier: "storm", shape: nil, options: nil)
+            let stormSrc = GlobeOverlay.source("storm")
             style.addSource(stormSrc)
-            let stormFill = MLNFillStyleLayer(identifier: "storm-fill", source: stormSrc)
+            let stormFill = GlobeOverlay.fill("storm-fill", source: stormSrc)
             stormFill.fillColor = NSExpression(forConstantValue: storm)
             stormFill.fillOpacity = Self.stormOpacityExpr()
             style.addLayer(stormFill)
@@ -1268,10 +1260,9 @@ struct MapLibreChartView: UIViewRepresentable {
             stormLine.lineCap = NSExpression(forConstantValue: "round")
             stormLine.lineJoin = NSExpression(forConstantValue: "round")
             style.addLayer(stormLine)
-            // The motion arrows get TWO layers off one source, split by a layer filter rather than by a
-            // data-driven expression: `line-dasharray` is not data-driven in the style spec, so "dashed
-            // when the vector was derived here" cannot be a `match` the way the widths above are.
-            let arrowSrc = MLNShapeSource(identifier: "storm-arrow", shape: nil, options: nil)
+            // The motion arrows get two layers off one source: a derived one is dashed, and its pieces carry
+            // the zoom levels they are for.
+            let arrowSrc = GlobeOverlay.source("storm-arrow")
             style.addSource(arrowSrc)
             let arrow = MLNLineStyleLayer(identifier: "storm-arrow-line", source: arrowSrc)
             arrow.predicate = NSPredicate(format: "derived == 'no'")
@@ -1280,13 +1271,12 @@ struct MapLibreChartView: UIViewRepresentable {
             arrow.lineJoin = NSExpression(forConstantValue: "round")
             style.addLayer(arrow)
             let arrowDash = MLNLineStyleLayer(identifier: "storm-arrow-dash", source: arrowSrc)
-            arrowDash.predicate = NSPredicate(format: "derived == 'yes'")
+            arrowDash.predicate = GlobeOverlay.levelFilter(["==", ["get", "derived"], "yes"])
             arrowDash.lineColor = NSExpression(forConstantValue: storm)
             arrowDash.lineWidth = Self.stormWidthExpr(threat: 2.6, known: 1.6)
-            arrowDash.lineDashPattern = NSExpression(forConstantValue: [2.0, 1.6])
             arrowDash.lineJoin = NSExpression(forConstantValue: "round")
             style.addLayer(arrowDash)
-            let stormLblSrc = MLNShapeSource(identifier: "storm-labels", shape: nil, options: nil)
+            let stormLblSrc = GlobeOverlay.pointSource("storm-labels")
             style.addSource(stormLblSrc)
             let stormLbl = MLNSymbolStyleLayer(identifier: "storm-label", source: stormLblSrc)
             stormLbl.text = NSExpression(forKeyPath: "alt")
@@ -1302,8 +1292,8 @@ struct MapLibreChartView: UIViewRepresentable {
             style.addLayer(stormLbl)
 
             let red = ChartMapView.Coordinator.airspaceColor("TFR")     // #F71433 — reuse, no hand-typed hex
-            let tfrSrc = MLNShapeSource(identifier: "tfr", shape: nil, options: nil); style.addSource(tfrSrc)
-            let tfrFill = MLNFillStyleLayer(identifier: "tfr-fill", source: tfrSrc)   // no minzoom: TFRs show at any zoom
+            let tfrSrc = GlobeOverlay.source("tfr"); style.addSource(tfrSrc)
+            let tfrFill = GlobeOverlay.fill("tfr-fill", source: tfrSrc)   // no minzoom: TFRs show at any zoom
             tfrFill.fillColor = NSExpression(forConstantValue: red)
             // Louder than the 0.14 standing national-defense areas: a live NOTAM outranks chart furniture.
             tfrFill.fillOpacity = NSExpression(forConstantValue: 0.24)
@@ -1312,7 +1302,7 @@ struct MapLibreChartView: UIViewRepresentable {
             tfrLine.lineColor = NSExpression(forConstantValue: red); tfrLine.lineWidth = NSExpression(forConstantValue: 2.4)
             tfrLine.lineCap = NSExpression(forConstantValue: "round"); tfrLine.lineJoin = NSExpression(forConstantValue: "round")
             style.addLayer(tfrLine)
-            let tfrLblSrc = MLNShapeSource(identifier: "tfr-labels", shape: nil, options: nil); style.addSource(tfrLblSrc)
+            let tfrLblSrc = GlobeOverlay.pointSource("tfr-labels"); style.addSource(tfrLblSrc)
             let tfrLbl = MLNSymbolStyleLayer(identifier: "tfr-label", source: tfrLblSrc)
             tfrLbl.text = NSExpression(forKeyPath: "alt"); tfrLbl.textFontNames = NSExpression(forConstantValue: ["Arial Bold"])
             tfrLbl.textFontSize = NSExpression(forConstantValue: 9); tfrLbl.textColor = NSExpression(forConstantValue: red)
@@ -1323,7 +1313,7 @@ struct MapLibreChartView: UIViewRepresentable {
 
             // Flight-recorder breadcrumb (where the aircraft HAS BEEN) — translucent orange, BELOW the route so
             // the magenta filed route reads over it, both above the FAA raster / TFR and below traffic/ownship.
-            let trackSrc = MLNShapeSource(identifier: "track", shape: nil, options: nil); style.addSource(trackSrc)
+            let trackSrc = GlobeOverlay.source("track"); style.addSource(trackSrc)
             let track = MLNLineStyleLayer(identifier: "track-line", source: trackSrc)
             track.lineColor = NSExpression(forConstantValue: UIColor(red: 1.0, green: 0.62, blue: 0.20, alpha: 0.85))
             track.lineWidth = NSExpression(forConstantValue: 4.0)
@@ -1333,17 +1323,17 @@ struct MapLibreChartView: UIViewRepresentable {
             // The filed route's stretches out of glide of every runway (`RouteGlideExposure`): wide
             // translucent STRIPES under the route line, so the magenta stays readable through them and the
             // band cannot be taken for a second line. Butt caps: a stripe ends where the gap does.
-            let gapSrc = MLNShapeSource(identifier: "route-glide-gap", shape: nil, options: nil)
+            let gapSrc = GlobeOverlay.source("route-glide-gap")
             style.addSource(gapSrc)
             let gap = MLNLineStyleLayer(identifier: "route-glide-gap-line", source: gapSrc)
             gap.lineColor = NSExpression(forConstantValue: UIColor(red: 1.0, green: 0.84, blue: 0.04, alpha: 0.42))
             gap.lineWidth = NSExpression(forConstantValue: 12.0)
-            gap.lineDashPattern = NSExpression(forConstantValue: [1.0, 0.8])     // in line widths
+            gap.predicate = GlobeOverlay.levelFilter()
             gap.lineCap = NSExpression(forConstantValue: "butt"); gap.lineJoin = NSExpression(forConstantValue: "round")
             style.addLayer(gap)
 
             // Route (persistent source so ownship/traffic can sit above it).
-            let routeSrc = MLNShapeSource(identifier: "route", shape: nil, options: nil); style.addSource(routeSrc)
+            let routeSrc = GlobeOverlay.source("route"); style.addSource(routeSrc)
             let route = MLNLineStyleLayer(identifier: "route-line", source: routeSrc)
             route.lineColor = NSExpression(forConstantValue: UIColor(red: 0.95, green: 0.24, blue: 0.62, alpha: 1))
             route.lineWidth = NSExpression(forConstantValue: 3.0)
@@ -1353,12 +1343,12 @@ struct MapLibreChartView: UIViewRepresentable {
             // Holding patterns on the active approach. Same magenta family as the route (it IS part of
             // the procedure) but DASHED, so a racetrack the pilot may or may not fly is never mistaken
             // for the course line they are tracking.
-            let holdSrc = MLNShapeSource(identifier: "holds", shape: nil, options: nil); style.addSource(holdSrc)
+            let holdSrc = GlobeOverlay.source("holds"); style.addSource(holdSrc)
             let holdLine = MLNLineStyleLayer(identifier: "hold-line", source: holdSrc)
             holdLine.lineColor = NSExpression(forConstantValue: UIColor(red: 0.95, green: 0.24, blue: 0.62, alpha: 0.95))
             holdLine.lineWidth = NSExpression(forConstantValue: 2.5)
-            holdLine.lineDashPattern = NSExpression(forConstantValue: [2, 1.5])
-            holdLine.lineCap = NSExpression(forConstantValue: "round"); holdLine.lineJoin = NSExpression(forConstantValue: "round")
+            holdLine.predicate = GlobeOverlay.levelFilter()
+            holdLine.lineJoin = NSExpression(forConstantValue: "round")
             style.addLayer(holdLine)
             // …and the fix's NAME, on the same source. On an FAA raster the chart underneath already
             // prints it, but `.smartDark` has no chart under the racetrack and its labels come from the
@@ -1392,8 +1382,8 @@ struct MapLibreChartView: UIViewRepresentable {
             // 1-sigma horizontal accuracy ring. MapLibre has no metre-radius circle primitive, so this is
             // a real geodesic polygon rebuilt when the fix moves materially (see updateOwnship). It is
             // added BEFORE the ownship symbol so the aircraft always draws on top of its own uncertainty.
-            let accSrc = MLNShapeSource(identifier: "accuracy", shape: nil, options: nil); style.addSource(accSrc)
-            let accFill = MLNFillStyleLayer(identifier: "accuracy-fill", source: accSrc)
+            let accSrc = GlobeOverlay.source("accuracy"); style.addSource(accSrc)
+            let accFill = GlobeOverlay.fill("accuracy-fill", source: accSrc)
             accFill.fillColor = NSExpression(forKeyPath: "color")
             accFill.fillOpacity = NSExpression(forConstantValue: 0.10)
             style.addLayer(accFill)
@@ -1402,7 +1392,7 @@ struct MapLibreChartView: UIViewRepresentable {
             accLine.lineOpacity = NSExpression(forConstantValue: 0.55)
             accLine.lineWidth = NSExpression(forConstantValue: 1.0)
             style.addLayer(accLine)
-            let trafficSrc = MLNShapeSource(identifier: "traffic", shape: nil, options: nil); style.addSource(trafficSrc)
+            let trafficSrc = GlobeOverlay.pointSource("traffic"); style.addSource(trafficSrc)
             let traffic = MLNSymbolStyleLayer(identifier: "traffic-sym", source: trafficSrc)
             traffic.iconImageName = NSExpression(forConstantValue: "own-traffic")
             traffic.iconRotation = NSExpression(forKeyPath: "rot")          // pre-baked (track - 90)
@@ -1416,7 +1406,7 @@ struct MapLibreChartView: UIViewRepresentable {
             traffic.iconAllowsOverlap = NSExpression(forConstantValue: true)   // traffic must never collide away
             traffic.iconIgnoresPlacement = NSExpression(forConstantValue: true)
             style.addLayer(traffic)
-            let ownSrc = MLNShapeSource(identifier: "ownship", shape: nil, options: nil); style.addSource(ownSrc)
+            let ownSrc = GlobeOverlay.pointSource("ownship"); style.addSource(ownSrc)
             let own = MLNSymbolStyleLayer(identifier: "ownship-sym", source: ownSrc)
             own.iconImageName = NSExpression(forKeyPath: "img")      // per-integrity symbol
             own.iconRotation = NSExpression(forKeyPath: "rot")             // pre-baked (course - 90)
@@ -1458,7 +1448,7 @@ struct MapLibreChartView: UIViewRepresentable {
             for t in NearbyMarkerView.RouteFixTint.allCases {                // bounded (rule 2)
                 style.setImage(NearbyMarkerView.routeFixGlyph(t), forName: t.glyphName)
             }
-            let src = MLNShapeSource(identifier: "route-wpt", shape: nil, options: nil)
+            let src = GlobeOverlay.pointSource("route-wpt")
             style.addSource(src)
             let t = currentMapTheme
 
@@ -1748,20 +1738,22 @@ struct MapLibreChartView: UIViewRepresentable {
             let wantAir = showAirspace && scale < 14, wantLbl = showAirspace && scale < 7
             let wantAwy = showAirways && scale < 9 && !smart, wantNear = showNearby && scale < 5.5
             let showFixes = wantNear && wantFixes && !smart
+            let zoom = mapView.zoomLevel
             overlayGen += 1
             let gen = overlayGen
             Task { @MainActor in
                 let f = await Task.detached(priority: .userInitiated) {
-                    () -> (asp: [MLNPolygonFeature], lbl: [MLNPointFeature], awy: [MLNPolylineFeature], nav: [MLNPointFeature]) in
+                    () -> (asp: [MLNPolygonFeature], lbl: [MLNPointFeature], awy: (lines: [MLNPolylineFeature], names: [MLNPointFeature]), nav: [MLNPointFeature]) in
                     let a = Coordinator.airspaceFeatures(bb, want: wantAir, labels: wantLbl)
-                    return (a.polys, a.labels, Coordinator.airwayFeatures(bb, want: wantAwy),
+                    return (a.polys, a.labels, Coordinator.airwayFeatures(bb, want: wantAwy, zoom: zoom),
                             Coordinator.navFeatures(bb, near: wantNear, fixes: showFixes,
                                                     airportsOnly: smart))
                 }.value
                 guard gen == self.overlayGen, let style = mapView.style else { return }
                 (style.source(withIdentifier: "airspace") as? MLNShapeSource)?.shape = MLNShapeCollectionFeature(shapes: f.asp)
                 (style.source(withIdentifier: "airspace-labels") as? MLNShapeSource)?.shape = MLNShapeCollectionFeature(shapes: f.lbl)
-                (style.source(withIdentifier: "airways") as? MLNShapeSource)?.shape = MLNShapeCollectionFeature(shapes: f.awy)
+                (style.source(withIdentifier: "airways") as? MLNShapeSource)?.shape = MLNShapeCollectionFeature(shapes: f.awy.lines)
+                (style.source(withIdentifier: "airways-labels") as? MLNShapeSource)?.shape = MLNShapeCollectionFeature(shapes: f.awy.names)
                 // Register the FAA airport glyphs this feature set references. Airports that look alike
                 // share a signature, so this is a handful of images even for a full screen of fields.
                 Coordinator.registerAirportGlyphs(in: f.nav, style: style)
@@ -1796,7 +1788,7 @@ struct MapLibreChartView: UIViewRepresentable {
             var polys: [MLNPolygonFeature] = []
             building: for a in list {
                 for ring in a.rings {                                      // bounded by the 260 cap
-                    var c = ring.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+                    var c = GlobeOverlay.closed(ring.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) })
                     let f = MLNPolygonFeature(coordinates: &c, count: UInt(c.count))
                     var at: [String: Any] = ["cls": a.cls, "name": a.name]   // name/floor/ceiling for the tap card
                     if let fl = a.floorFt { at["floorFt"] = fl }
@@ -1827,20 +1819,30 @@ struct MapLibreChartView: UIViewRepresentable {
             return (polys, lbls)
         }
 
-        /// One polyline per already-split airway run. nonisolated. Bounded by Airways.inRegion's own caps.
-        static func airwayFeatures(_ bb: BBox, want: Bool) -> [MLNPolylineFeature] {
+        /// One polyline per already-split airway run, and the places to print its name in the box. nonisolated.
+        /// Bounded by Airways.inRegion's own caps and by `maxAirwayNames`.
+        static func airwayFeatures(_ bb: BBox, want: Bool, zoom: Double) -> (lines: [MLNPolylineFeature], names: [MLNPointFeature]) {
             assert(bb.minLat <= bb.maxLat, "airwayFeatures: degenerate box")
-            guard want else { return [] }
-            var out: [MLNPolylineFeature] = []
+            guard want, zoom.isFinite else { return ([], []) }
+            // This zoom level and its neighbours, so a pinch has names before the map settles and asks again.
+            let level = min(max(Int(zoom.rounded(.down)), 1), GlobeOverlay.deepestLevel)
+            var out: [MLNPolylineFeature] = [], names: [MLNPointFeature] = []
             for seg in Airways.inRegion(bb) where seg.points.count >= 2 {   // bounded (Airways caps at 80 idents)
                 var c = seg.points.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
                 let f = MLNPolylineFeature(coordinates: &c, count: UInt(c.count))
                 f.attributes = ["ident": seg.ident, "area": seg.area]      // for the future tap card
                 out.append(f)
+                for n in GlobeOverlay.names(along: c, in: bb, levels: (level - 1)...(level + 2)) where names.count < maxAirwayNames {
+                    let p = MLNPointFeature()
+                    p.coordinate = n.at
+                    p.attributes = ["ident": seg.ident, "rot": n.angle, "zmin": n.zmin, "zmax": n.zmax]
+                    names.append(p)
+                }
             }
             assert(out.count <= 4096, "airwayFeatures: unexpectedly many runs")
-            return out
+            return (out, names)
         }
+        static let maxAirwayNames = 6_000
 
         /// Nearby airports/navaids (+ terminal/approach fixes when zoomed in), one point each carrying its
         /// FAA-glyph name + ident. Deduped by ident. nonisolated. Bounded by the query limits (rule 2).
@@ -1932,9 +1934,9 @@ struct MapLibreChartView: UIViewRepresentable {
             var features: [MLNPolygonFeature] = []
             for band in bands {                                          // bounded: 4 classes
                 for ring in band.rings.prefix(Self.maxEnergySectors) {   // bounded (rule 2)
-                    var pts = ring.map {
+                    var pts = GlobeOverlay.closed(ring.map {
                         CLLocationCoordinate2D(latitude: $0.lat + slide.dLat, longitude: $0.lon + slide.dLon)
-                    }
+                    })
                     guard pts.count >= 4 else { continue }
                     let poly = MLNPolygonFeature(coordinates: &pts, count: UInt(pts.count))
                     poly.attributes = ["cls": band.classification.rawValue]
@@ -1991,7 +1993,7 @@ struct MapLibreChartView: UIViewRepresentable {
                 pts.append(CLLocationCoordinate2D(latitude: leg.to.lat, longitude: leg.to.lon))
             }
             guard pts.count >= 2 else { src.shape = nil; return }
-            src.shape = MLNPolylineFeature(coordinates: &pts, count: UInt(pts.count))
+            src.shape = MLNShapeCollectionFeature(shapes: GlobeOverlay.dashFeatures([pts], on: 7, off: 4))
         }
         private var appliedLZGlideSig = ""
 
@@ -2529,15 +2531,11 @@ struct MapLibreChartView: UIViewRepresentable {
             assert(lines.count <= RouteGlideExposure.maxSamples, "updateGlideGaps: more gaps than samples")
             let sig = lines.map { line in
                 line.map { "\(Self.q($0.latitude)),\(Self.q($0.longitude))" }.joined(separator: "|")
-            }.joined(separator: "/")
+            }.joined(separator: "/") + "@" + routeCoords.map { "\(Self.q($0.latitude)),\(Self.q($0.longitude))" }.joined(separator: "|")
             guard sig != appliedGlideGapSig else { return }
             appliedGlideGapSig = sig
-            let features: [MLNPolylineFeature] = lines.compactMap { line in   // bounded by the gaps
-                guard line.count >= 2 else { return nil }
-                var c = line
-                return MLNPolylineFeature(coordinates: &c, count: UInt(c.count))
-            }
-            assert(features.count <= lines.count, "updateGlideGaps: invented a line")
+            let under = lines.map { GlobeOverlay.snapped($0, to: routeCoords) }          // on the line as it is drawn
+            let features = GlobeOverlay.dashFeatures(under, on: 12, off: 9.6)      // square stripes, as wide as the band
             src.shape = features.isEmpty ? nil : MLNShapeCollectionFeature(shapes: features)
         }
 
@@ -2560,18 +2558,18 @@ struct MapLibreChartView: UIViewRepresentable {
             guard !holds.isEmpty else { src.shape = nil; return }
             var shapes: [MLNShape] = []
             for h in holds.prefix(8) {                                   // bounded (rule 2)
-                var pts = h.pattern.racetrack(magneticVariation: h.magneticVariation ?? 0).map {
+                let pts = h.pattern.racetrack(magneticVariation: h.magneticVariation ?? 0).map {
                     CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)
                 }
                 guard pts.count >= 2 else { continue }
-                shapes.append(MLNPolylineFeature(coordinates: &pts, count: UInt(pts.count)))
+                shapes += GlobeOverlay.dashFeatures([pts], on: 7, off: 4) as [MLNShape]
                 let label = MLNPointFeature()
                 label.coordinate = CLLocationCoordinate2D(latitude: h.pattern.coord.lat,
                                                           longitude: h.pattern.coord.lon)
                 label.attributes = ["ident": h.pattern.fix]
                 shapes.append(label)
             }
-            assert(shapes.count <= 16, "updateHolds: cap exceeded")   // a racetrack + its label per hold
+            assert(shapes.count <= 8 * (GlobeOverlay.deepestLevel + 2), "updateHolds: cap exceeded")   // dashes per zoom level + a label
             src.shape = shapes.isEmpty ? nil : MLNShapeCollectionFeature(shapes: shapes)
         }
 
@@ -3015,7 +3013,7 @@ struct MapLibreChartView: UIViewRepresentable {
                 let ring = ConvectiveCellDraw.ring(c, at: at)
                 guard ring.count >= 2 else { continue }
                 let wt = threatIDs.contains(c.id) ? "threat" : "known"
-                var rc = ring.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+                var rc = GlobeOverlay.closed(ring.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) })
                 // A 2-point LINE TS is a squall line with no interior — drawn as the line it is, in the
                 // same source, where the outline layer renders it and the fill layer ignores it.
                 let shape: MLNShape & MLNFeature = rc.count == 2
@@ -3027,10 +3025,20 @@ struct MapLibreChartView: UIViewRepresentable {
                 let arrow = ConvectiveCellDraw.motionArrow(c, at: at)
                 if arrow.count >= 2 {
                     var ac = arrow.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
-                    let a = MLNPolylineFeature(coordinates: &ac, count: UInt(ac.count))
-                    a.attributes = ["id": c.id, "wt": wt,
-                                    "derived": c.source == .radar ? "yes" : "no"]
-                    arrows.append(a)
+                    if c.source == .radar, ac.count == 5 {
+                        // A derived movement: the shaft is dashed and the head is whole, so it still points.
+                        let shaft = Array(ac.prefix(2)), wide = wt == "threat"
+                        let at: [String: Any] = ["id": c.id, "wt": wt, "derived": "yes"]
+                        arrows += GlobeOverlay.dashFeatures([shaft], on: wide ? 8 : 6, off: wide ? 5 : 4, attributes: at) as [MLNShape]
+                        var head = Array(ac.dropFirst(2)); head[1] = ac[1]
+                        let h = MLNPolylineFeature(coordinates: &head, count: UInt(head.count))
+                        h.attributes = at.merging(["zmin": 0, "zmax": 99]) { $1 }
+                        arrows.append(h)
+                    } else {
+                        let a = MLNPolylineFeature(coordinates: &ac, count: UInt(ac.count))
+                        a.attributes = ["id": c.id, "wt": wt, "derived": "no"]
+                        arrows.append(a)
+                    }
                 }
                 if let top = ConvectiveCellDraw.labelCoord(ring) {
                     let p = MLNPointFeature()
@@ -3065,7 +3073,7 @@ struct MapLibreChartView: UIViewRepresentable {
             var polys: [MLNPolygonFeature] = []; var lbls: [MLNPointFeature] = []
             for t in tfrs.prefix(400) {                                  // bounded (TFRMapLayer parity)
                 for area in t.areas.prefix(64) where area.ring.count >= 3 {
-                    var c = area.ring.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+                    var c = GlobeOverlay.closed(area.ring.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) })
                     let f = MLNPolygonFeature(coordinates: &c, count: UInt(c.count))
                     f.attributes = ["id": t.id, "cls": "TFR"]
                     polys.append(f)
@@ -3207,7 +3215,7 @@ struct MapLibreChartView: UIViewRepresentable {
         /// (called on every region tick so the corner gear rides the plate through pans/zooms).
         func emitPlateAnchors(_ map: MLNMapView) {
             guard let c = plateCornersCoord else { return }
-            onPlateAnchors((map.convert(c.tl, toPointTo: map), map.convert(c.tr, toPointTo: map)))
+            onPlateAnchors((map.drawnPoint(for: c.tl, onGlobe: globeProjection), map.drawnPoint(for: c.tr, onGlobe: globeProjection)))
         }
 
         // MARK: layer / overlay-toggle / focus application (tab-parity inputs)
@@ -3287,10 +3295,10 @@ struct MapLibreChartView: UIViewRepresentable {
         /// feature hit-tests + rank hop back to MAIN under a per-tap generation guard.
         private func probe(at pt: CGPoint, in mv: MLNMapView, radius: CGFloat, userPoint: Bool) {
             assert(radius > 0, "probe: non-positive radius")
-            let ll = mv.convert(pt, toCoordinateFrom: mv)
+            let ll = mv.drawnCoordinate(at: pt, onGlobe: globeProjection)
             let here = Coord(lat: ll.latitude, lon: ll.longitude)
             // Box ~2.5× the tap radius (matches beginProbe) for the nav scan + airspace containment.
-            let off = mv.convert(CGPoint(x: pt.x + radius * 2.5, y: pt.y + radius * 2.5), toCoordinateFrom: mv)
+            let off = mv.drawnCoordinate(at: CGPoint(x: pt.x + radius * 2.5, y: pt.y + radius * 2.5), onGlobe: globeProjection)
             let dLat = max(abs(ll.latitude - off.latitude), 0.002), dLon = max(abs(ll.longitude - off.longitude), 0.002)
             let box = BBox(minLat: ll.latitude - dLat, minLon: ll.longitude - dLon,
                            maxLat: ll.latitude + dLat, maxLon: ll.longitude + dLon)
@@ -3314,7 +3322,7 @@ struct MapLibreChartView: UIViewRepresentable {
         @MainActor private func finishProbe(pt: CGPoint, ll: CLLocationCoordinate2D, here: Coord, radius: CGFloat,
                                             userPoint: Bool, nearby: [NavPoint], airspaces: [Airspace], in mv: MLNMapView) {
             let rect = CGRect(x: pt.x - radius, y: pt.y - radius, width: radius * 2, height: radius * 2)
-            func dist(_ c: CLLocationCoordinate2D) -> Double { let s = mv.convert(c, toPointTo: mv); return Double(hypot(s.x - pt.x, s.y - pt.y)) }
+            func dist(_ c: CLLocationCoordinate2D) -> Double { let s = mv.drawnPoint(for: c, onGlobe: globeProjection); return Double(hypot(s.x - pt.x, s.y - pt.y)) }
             func dist(_ c: Coord) -> Double { dist(CLLocationCoordinate2D(latitude: c.lat, longitude: c.lon)) }
             var cands: [(object: IdentifiedObject, distance: Double)] = []
             var seen = Set<String>()

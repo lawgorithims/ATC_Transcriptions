@@ -468,18 +468,20 @@ final class MapLibreStormFeatureTests: XCTestCase {
     }
 
     func testADerivedVectorIsTaggedForTheDashedArrowLayer() {
-        // The two arrow layers are split by a filter on this attribute, because line-dasharray is not
-        // data-driven in the style spec. A wrong value here silently solid-lines a derived vector.
+        // The two arrow layers are split by a filter on this attribute. A derived arrow is many features (dashes for each
+        // zoom level, and a whole head), and every one must say so.
         let f = MapLibreChartView.Coordinator.stormFeatures(
             [cell(id: "R", polygon: square, source: .radar),
              cell(id: "S", polygon: square, source: .sigmet)], threatIDs: [], at: t0)
-        let derived = Dictionary(uniqueKeysWithValues: f.arrows.compactMap { s -> (String, String)? in
+        let derived = Dictionary(f.arrows.compactMap { s -> (String, String)? in
             guard let a = (s as? MLNFeature)?.attributes,
                   let id = a["id"] as? String, let d = a["derived"] as? String else { return nil }
             return (id, d)
-        })
+        }, uniquingKeysWith: { $0 == $1 ? $0 : "mixed" })
         XCTAssertEqual(derived["R"], "yes")
         XCTAssertEqual(derived["S"], "no")
+        XCTAssertEqual(f.arrows.filter { ($0 as? MLNFeature)?.attributes["id"] as? String == "S" }.count, 1)
+        XCTAssertGreaterThan(f.arrows.filter { $0 is MLNMultiPolylineFeature }.count, 3, "the shaft is dashed at every zoom")
     }
 
     func testASquallLineBecomesALineFeatureAndASolidCellAPolygon() {
