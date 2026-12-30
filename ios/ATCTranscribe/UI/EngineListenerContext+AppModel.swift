@@ -12,7 +12,7 @@ extension AppModel: EngineListenerContext {
     }
 
     /// The filed aircraft when it has engine details; otherwise the only aircraft in the hangar that
-    /// does. Never a guess between two: a baseline learned on the wrong aeroplane is worse than none.
+    /// does. Never a guess between two: a baseline learned on the wrong airplane is worse than none.
     var engineListenerAircraft: AircraftProfile? {
         if let a = selectedAircraft, a.powerplant?.isValid == true { return a }
         let described = aircraftProfiles.filter { $0.powerplant?.isValid == true }
