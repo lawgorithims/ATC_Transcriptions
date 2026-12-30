@@ -255,7 +255,7 @@ struct CorrectionValidator {
     /// "do not cross" → "cross", "three thousand" → "three hundred", "above" → "below". Protected like
     /// the digits. The cost is that a misheard one ("tousand") stays as transcribed, which is safe.
     static let guardedWordSet: Set<String> = [
-        "not", "no", "never", "negative", "unable", "cancel", "disregard", "dont", "cannot", "cant", "wont",
+        "not", "no", "never", "negative", "unable", "cancel", "cancelled", "canceled", "disregard", "dont", "cannot", "cant", "wont",
         "hundred", "thousand", "point",
         "above", "below", "inbound", "outbound", "increase", "reduce", "up", "down", "before", "after",
     ]

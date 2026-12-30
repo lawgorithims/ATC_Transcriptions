@@ -2522,12 +2522,11 @@ final class AppModel: ObservableObject {
     /// Interpret the most-recent finished transmission as a possible one-tap EFB suggestion. Fires only
     /// for a CONTROLLER transmission addressed to the pilot's own aircraft, and only PROPOSES — accepting
     /// is a separate tap (`acceptEFBSuggestion`). Every guard is a parameter/state check with recovery.
-    private func interpretForEFB(_ records: [TranscriptRecord]) {
+    func interpretForEFB(_ records: [TranscriptRecord]) {
         guard efbSuggestionsEnabled else { return }
         guard let latest = records.last else { return }
         guard latest.id != lastEFBRecordID else { return }        // one interpretation per transmission
         lastEFBRecordID = latest.id
-        guard latest.role == .controller else { return }   // content role (a clearance's text is controller)
         guard let plan = flightPlan, !plan.callsign.isEmpty else { return }   // no ownship → never act
         // Ownship identity from the filed callsign + aircraft type. It recognizes the standard ATC
         // abbreviations of the pilot's OWN tail ("Seneca 25T", "November 8 9 2 5 Tango", "8925T") — but
@@ -2536,6 +2535,8 @@ final class AppModel: ObservableObject {
         let identity = OwnshipIdentity(callsign: plan.callsign, aircraftType: plan.aircraftType,
                                        spokenCallsign: ownshipSpokenTokens(plan.callsign))
         guard identity.isValid else { return }
+        withdrawIfTakenBack(by: latest, own: identity)     // before the role: a bare cancellation is tagged "pilot"
+        guard latest.role == .controller else { return }   // content role (a clearance's text is controller)
         guard identity.isAddressed(inNormalized: latest.normalizedDisplay) else { return }
         // EFB grounding (fixes/airports/SIDs/STARs) is fetched from CIFP (SQLite) — do it OFF the main
         // thread and CACHE it, keyed on (airport ident, flight plan), instead of running four SQLite
@@ -2558,6 +2559,17 @@ final class AppModel: ObservableObject {
         if command.kind == .clearedApproach {
             Task.detached(priority: .userInitiated) { _ = NavDatabase.count }
         }
+    }
+
+    /// Take down an offered clearance once a later transmission cancels it. MISSED asks its question the same way,
+    /// but the pilot asked that one, and a cancelled approach is a reason to fly it.
+    private func withdrawIfTakenBack(by r: TranscriptRecord, own: OwnshipIdentity) {
+        guard let offered = efbSuggestion, !offered.id.hasPrefix("missed-") else { return }
+        guard own.isTakenBack(byNormalized: r.normalizedDisplay, namesAnAircraft: r.callsign != nil,
+                              fromPilot: r.role == .pilot) else { return }
+        NSLog("Obelisk: EFB suggestion withdrawn, taken back on the radio: kind=%@ target=%@",
+              offered.instruction.kind.rawValue, offered.instruction.target)
+        efbSuggestion = nil
     }
 
     /// The airport ident EFB grounding resolves against — the live context's, else the picker's.

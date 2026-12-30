@@ -96,7 +96,9 @@ enum ATCCommandParser {
     ]
     // A retraction/self-correction word ANYWHERE makes every single procedure match unreliable (the
     // controller is changing or cancelling what they said), so its presence forces an abstain.
-    private static let retractionTokens: Set<String> = ["disregard", "cancel", "correction", "belay"]
+    private static let retractionTokens: Set<String> = [
+        "disregard", "cancel", "cancels", "cancelled", "canceled", "cancelling", "canceling", "correction", "belay",
+    ]
     // A STRONG negation of the just-named procedure, checked only in the short window right AFTER the
     // keyword ("… departure is no longer in use" / "… is not authorized"). Soft anticipatory words
     // (when/after/expect/if/hold) are deliberately EXCLUDED so "… departure when able direct …" still
@@ -112,7 +114,7 @@ enum ATCCommandParser {
     private static let clearanceVerbs: Set<String> = ["cleared", "recleared", "proceed", "proceeding", "fly"]
     private static let negators: Set<String> = [
         "expect", "unable", "request", "requesting", "when", "after", "no", "longer",
-        "hold", "cancel", "disregard", "negative", "not", "able", "if",
+        "hold", "cancel", "cancelled", "canceled", "disregard", "negative", "not", "able", "if",
     ]
     private static let approachFiller: Set<String> = ["for", "the"]
     private static let clearanceWindow = 3
