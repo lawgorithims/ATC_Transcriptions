@@ -275,7 +275,7 @@ final class NavDataLibrary: ObservableObject {
         fromFAA.remove(d)
         states[d.rawValue] = .checking
         tasks[d.rawValue] = Task { [weak self] in
-            defer { Task { @MainActor [weak self] in self?.tasks[d.rawValue] = nil } }
+            defer { self?.tasks[d.rawValue] = nil }         // with its last state, or the next tap would be ignored
             // ⚠️ THIS PATH HAD NO CONNECTION CHECK AT ALL. Every chart path consulted something;
             // nav data — 22 MB of databases — asked nothing, so a pilot with Wi-Fi-only set and a
             // cockpit hotspot as their only link got exactly the bill the setting exists to prevent.

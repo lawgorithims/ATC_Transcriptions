@@ -267,6 +267,8 @@ enum NavDataUpdate {
         for d in Dataset.allCases {
             guard let staged = stagedFile(d) else { continue }
             guard !isNotYetEffective(staged, asOf: now) else { continue }      // still waiting
+            // The pilot can have installed this cycle, corrected, or a later one since it was staged.
+            if isSuperseded(staged, d) { removeStaged(d); continue }
             // Only the server's files are ever staged, so one with no record is still known to be the server's.
             let sha = serverSHA(staged) ?? NavDataLibrary.sha256(of: staged)
             if let bad = install(from: staged, as: d, asOf: now, serverSHA: sha) {
@@ -278,6 +280,14 @@ enum NavDataUpdate {
             try? FileManager.default.removeItem(at: staged)
         }
         return activated
+    }
+
+    /// Is the installed copy of the same cycle as this staged one, or of a later one? A cycle is only installed
+    /// once it is in force and only staged before that, so the installed copy came after it.
+    private static func isSuperseded(_ staged: URL, _ d: Dataset) -> Bool {
+        guard let installed = installedURL(d) else { return false }
+        let mine = meta(installed)["effective"] ?? "", waiting = meta(staged)["effective"] ?? ""
+        return !mine.isEmpty && !waiting.isEmpty && mine >= waiting     // ISO dates compare lexically
     }
 
     /// The database to actually open: a verified download when one is installed, else the bundle.
