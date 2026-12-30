@@ -18,6 +18,8 @@ struct MinimaPanel: View {
     /// Field temperature, °C, for the Baro-VNAV limit. nil when no observation is to hand.
     let temperatureC: Double?
     let palette: Palette
+    /// Cap on the notices shown (rule 2). A plate of cycle 2613 has at most eight, and each is something to look up.
+    static let maxRefusals = 16
 
     @State private var request = MinimaSolver.Request()
     @State private var showDerivation = false
@@ -345,7 +347,7 @@ struct MinimaPanel: View {
         VStack(alignment: .leading, spacing: 3) {
             Label("Part of this table could not be read", systemImage: "exclamationmark.triangle.fill")
                 .font(.dsLabelSBold).foregroundStyle(p.warn)
-            ForEach(refusals.prefix(4), id: \.self) { r in
+            ForEach(refusals.prefix(Self.maxRefusals), id: \.self) { r in
                 Text(r).font(.system(size: 9)).foregroundStyle(p.textDim)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -361,7 +363,7 @@ struct MinimaPanel: View {
         VStack(alignment: .leading, spacing: 2) {
             Text([minima.amendment, "cycle \(minima.cycle)"].compactMap { $0 }.joined(separator: " · "))
                 .font(.system(size: 9)).foregroundStyle(p.textDim)
-            Text("Read from this plate. The chart remains the authority — check the figure against it before you fly it.")
+            Text("Read from this plate. Notes on the plate can raise a figure or make a line not authorized, such as when a tall vessel is reported or for circling to one runway, and not every note is read here. The chart is the authority: check the figure and the notes before you fly it.")
                 .font(.system(size: 9)).foregroundStyle(p.textDim)
                 .fixedSize(horizontal: false, vertical: true)
         }

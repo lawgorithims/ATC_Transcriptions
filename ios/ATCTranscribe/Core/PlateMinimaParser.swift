@@ -188,8 +188,9 @@ enum PlateMinimaParser {
         }
 
         let notes = PlateNoteParser.notes(inText: notesText)
-        refusals += PlateNoteParser.unread(inText: notesText, notes: notes,
-                                           hasBaroVNAV: baseRows.contains { $0.kind == .baroVNAV })
+        // First, because they are about figures that ARE shown.
+        refusals = PlateNoteParser.unread(inText: notesText, notes: notes,
+                                          hasBaroVNAV: baseRows.contains { $0.kind == .baroVNAV }) + refusals
         let m = PlateMinima(airport: airport,
                             approachName: approachName,
                             rows: baseRows,

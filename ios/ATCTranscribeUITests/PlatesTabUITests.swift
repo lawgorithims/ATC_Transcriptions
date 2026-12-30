@@ -31,7 +31,9 @@ final class PlatesTabUITests: XCTestCase {
         // the ROOT "Binders" list, not inside a pushed binder — opening on KBOS means we are one level
         // deep, so pop back first. (Asserting the field from the binder detail is why this read as
         // "search field missing" even though search works.)
-        let backToBinders = app.navigationBars.buttons["Binders"].firstMatch
+        // iOS 26 names the button after the screen it returns to; iOS 27 calls it "Back".
+        let backToBinders = app.navigationBars["KBOS"].buttons
+            .matching(NSPredicate(format: "identifier == 'BackButton' OR label == 'Binders'")).firstMatch
         XCTAssertTrue(backToBinders.waitForExistence(timeout: 5), "binder detail should offer a back button to Binders")
         backToBinders.tap()
 

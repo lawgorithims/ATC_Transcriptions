@@ -135,7 +135,7 @@ enum MinimaSolver {
             case .inside: break
             }
         }
-        if request.kind == .baroVNAV, usesOtherAltimeter(minima, request: request),
+        if request.kind == .baroVNAV, usesOtherAltimeter(minima, request: request) || !asksAboutAltimeter(minima),
            let limit = minima.notes.first(where: PlateNoteParser.isBaroVNAVLimit) {
             advisories.append(limit.text)
         }
@@ -145,8 +145,12 @@ enum MinimaSolver {
         if request.remoteAltimeter { applyAltimeter(to: &w, minima, request: request, base: base) }
         if !request.inoperative.isEmpty { applyInoperative(to: &w, minima, request: request) }
 
+        for note in minima.notes.prefix(PlateNoteParser.maxNotes)  // bounded (rule 2)
+        where note.effect == .conditionalLimit && ConditionalLimit.concerns(note.text, request.kind) {
+            w.advisories.append(note.text)
+        }
         // Night restrictions and anything else the plate flags for this line.
-        for note in minima.notes.prefix(12) {                     // bounded (rule 2)
+        for note in minima.notes.prefix(PlateNoteParser.maxNotes) {        // bounded (rule 2)
             if case .nightRestriction(let text) = note.effect, applies(text, to: request.kind) {
                 w.advisories.append(text)
             }
@@ -245,6 +249,13 @@ enum MinimaSolver {
         }
     }
 
+    /// Does the panel ask which altimeter setting is in use? Without that question a limit that depends on the setting
+    /// has to be shown always. A plate can say `Use SMF altimeter setting` and nothing about a local one.
+    private static func asksAboutAltimeter(_ minima: PlateMinima) -> Bool {
+        altimeterNote(minima) != nil
+            || minima.conditionals.prefix(8).contains { $0.heading.uppercased().contains("ALTIMETER") }      // bounded (rule 2)
+    }
+
     /// Category II, III and special Category I lines, and every RNP AR line, need approval beyond the rating.
     static func needsApproval(_ row: PlateMinima.Row) -> Bool {
         if row.kind == .rnpAR { return true }
@@ -331,7 +342,7 @@ enum MinimaSolver {
 
     /// The plate's remote-altimeter note, when it publishes one.
     static func altimeterNote(_ minima: PlateMinima) -> (text: String, rule: AltimeterRule)? {
-        for n in minima.notes.prefix(12) {                        // bounded (rule 2)
+        for n in minima.notes.prefix(PlateNoteParser.maxNotes) {        // bounded (rule 2)
             switch n.effect {
             case .altimeterPenalty: break
             case .advisory where !PlateNoteParser.isInoperativeNote(n) && !PlateNoteParser.isBaroVNAVLimit(n): break
@@ -437,14 +448,14 @@ enum MinimaSolver {
     /// `to be used unless amended by notes on the approach chart`.
     static func inoperativeNote(_ minima: PlateMinima, request: Request) -> String? {
         guard !request.inoperative.subtracting([.rvrReadout]).isEmpty else { return nil }
-        for n in minima.notes.prefix(12) where PlateNoteParser.isInoperativeNote(n) {    // bounded (rule 2)
+        for n in minima.notes.prefix(PlateNoteParser.maxNotes) where PlateNoteParser.isInoperativeNote(n) {    // bounded (rule 2)
             if PlateNoteParser.inoperativeNote(n.text, mayConcern: request.kind) { return n.text }
         }
         return nil
     }
 
     static func temperatureLimit(_ minima: PlateMinima) -> (minC: Int?, maxC: Int?)? {
-        for n in minima.notes.prefix(12) {                        // bounded (rule 2)
+        for n in minima.notes.prefix(PlateNoteParser.maxNotes) {        // bounded (rule 2)
             if case .baroVNAVTemperatureLimit(let lo, let hi) = n.effect { return (lo, hi) }
         }
         return nil

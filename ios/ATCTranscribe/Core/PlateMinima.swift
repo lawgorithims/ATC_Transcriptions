@@ -295,6 +295,8 @@ struct PlateNote: Equatable, Identifiable {
         case baroVNAVTemperatureLimit(minC: Int?, maxC: Int?)
         /// "Circling NA at night" / "Procedure NA at night" and similar hard restrictions.
         case nightRestriction(String)
+        /// "Procedure NA when control tower closed": NA under a condition the app cannot check.
+        case conditionalLimit
         /// A note the parser recognised as conditional but whose effect it will not compute.
         case advisory
     }
