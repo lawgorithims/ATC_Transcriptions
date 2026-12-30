@@ -78,6 +78,30 @@ final class MBTilesReader {
         return Data(bytes: blob, count: Int(sqlite3_column_bytes(st, 0)))
     }
 
+    /// The deepest level read by `tileExtent`: every bundled base is dense there, and the scan stays under ~250 rows.
+    static let extentZoom = 6
+
+    /// The box this pack really has tiles in, in degrees, or nil when it has none at that level. A pack's declared
+    /// bounds can be far wider (the national bases say "the whole world"). A pack on both sides of the 180th
+    /// meridian answers with the full width, which is loose but never leaves a tile out.
+    func tileExtent() -> (west: Double, south: Double, east: Double, north: Double)? {
+        let z = min(max(Self.extentZoom, minZoom), maxZoom)
+        assert(z >= 0 && z <= 24, "tileExtent: out-of-range zoom")
+        var st: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "select min(tile_column),max(tile_column),min(tile_row),max(tile_row) from tiles where zoom_level=?",
+                                 -1, &st, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(st) }
+        sqlite3_bind_int(st, 1, Int32(z))
+        guard sqlite3_step(st) == SQLITE_ROW, sqlite3_column_type(st, 0) != SQLITE_NULL else { return nil }
+        let c = (0..<4).map { Int(sqlite3_column_int(st, Int32($0))) }
+        let n = Double(1 << z)
+        /// Latitude of a row edge counted from the south (MBTiles stores rows south to north).
+        func lat(_ edge: Int) -> Double { atan(sinh(.pi * (2 * Double(edge) / n - 1))) * 180 / .pi }
+        let box = (west: Double(c[0]) / n * 360 - 180, south: lat(c[2]), east: Double(c[1] + 1) / n * 360 - 180, north: lat(c[3] + 1))
+        assert(box.west < box.east && box.south < box.north, "tileExtent: inverted box")
+        return box
+    }
+
     /// How many tiles this pack holds at one zoom. A pack may legitimately be SPARSE at its DEEPEST
     /// level — the terrain relief carries z10 only where there is terrain worth the bytes — but every
     /// shallower level must stay dense, or a dropped deep tile walks up into a second hole instead of a
@@ -401,27 +425,27 @@ struct ChartCatalog: Decodable {
             return URL(string: raw) ?? raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).flatMap(URL.init)
         }
 
-        /// Which tier this pack belongs to, derived from the remote subdirectory in `path`.
+        /// The folder the pack sits in, which names its family: "sectional", "ifr" or "ifrhigh". Read from the
+        /// file's own folder and not from the start of the path: the server moved every pack under
+        /// `c/<cycle>/` once, and a build that looked at the start took all of them for the top tier.
+        var family: String { path.split(separator: "/").dropLast().last.map(String.init) ?? "" }
+
+        /// Which tier this pack belongs to. The families are the `FAMILIES` table of `charts/publish_packs.py`.
         ///
-        /// The prefixes are set by `charts/publish_packs.py`'s `FAMILIES` table — `sectional/`,
-        /// `ifr/`, `ifrhigh/` — and are constant per pack, so reading them here keeps the mapping
-        /// correct even when an `Entry` arrives on its own (which is exactly how
-        /// `ChartLibrary.ensureOnDisk` receives one, with no catalog section to tell it apart).
-        ///
-        /// ⚠️ AN UNKNOWN PREFIX REQUIRES THE TOP TIER, and asserts. This is the safe polarity for a
+        /// ⚠️ AN UNKNOWN FAMILY REQUIRES THE TOP TIER, and asserts. This is the safe polarity for a
         /// download gate: over-gating a new layer is loud and instantly reported ("I'm on Pro and
         /// can't download X"), while under-gating silently gives paid content away to everyone. The
         /// assert means a new family added to `publish_packs.py` without a line here fails in debug
         /// and in the test suite rather than shipping either way.
         var capability: Capability {
-            // `publish_packs.py` hosts each cycle under `c/<cycle>/`; older lists, and this device's own, do not.
-            let parts = path.split(separator: "/", maxSplits: 2, omittingEmptySubsequences: false)
-            let path = parts.count == 3 && parts[0] == "c" ? String(parts[2]) : self.path
-            if path.hasPrefix("sectional/") { return .vfrCharts }
-            if path.hasPrefix("ifrhigh/")   { return .ifrHighCharts }   // before "ifr/" — it is a prefix of it
-            if path.hasPrefix("ifr/")       { return .ifrLowCharts }
-            assertionFailure("ChartCatalog.Entry: unmapped chart family in path '\(path)' — add it to `capability`")
-            return .ifrHighCharts
+            switch family {
+            case "sectional": return .vfrCharts
+            case "ifr":       return .ifrLowCharts
+            case "ifrhigh":   return .ifrHighCharts
+            default:
+                assertionFailure("ChartCatalog.Entry: unmapped chart family in path '\(path)' — add it to `capability`")
+                return .ifrHighCharts
+            }
         }
     }
 

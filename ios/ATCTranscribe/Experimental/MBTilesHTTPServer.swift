@@ -126,43 +126,82 @@ final class MBTilesHTTPServer {
         } catch { DispatchQueue.main.async { onReady(0) } }
     }
 
-    func stop() { listener?.cancel(); listener = nil; port = 0 }
+    func stop() {
+        listener?.cancel(); listener = nil; port = 0
+        lock.lock(); let open = connections; connections = [:]; lock.unlock()
+        for c in open.values { c.cancel() }              // kept-alive connections outlive the listener otherwise
+    }
+
+    /// Open connections, so `stop` can close them. Guarded by `lock`.
+    private var connections: [ObjectIdentifier: NWConnection] = [:]
+    /// The longest request head accepted. A tile request is ~300 bytes.
+    static let maxRequestBytes = 8 * 1024
 
     // MARK: connection handling
 
     private func handle(_ conn: NWConnection) {
-        conn.start(queue: queue)
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 8 * 1024) { [weak self] data, _, _, err in
-            guard let self, let data, err == nil,
-                  let request = String(data: data, encoding: .utf8),
-                  let line = request.split(separator: "\r\n").first else { conn.cancel(); return }
-            // "GET /z/x/y HTTP/1.1"
-            let parts = line.split(separator: " ")
-            guard parts.count >= 2 else { self.respond(conn, status: "400 Bad Request", body: nil); return }
-            let path = String(parts[1])
-            if path.hasPrefix("/font/") {
-                if let pbf = self.glyph(forPath: path) {
-                    self.respond(conn, status: "200 OK", contentType: "application/x-protobuf", body: pbf)
-                } else {
-                    self.respond(conn, status: "404 Not Found", body: nil)
-                }
-            } else if path.hasPrefix("/avoid/") {
-                if let png = self.avoidTile(forPath: path) {
-                    self.respond(conn, status: "200 OK", contentType: "image/png", body: png)
-                } else {
-                    self.respond(conn, status: "404 Not Found", body: nil)  // clear, no map, or stale sig
-                }
-            } else if path.hasPrefix("/lz/") {
-                if let png = self.lzTile(forPath: path) {
-                    self.respond(conn, status: "200 OK", contentType: "image/png", body: png)
-                } else {
-                    self.respond(conn, status: "404 Not Found", body: nil)  // no pack / stale sig
-                }
-            } else if let (tile, mime) = self.tile(forPath: path) {
-                self.respond(conn, status: "200 OK", contentType: mime, body: tile)
-            } else {
-                self.respond(conn, status: "404 Not Found", body: nil)   // no chart coverage here → transparent
+        let id = ObjectIdentifier(conn)
+        lock.lock(); connections[id] = conn; lock.unlock()
+        conn.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed, .cancelled:
+                guard let self else { return }
+                self.lock.lock(); self.connections[id] = nil; self.lock.unlock()
+                if case .failed = state { conn.cancel() }
+            default: break
             }
+        }
+        conn.start(queue: queue)
+        receive(conn, pending: Data())
+    }
+
+    /// The end of the first complete request head in `data` (just past its blank line), or nil.
+    static func headEnd(_ data: Data) -> Data.Index? { data.range(of: Data("\r\n\r\n".utf8))?.upperBound }
+
+    /// Reads one request, answers it, and reads the next on the same connection. MapLibre asks for hundreds of
+    /// tiles at a time; a new TCP connection for each one cost more than reading the tile did.
+    private func receive(_ conn: NWConnection, pending: Data) {
+        if let end = Self.headEnd(pending) {
+            return answer(conn, head: pending[..<end], rest: Data(pending[end...]))
+        }
+        guard pending.count < Self.maxRequestBytes else { conn.cancel(); return }
+        conn.receive(minimumIncompleteLength: 1, maximumLength: Self.maxRequestBytes) { [weak self] data, _, done, err in
+            guard let self, err == nil, let data, !data.isEmpty else { conn.cancel(); return }
+            let all = pending + data
+            guard !done || Self.headEnd(all) != nil else { conn.cancel(); return }
+            self.receive(conn, pending: all)
+        }
+    }
+
+    private func answer(_ conn: NWConnection, head: Data, rest: Data) {
+        guard let request = String(data: head, encoding: .utf8),
+              let line = request.split(separator: "\r\n").first else { conn.cancel(); return }
+        // "GET /z/x/y HTTP/1.1"
+        let parts = line.split(separator: " ")
+        guard parts.count >= 2 else { respond(conn, status: "400 Bad Request", rest: rest, body: nil); return }
+        let path = String(parts[1])
+        if path.hasPrefix("/font/") {
+            if let pbf = glyph(forPath: path) {
+                respond(conn, status: "200 OK", contentType: "application/x-protobuf", rest: rest, body: pbf)
+            } else {
+                respond(conn, status: "404 Not Found", rest: rest, body: nil)
+            }
+        } else if path.hasPrefix("/avoid/") {
+            if let png = avoidTile(forPath: path) {
+                respond(conn, status: "200 OK", contentType: "image/png", rest: rest, body: png)
+            } else {
+                respond(conn, status: "404 Not Found", rest: rest, body: nil)  // clear, no map, or stale sig
+            }
+        } else if path.hasPrefix("/lz/") {
+            if let png = lzTile(forPath: path) {
+                respond(conn, status: "200 OK", contentType: "image/png", rest: rest, body: png)
+            } else {
+                respond(conn, status: "404 Not Found", rest: rest, body: nil)  // no pack / stale sig
+            }
+        } else if let (tile, mime) = tile(forPath: path) {
+            respond(conn, status: "200 OK", contentType: mime, rest: rest, body: tile)
+        } else {
+            respond(conn, status: "404 Not Found", rest: rest, body: nil)   // no chart coverage here → transparent
         }
     }
 
@@ -494,15 +533,19 @@ final class MBTilesHTTPServer {
         return try? Data(contentsOf: url)
     }
 
+    /// Sends one answer, then waits for the next request (`rest` is what already arrived of it).
     private func respond(_ conn: NWConnection, status: String, contentType: String = "text/plain",
-                         body: Data?) {
+                         rest: Data, body: Data?) {
         var header = "HTTP/1.1 \(status)\r\n"
         header += "Content-Type: \(contentType)\r\n"
         header += "Content-Length: \(body?.count ?? 0)\r\n"
         header += "Access-Control-Allow-Origin: *\r\n"
-        header += "Connection: close\r\n\r\n"
+        header += "Connection: keep-alive\r\n\r\n"
         var out = Data(header.utf8)
         if let body { out.append(body) }
-        conn.send(content: out, completion: .contentProcessed { _ in conn.cancel() })
+        conn.send(content: out, completion: .contentProcessed { [weak self] err in
+            guard let self, err == nil else { conn.cancel(); return }
+            self.receive(conn, pending: rest)
+        })
     }
 }

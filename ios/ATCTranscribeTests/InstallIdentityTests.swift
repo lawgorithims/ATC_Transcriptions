@@ -278,14 +278,14 @@ final class ChartCapabilityTests: XCTestCase {
                        "\"ifrhigh/\" has the prefix \"ifr\" — the high check must come first.")
     }
 
-    /// Every family in the real shipped catalog must map to something known. This is the test that
-    /// catches a new family added to `publish_packs.py` without a line in `Entry.capability`.
-    func testNoChartFamilyIsUnmapped() {
-        let known = ["sectional/", "ifr/", "ifrhigh/"]
-        for path in ["sectional/Denver_SEC.mbtiles", "ifr/ENR_L01.mbtiles", "ifrhigh/ENR_H12.mbtiles"] {
-            XCTAssertTrue(known.contains { path.hasPrefix($0) },
-                          "\(path) is not one of the families Entry.capability knows about")
+    /// Wherever the server puts a cycle, the pack's own folder decides its tier.
+    func testTheTierDoesNotDependOnWhereTheServerKeepsACycle() {
+        for prefix in ["", "c/02-18-2027/", "v2/c/02-18-2027/", "ifr-archive/"] {
+            XCTAssertEqual(entry(prefix + "sectional/Denver_SEC.mbtiles").capability, .vfrCharts, prefix)
+            XCTAssertEqual(entry(prefix + "ifr/ENR_L01.mbtiles").capability, .ifrLowCharts, prefix)
+            XCTAssertEqual(entry(prefix + "ifrhigh/ENR_H12.mbtiles").capability, .ifrHighCharts, prefix)
         }
+        XCTAssertEqual(entry("Denver_SEC.mbtiles").family, "", "a pack in no folder has no family")
     }
 
     // MARK: Layer ↔ pack agreement, and the dead-button regression

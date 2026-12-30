@@ -231,6 +231,9 @@ struct MapLibreChartView: UIViewRepresentable {
         }
         private var serverPort: UInt16 = 0         // bound loopback port, delivered async by the tile server
         private var servedReadersSig: String?      // (layer + sorted mounted packIDs) last handed to the tile server
+        /// Whether the bases that are not on screen may load yet (see setupChartBaseLayers).
+        private var preloadHiddenBases = false
+        private static let preloadFallbackSeconds = 12.0
         /// The live downloaded-pack raster's layer/source id. "faa" is the one in the style JSON; every
         /// remount after that gets a fresh generation id so the outgoing one can stay on screen meanwhile.
         private var faaID = "faa"
@@ -803,6 +806,7 @@ struct MapLibreChartView: UIViewRepresentable {
             // the race the bootstrap exists to remove. The bind callback sets `serverPort` and the real
             // styleURL in one main-thread block, so `serverPort == 0` here means exactly "the bootstrap".
             guard serverPort > 0 else { return }
+            preloadHiddenBases = false; scheduleHiddenBases(mapView)
             servedReadersSig = nil               // the faa source is freshly (re)created empty here → force a remount
             // A NEW style carries its own "faa" and no generations. But this callback can re-fire for the
             // SAME style (see styleGate), and then the "faa-N" layers are still in it: forgetting their ids
@@ -2205,6 +2209,11 @@ struct MapLibreChartView: UIViewRepresentable {
             return min(max(Int(biased.rounded()), minZoom), maxZoom)
         }
 
+        ///
+        /// THE CHART ON SCREEN LOADS FIRST. The hidden bases wait until the map has drawn everything it was
+        /// asked for (`mapViewDidBecomeIdle`), or `preloadFallbackSeconds` on a map that never settles.
+        /// Mounting all of them at once put ~3,200 tile requests for charts nobody could see in front of the
+        /// one that was wanted. A switch made before then mounts its own base at once.
         private func setupChartBaseLayers(_ style: MLNStyle) {
             guard globeProjection, serverPort > 0 else { server.setBaseReaders([:]); return }
             assert(Self.baseNames.count <= 8, "setupChartBaseLayers: unexpectedly many bundled bases")
@@ -2218,20 +2227,26 @@ struct MapLibreChartView: UIViewRepresentable {
                 case .smartDark: reader = bundledTerrainBase
                 case .satellite: reader = nil       // its own opaque bottom layer (setupSatelliteLayer)
                 }
-                guard let reader else { continue }
-                mounted[name] = reader
                 let ident = "base-\(name)"
+                guard let reader, lyr == layer || preloadHiddenBases || style.source(withIdentifier: ident) != nil else { continue }
+                mounted[name] = reader
                 if style.source(withIdentifier: ident) == nil {
-                    let src = MLNRasterTileSource(identifier: ident,
-                        tileURLTemplates: ["http://127.0.0.1:\(serverPort)/base/\(name)/{z}/{x}/{y}"],
-                        options: [.tileSize: Self.rasterTileSize,
+                    var options: [MLNTileSourceOption: Any] = [.tileSize: Self.rasterTileSize,
                                   .minimumZoomLevel: NSNumber(value: reader.minZoom),
                                   // TRUE maxzoom (no +overzoomLevels): tile_pyramid clamps ideal->maxzoom and
                                   // MapLibre magnifies the deepest real tile on the GPU at zero CPU cost. The
                                   // +N is a MapKit-only workaround; keeping it here forced every z8-z12 request
                                   // through overzoomedPNG (SQLite + WebP decode + CoreGraphics + re-encode) for
                                   // pixel-identical output, paid on all three always-loaded bases.
-                                  .maximumZoomLevel: NSNumber(value: reader.maxZoom)])
+                                  .maximumZoomLevel: NSNumber(value: reader.maxZoom)]
+                    // Without this the globe asks every base for tiles over the whole visible hemisphere.
+                    if let e = reader.tileExtent() {
+                        options[.coordinateBounds] = NSValue(mlnCoordinateBounds: MLNCoordinateBounds(
+                            sw: CLLocationCoordinate2D(latitude: e.south, longitude: e.west),
+                            ne: CLLocationCoordinate2D(latitude: e.north, longitude: e.east)))
+                    }
+                    let src = MLNRasterTileSource(identifier: ident,
+                        tileURLTemplates: ["http://127.0.0.1:\(serverPort)/base/\(name)/{z}/{x}/{y}"], options: options)
                     style.addSource(src)
                     let rl = MLNRasterStyleLayer(identifier: ident, source: src)
                     Self.applyRasterPaint(to: rl, currentMapTheme)   // created after the theme pass
@@ -2349,6 +2364,8 @@ struct MapLibreChartView: UIViewRepresentable {
             assert(retiringFAA.count <= Self.maxRetiringFAA, "syncFAASource: retiring stack unbounded")
             faaGeneration += 1
             faaID = "faa-\(faaGeneration)"
+            // No downloaded pack in view (zoomed out, or none installed): a source would only collect ~950 404s.
+            guard !readers.isEmpty else { return }
             let faaMax = readers.map(\.maxZoom).max() ?? 16
             assert(faaMax >= 0, "syncFAASource: negative maxzoom")
             let fresh = MLNRasterTileSource(identifier: faaID,
@@ -2431,7 +2448,26 @@ struct MapLibreChartView: UIViewRepresentable {
             }
         }
 
-        func mapViewDidBecomeIdle(_ mapView: MLNMapView) { retireFAAGenerations(on: mapView) }
+        func mapViewDidBecomeIdle(_ mapView: MLNMapView) {
+            retireFAAGenerations(on: mapView)
+            loadHiddenBases(on: mapView)
+        }
+
+        /// Mounts the chart bases that are not on screen, once per style, so that switching chart is instant.
+        private func loadHiddenBases(on map: MLNMapView) {
+            guard serverPort > 0, !preloadHiddenBases, let style = map.style else { return }
+            assert(Thread.isMainThread, "style mutation must run on the main thread")
+            preloadHiddenBases = true
+            setupChartBaseLayers(style)
+        }
+
+        /// A map that keeps moving (camera follow) may never report idle.
+        private func scheduleHiddenBases(_ map: MLNMapView) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.preloadFallbackSeconds) { [weak self, weak map] in
+                guard let self, let map else { return }
+                self.loadHiddenBases(on: map)
+            }
+        }
 
         // MARK: route line
 
