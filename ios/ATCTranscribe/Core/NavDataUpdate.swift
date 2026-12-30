@@ -156,6 +156,60 @@ enum NavDataUpdate {
         return isVersionedName(name, of: d)
     }
 
+    // MARK: Which of the server's files a copy is
+
+    // A cycle can be published again with corrections. The new file has the same cycle and the same dates, so its hash
+    // is the only thing that tells it from the copy here. Kept beside the copies, by file name.
+
+    private static var serverFilesURL: URL { directory.appendingPathComponent("server-files.json") }
+    private static let serverFilesLock = NSLock()
+
+    /// Its name within `directory`. nil for a file that is not one of ours, such as the copy in the app.
+    private static func recordKey(_ url: URL) -> String? {
+        switch url.deletingLastPathComponent().standardizedFileURL.path {
+        case directory.standardizedFileURL.path: return url.lastPathComponent
+        case stagedDirectory.standardizedFileURL.path: return "staged/" + url.lastPathComponent
+        default: return nil
+        }
+    }
+
+    private static func serverFiles() -> [String: String] {
+        guard let data = try? Data(contentsOf: serverFilesURL) else { return [:] }
+        return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }
+
+    /// The SHA-256 the server gave for this copy. nil for one built into the app, built here from the FAA's files, or
+    /// installed before this was recorded.
+    static func serverSHA(_ url: URL) -> String? {
+        serverFilesLock.lock(); defer { serverFilesLock.unlock() }
+        return recordKey(url).flatMap { serverFiles()[$0] }
+    }
+
+    static func recordServerSHA(_ sha: String, for url: URL) {
+        guard let key = recordKey(url) else { return }
+        serverFilesLock.lock(); defer { serverFilesLock.unlock() }
+        let fm = FileManager.default
+        var all = serverFiles().filter { fm.fileExists(atPath: directory.appendingPathComponent($0.key).path) }
+        all[key] = sha.lowercased()
+        do { try JSONEncoder().encode(all).write(to: serverFilesURL, options: .atomic) }
+        catch { NSLog("Obelisk: could not record which nav file %@ is — %@", key, "\(error)") }
+    }
+
+    /// Put a verified download in the staging slot. The copy that waits there now, for whatever cycle, goes only once
+    /// this one is in place: it is good, and there may be no connection when its day comes.
+    static func park(_ file: URL, as d: Dataset, cycle: String, sha256: String) throws {
+        let fm = FileManager.default, slot = stagedURL(d, cycle: cycle)
+        try fm.createDirectory(at: stagedDirectory, withIntermediateDirectories: true)
+        if fm.fileExists(atPath: slot.path) { _ = try fm.replaceItemAt(slot, withItemAt: file) } else { try fm.moveItem(at: file, to: slot) }
+        var values = URLResourceValues(); values.isExcludedFromBackup = true
+        var out = slot; try? out.setResourceValues(values)
+        recordServerSHA(sha256, for: slot)
+        for old in (try? fm.contentsOfDirectory(at: stagedDirectory, includingPropertiesForKeys: nil)) ?? []
+        where old.lastPathComponent != slot.lastPathComponent && old.lastPathComponent.hasPrefix("\(d.rawValue)-") {
+            try? fm.removeItem(at: old)
+        }
+    }
+
     /// Where a cycle downloaded AHEAD of its effective date waits.
     ///
     /// WHY IT NEEDS ITS OWN SLOT, UNLIKE CHART PACKS. A staged chart pack can live in the ordinary
@@ -213,7 +267,9 @@ enum NavDataUpdate {
         for d in Dataset.allCases {
             guard let staged = stagedFile(d) else { continue }
             guard !isNotYetEffective(staged, asOf: now) else { continue }      // still waiting
-            if let bad = install(from: staged, as: d, asOf: now) {
+            // Only the server's files are ever staged, so one with no record is still known to be the server's.
+            let sha = serverSHA(staged) ?? NavDataLibrary.sha256(of: staged)
+            if let bad = install(from: staged, as: d, asOf: now, serverSHA: sha) {
                 NSLog("Obelisk: staged %@ could not be activated — %@", d.rawValue, bad.reason)
                 if bad == .storage { continue }
             } else {
@@ -453,9 +509,10 @@ enum NavDataUpdate {
         return nil
     }
 
-    /// Install a verified database atomically. Returns the rejection when it was refused.
+    /// Install a verified database atomically. Returns the rejection when it was refused. `serverSHA` is given for a
+    /// file that came from the server, and is how a later correction of the same cycle is recognized.
     @discardableResult
-    static func install(from staged: URL, as d: Dataset, asOf now: Date = Date()) -> Rejection? {
+    static func install(from staged: URL, as d: Dataset, asOf now: Date = Date(), serverSHA: String? = nil) -> Rejection? {
         if let bad = verify(staged, as: d, asOf: now) {
             NSLog("Obelisk: nav update REFUSED for %@ — %@", d.rawValue, bad.reason)
             return bad
@@ -475,6 +532,7 @@ enum NavDataUpdate {
             try fm.moveItem(at: tmp, to: dest)
             var values = URLResourceValues(); values.isExcludedFromBackup = true
             var d2 = dest; try? d2.setResourceValues(values)
+            if let serverSHA { recordServerSHA(serverSHA, for: dest) }
             // The switch is the pointer alone. A crash before it lands leaves the previous cycle served
             // and an orphan for `pruneSuperseded`; the file it supersedes is not touched at all.
             try writePointer(d, name)

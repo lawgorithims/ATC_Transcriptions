@@ -111,8 +111,10 @@ struct FlightPackStatus: Equatable {
 
     var chartsMissing: Int { charts?.missing.count ?? 0 }
     var chartsOlder: Int { charts?.older.count ?? 0 }
+    /// Of this cycle and here, but corrected since.
+    var chartsCorrected: Int { charts?.corrected.count ?? 0 }
     var missing: Int { chartsMissing + plates.missing + (charts == nil ? 1 : 0) }
-    var toGet: Int { missing + chartsOlder }
+    var toGet: Int { missing + chartsOlder + chartsCorrected }
     var bytesToGet: Int { charts?.bytesToGet ?? 0 }
     /// Everything is here. It can still have expired, when nothing newer is offered.
     var isPacked: Bool { toGet == 0 }
@@ -144,6 +146,9 @@ struct FlightPackNotice: Equatable {
         if !gone.isEmpty { return "This flight is missing " + gone.joined(separator: " and ") }
         if s.charts == nil { return "Charts for this flight could not be checked" }
         if s.isPacked { return "Charts near \(FlightPackRows.names(s.unlocated)) could not be checked" }
+        if s.chartsOlder == 0 {
+            return "\(count(s.chartsCorrected, "chart") ?? "") for this flight \(s.chartsCorrected == 1 ? "has" : "have") been corrected"
+        }
         return "\(count(s.chartsOlder, "chart") ?? "") for this flight \(s.chartsOlder == 1 ? "is" : "are") out of date"
     }
 

@@ -24,6 +24,19 @@ python3 ios/Tools/build_apt.py        --date <YYYY-MM-DD> --out ios/ATCTranscrib
 python3 ios/Tools/build_procedures.py                     --out ios/ATCTranscribe/Resources/nav/procedures.json
 ```
 
+Three more things in the bundle age and are rebuilt for a submission: the overview charts drawn where no
+chart pack is loaded, the airspace, and the GPS almanac.
+
+```bash
+python3 charts/build_overview_bases.py --cycle <MM-DD-YYYY> --packs <packs dir> \
+        --clips <aviationCharts clone>/clippingShapes --work <scratch>/overview \
+        --out ios/ATCTranscribe/Resources/basemap
+python3 ios/Tools/build_airspace_db.py --nasr-zip <NASR subscription zip> --date <YYYY-MM-DD> \
+        --out ios/ATCTranscribe/Resources/nav/airspace.json          # Class B, C and D
+python3 ios/Tools/build_sua.py --out ios/ATCTranscribe/Resources/nav/airspace.json   # then special use, merged in
+bash ios/Tools/fetch_gps_almanac.sh
+```
+
 `plate_georef.json` rolls **with** `procedures.json`, never on its own. It stores a page→ground
 transform per plate PDF, and the app fetches that PDF from the cycle `procedures.json` names — so if
 the two disagree, the overlay gets a transform for geometry the pilot is not looking at. Measured on
@@ -152,19 +165,67 @@ again after each App Store release.
 
 ## 5. Cycle rolls are NOT app releases
 
-Charts and nav data roll on their own clocks and do not need a build. From 09:01Z on the effective
-date (`publish_packs.py` refuses earlier):
+Charts and nav data roll on their own clocks and do not need a build. Nothing in this section writes to
+`ios/ATCTranscribe/Resources`: the bundle changes only for a submission (§1).
+
+Charts have a 56-day cycle, nav data a 28-day one. The FAA posts both weeks early, so build and stage as
+soon as a cycle appears. Staging is what makes the roll invisible to pilots who have the app open.
+
+### Charts
+
+⚠️ **Give each cycle folders of its own.** Every "is it built already" check is "does the file exist", and
+the FAA's file names carry no cycle. In a shared folder last cycle's charts are used again.
+`publish_packs.py` refuses the result, hours later.
 
 ```bash
-CYCLE=<MM-DD-YYYY> OUT=<packs dir> python3 charts/publish_packs.py --promote        # no re-upload
-python3 nav/publish_nav.py --publish --from-dir <next-cycle build dir>
+export CYCLE=<MM-DD-YYYY>
+export OUT=<scratch>/$CYCLE/packs WORK=<scratch>/$CYCLE/work WARPDIR=<scratch>/$CYCLE/warp
+UPLOAD=0 ./charts/build_all_packs.sh                 # sectionals and IFR low
+UPLOAD=0 ./charts/build_ifr_high_conus.sh            # IFR high; without it the publish is refused
+
+# ahead of the date: rehearse, then stage
+~/chartenv/bin/python3 charts/publish_packs.py --stage-next --dry-run
+~/chartenv/bin/python3 charts/publish_packs.py --stage-next
+
+# from 09:01Z on the effective date (it refuses earlier): nothing is uploaded again
+~/chartenv/bin/python3 charts/publish_packs.py --promote
 ```
+
+If the cycle is already in force, use `--publish` in place of `--stage-next`, and there is nothing to promote.
+
+### Nav data
+
+All three files, always together, in a folder outside the app. The plate index names the cycle every plate
+is fetched from, so one left behind takes the plates away. `build_procedures.py` reads the cycle in force
+unless it is given the address of another one.
+
+```bash
+DIR=<scratch>/nav-<YYNN>
+mkdir -p "$DIR"
+python3 ios/Tools/build_cifp.py       --date <YYMMDD>     --out "$DIR/cifp.sqlite"
+python3 ios/Tools/build_apt.py        --date <YYYY-MM-DD> --out "$DIR/apt.sqlite"
+python3 ios/Tools/build_procedures.py --metafile https://aeronav.faa.gov/d-tpp/<YYNN>/xml_data/d-TPP_Metafile.xml \
+        --out "$DIR/procedures.json"
+
+# ahead of the date: rehearse, then stage
+~/chartenv/bin/python3 nav/publish_nav.py --stage-next --dry-run --from-dir "$DIR"
+~/chartenv/bin/python3 nav/publish_nav.py --stage-next --from-dir "$DIR"
+
+# from the effective date
+~/chartenv/bin/python3 nav/publish_nav.py --publish --from-dir "$DIR"
+```
+
+Without `--from-dir`, `publish_nav.py` publishes what is in the app bundle.
+
+### Correcting data that is already out
+
+Rebuild what was wrong into the same folder and run `--publish` again (`--stage-next` for a staged cycle).
+Leave the good chart packs where they are: the index must still list all of them. The index then carries a
+new hash for the corrected file, and devices that have the old one offer or fetch the new one. The old one
+stays in use until the new one is on the device. Only app versions that read the hash do this.
 
 Both publishers share one flag shape: the ACTION (`--publish` / `--stage-next`, plus `--promote` for
 charts) is exclusive, and `--dry-run` modifies whichever you pick, so every mode can be rehearsed.
-
-Staging ahead of the date is `--stage-next` on both, and it is what makes the roll invisible to
-pilots who have the app open.
 
 ## 6. What only a release can deliver
 

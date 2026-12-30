@@ -48,8 +48,40 @@ def ok_cells():
     return out
 
 
+def cell_record(cells):
+    """The cells a stage is made from, each with its file's size and time, so that a cell built again
+    under the same name is noticed."""
+    out = []
+    for cell in cells:                                              # bounded by the cells
+        at = os.stat(os.path.join(C.CELLS, f"{cell}.sqlite"))
+        out.append([cell, at.st_size, at.st_mtime_ns])
+    return out
+
+
+def reuse_stage(cells):
+    """The stage left by an earlier run, once it is shown to be complete and made from these very cells.
+
+    An interrupted stage has no `done` row. Used as it was, it gave a map with no wires, obstacles or
+    water in the cells it never reached, and ground with nothing painted on it looks clear."""
+    again = "Run again without --reuse-stage."
+    st = sqlite3.connect(STAGE)
+    try:
+        row = st.execute("SELECT cells, tiles FROM done").fetchone()
+        n = st.execute("SELECT COUNT(*) FROM t").fetchone()[0]
+    except sqlite3.Error as ex:
+        sys.exit(f"REFUSING --reuse-stage: the stage was never finished, or cannot be read ({ex}). {again}")
+    if row is None:
+        sys.exit(f"REFUSING --reuse-stage: the stage was never finished. {again}")
+    if json.loads(row[0]) != cell_record(cells):
+        sys.exit(f"REFUSING --reuse-stage: the cells have changed since the stage was made. {again}")
+    if row[1] != n:
+        sys.exit(f"REFUSING --reuse-stage: the stage holds {n} tiles and should hold {row[1]}. {again}")
+    return st, n
+
+
 def stage_z12(cells):
     """OR every cell's tiles into one staging table (slope: max)."""
+    made_from = cell_record(cells)
     if os.path.exists(STAGE):
         os.remove(STAGE)
     st = sqlite3.connect(STAGE)
@@ -68,8 +100,12 @@ def stage_z12(cells):
         src.close()
         if i % 100 == 0:
             st.commit()
-    st.commit()
     n = st.execute("SELECT COUNT(*) FROM t").fetchone()[0]
+    st.commit()
+    # Last, and in one commit: this row is what says the stage is whole (`reuse_stage`).
+    st.execute("CREATE TABLE done (cells TEXT, tiles INTEGER)")
+    st.execute("INSERT INTO done VALUES (?, ?)", (json.dumps(made_from), n))
+    st.commit()
     return st, n, merged
 
 
@@ -244,8 +280,7 @@ def main():
     cells = ok_cells()
     assert len(cells) > 800, f"only {len(cells)} built cells — the run is not finished"
     if a.reuse_stage and os.path.exists(STAGE):
-        st = sqlite3.connect(STAGE)
-        n12, merged = st.execute("SELECT COUNT(*) FROM t").fetchone()[0], None
+        (st, n12), merged = reuse_stage(cells), None
     else:
         st, n12, merged = stage_z12(cells)
     print(f"staged {n12} z12 tiles from {len(cells)} cells ({merged} border merges) {time.time() - t0:.0f}s",

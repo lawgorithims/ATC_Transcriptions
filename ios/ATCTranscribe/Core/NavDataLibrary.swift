@@ -49,6 +49,8 @@ final class NavDataLibrary: ObservableObject {
             let bytes: Int
             let sha256: String
             let path: String
+            /// How many times this cycle has been corrected since it was first published. nil when it has not been.
+            var revision: Int? = nil
         }
     }
 
@@ -75,6 +77,13 @@ final class NavDataLibrary: ObservableObject {
     @Published private(set) var problem: String?
 
     private var tasks: [String: Task<Void, Never>] = [:]
+    /// Hashes of copies whose own was not recorded, by path. Filled by `identify`, off the main thread.
+    private var hashes: [String: String] = [:]
+
+    /// The network step of a download. Replaced only by tests.
+    typealias Fetch = @Sendable (URL, String, NetworkActivity.Priority) async throws -> (URL, URLResponse)
+    private let fetch: Fetch
+    init(fetch: @escaping Fetch = { try await NetworkActivity.download(from: $0, $1, .navData, $2) }) { self.fetch = fetch }
 
     private var dir: URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -112,7 +121,7 @@ final class NavDataLibrary: ObservableObject {
                 catalog = nil
                 return false
             }
-            catalog = decoded
+            await adopt(decoded)
             problem = nil
             return true
         } catch {
@@ -123,7 +132,37 @@ final class NavDataLibrary: ObservableObject {
         }
     }
 
-    /// Datasets where the published cycle is newer than what is being served, and already in force.
+    func adopt(_ c: Catalog) async {
+        await identify(c)
+        catalog = c
+    }
+
+    /// Hash the copies that have to be compared with the server's and were not recorded: what is in use, once the
+    /// server says this cycle has been corrected, and what waits for its date.
+    private func identify(_ c: Catalog) async {
+        for d in NavDataUpdate.Dataset.allCases {
+            var files: [URL] = []
+            if let e = c.datasets[d.rawValue], (e.revision ?? 0) > 0, let url = NavDataUpdate.activeURL(d),
+               NavDataUpdate.meta(url)["effective"] == e.effective { files.append(url) }
+            if let e = c.next?[d.rawValue], let url = NavDataUpdate.stagedFile(d), NavDataUpdate.readCycle(url) == e.cycle { files.append(url) }
+            for url in files where NavDataUpdate.serverSHA(url) == nil && hashes[url.path] == nil {
+                hashes[url.path] = await Task.detached(priority: .utility) { Self.sha256(of: url) }.value
+            }
+        }
+    }
+
+    /// Has the server corrected this copy's cycle since the copy was made? `url` has the cycle of `e`.
+    ///
+    /// A copy with no record may be the one in the app, or built here from the FAA's files. Those can differ from the
+    /// server's file with nothing wrong in either, so they count only once the server says there was a correction.
+    private func isCorrected(_ url: URL, by e: Catalog.Entry, fromServer: Bool = false) -> Bool {
+        if let mine = NavDataUpdate.serverSHA(url) { return mine.caseInsensitiveCompare(e.sha256) != .orderedSame }
+        guard fromServer || (e.revision ?? 0) > 0, let mine = hashes[url.path] else { return false }
+        return mine.caseInsensitiveCompare(e.sha256) != .orderedSame
+    }
+
+    /// Datasets where the published cycle is newer than what is being served, or is the same one corrected since, and
+    /// already in force.
     ///
     /// Compares against `activeURL`, NOT the bundle: once a download is installed, the question is
     /// whether the server has something newer still, and comparing to the bundle would re-offer an
@@ -134,8 +173,9 @@ final class NavDataLibrary: ObservableObject {
         return NavDataUpdate.Dataset.allCases.compactMap { d in
             guard let e = cat.datasets[d.rawValue] else { return nil }
             guard e.effective <= today else { return nil }          // not in force yet — not offered
-            let serving = NavDataUpdate.activeURL(d).map { NavDataUpdate.meta($0)["effective"] ?? "" } ?? ""
-            guard !serving.isEmpty, e.effective > serving else { return nil }
+            guard let url = NavDataUpdate.activeURL(d) else { return nil }
+            let serving = NavDataUpdate.meta(url)["effective"] ?? ""
+            guard !serving.isEmpty, e.effective > serving || (e.effective == serving && isCorrected(url, by: e)) else { return nil }
             return (d, e)
         }
     }
@@ -252,14 +292,16 @@ final class NavDataLibrary: ObservableObject {
 
     // MARK: Next-cycle pre-download
 
-    /// Datasets the publisher has staged ahead of their effective date and this device has not.
+    /// Datasets the publisher has staged ahead of their effective date and this device has not, or has in a version
+    /// that has been corrected since.
     func stageable(now: Date = Date()) -> [(dataset: NavDataUpdate.Dataset, entry: Catalog.Entry)] {
         guard let next = catalog?.next else { return [] }
         let today = Self.todayISO(now)
         return NavDataUpdate.Dataset.allCases.compactMap { d in
             guard let e = next[d.rawValue] else { return nil }
             guard e.effective > today else { return nil }           // in force already: the ordinary path
-            guard NavDataUpdate.stagedCycle(d) != e.cycle else { return nil }   // already waiting
+            if NavDataUpdate.stagedCycle(d) == e.cycle, let mine = NavDataUpdate.stagedFile(d),
+               !isCorrected(mine, by: e, fromServer: true) { return nil }         // already waiting
             return (d, e)
         }
     }
@@ -307,9 +349,7 @@ final class NavDataLibrary: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             set(.downloading(0))
-            let (tmp, resp) = try await NetworkActivity.download(
-                from: url, "\(d.displayName) \(e.cycle)", .navData,
-                { if case .stage = dest { return .background } else { return .normal } }())
+            let (tmp, resp) = try await fetch(url, "\(d.displayName) \(e.cycle)", dest == .install ? .normal : .background)
             guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
                 // The caller owns the file `download(from:)` wrote, even on a non-200 — returning
                 // without removing it leaks a full-size temp per failed attempt, and a retry loop on
@@ -339,7 +379,7 @@ final class NavDataLibrary: ObservableObject {
             switch dest {
             case .install:
                 let rejection = await Task.detached(priority: .utility) {
-                    NavDataUpdate.install(from: staged, as: d)
+                    NavDataUpdate.install(from: staged, as: d, serverSHA: e.sha256)
                 }.value
                 if let bad = rejection {
                     try? FileManager.default.removeItem(at: staged)
@@ -364,16 +404,8 @@ final class NavDataLibrary: ObservableObject {
                     return
                 }
                 do {
-                    try FileManager.default.createDirectory(
-                        at: NavDataUpdate.stagedDirectory, withIntermediateDirectories: true)
-                    // One staged cycle per dataset: an older one waiting here is superseded, and
-                    // leaving it would hold 22 MB that can never be activated.
-                    NavDataUpdate.removeStaged(d)
-                    let slot = NavDataUpdate.stagedURL(d, cycle: cycle)
-                    try? FileManager.default.removeItem(at: slot)
-                    try FileManager.default.moveItem(at: staged, to: slot)
-                    var values = URLResourceValues(); values.isExcludedFromBackup = true
-                    var s2 = slot; try? s2.setResourceValues(values)
+                    // One staged cycle per dataset: `park` drops the one this supersedes.
+                    try NavDataUpdate.park(staged, as: d, cycle: cycle, sha256: e.sha256)
                     set(.staged(cycle: cycle))
                 } catch {
                     try? FileManager.default.removeItem(at: staged)

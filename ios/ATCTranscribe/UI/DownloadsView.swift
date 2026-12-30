@@ -14,6 +14,8 @@ struct DownloadsView: View {
     @State private var cycleCheck: ChartLibrary.CycleCheck?
     @State private var cycleUpdateDeclined = false
     @State private var staleUpdateDeclined = false
+    /// Why the corrected charts did not start, as of the last tap.
+    @State private var correctionDeclined: String?
     @State private var faaStarting = false
     @State private var faaStart: ChartLibrary.FAAStart?
     @EnvironmentObject var model: AppModel
@@ -232,6 +234,8 @@ struct DownloadsView: View {
                 .padding(.vertical, 2)
             }
 
+            correctedRow
+
             // An EXPIRED chart catalog is the one case a pilot must not have to go looking for: the map
             // keeps drawing, and out-of-cycle charts look exactly as authoritative as current ones.
             if library.chartProvenance.currency().isExpired {
@@ -408,6 +412,45 @@ struct DownloadsView: View {
         }
     }
 
+    /// Charts of this cycle that the server has replaced since they were downloaded. Nothing else on this page would
+    /// say so: their cycle is the current one.
+    @ViewBuilder private var correctedRow: some View {
+        let p = model.palette, ids = library.correctedPackIDs()
+        if !ids.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.arrow.circlepath").foregroundStyle(p.warn)
+                    Text("Corrected \(ids.count == 1 ? "chart" : "charts") available")
+                        .font(.callout.weight(.semibold)).foregroundStyle(p.text)
+                }
+                Text("Published again this cycle: \(FlightPackRows.names(ids.sorted())). The map shows the "
+                     + "\(ids.count == 1 ? "one" : "ones") you have until the new \(ids.count == 1 ? "one is" : "ones are") here.")
+                    .font(.caption2).foregroundStyle(p.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    Haptics.impact(.medium)
+                    Task {
+                        let went = await library.updateInstalledPacks(ids)
+                        correctionDeclined = went ? nil : (await library.connection().explanation ?? "Not started. Tap again.")
+                    }
+                } label: {
+                    Text("Update \(ids.count) \(ids.count == 1 ? "chart" : "charts")")
+                        .font(.dsLabelBold).foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Capsule().fill(p.accent))
+                }
+                .buttonStyle(.plainHaptic)
+                .disabled(library.isGetting(ids))
+                .accessibilityIdentifier("charts-update-corrected")
+                if let why = correctionDeclined {
+                    Label(why, systemImage: "wifi.exclamationmark")
+                        .font(.caption2).foregroundStyle(p.textDim)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
     private var faaProblem: String? {
         switch faaStart {
         case .declined(let why): return why
@@ -527,12 +570,13 @@ struct DownloadsView: View {
 
     private func chartRow(_ e: ChartCatalog.Entry) -> some View {
         let p = model.palette
-        let cached = library.isCached(e)
+        let cached = library.isCached(e), corrected = !cached && library.correctedPackIDs().contains(e.id)
         let downloading = library.downloadingIDs.contains(e.id)
         return HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(Self.regionLabel(e)).font(.callout).foregroundStyle(p.text)
-                Text(size(e.bytes)).font(.dsLabelS).foregroundStyle(p.textDim)
+                Text(size(e.bytes) + (corrected ? " \u{00B7} corrected chart available" : ""))
+                    .font(.dsLabelS).foregroundStyle(corrected ? p.warn : p.textDim)
             }
             Spacer()
             if downloading {
@@ -725,6 +769,11 @@ struct DownloadsView: View {
                     Text(navCycleLine(d, serving: serving))
                         .font(.caption2).foregroundStyle(p.textDim)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let update, state == nil, update.effective == serving["effective"] {
+                        Text("Published again this cycle with corrections. What you have stays in use until you restart with the new one.")
+                            .font(.caption2).foregroundStyle(p.warn)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(.vertical, 2)
                 .accessibilityIdentifier("downloads-nav-\(d.rawValue)")
@@ -805,7 +854,7 @@ struct DownloadsView: View {
                     Haptics.impact(.medium)
                     navLibrary.update(d)
                 } label: {
-                    Text("Update to \(u.cycle)")
+                    Text(u.effective == serving["effective"] ? "Get correction" : "Update to \(u.cycle)")
                         .font(.dsLabelBold).foregroundStyle(.white)
                         .padding(.horizontal, 10).padding(.vertical, 5)
                         .background(Capsule().fill(p.accent))

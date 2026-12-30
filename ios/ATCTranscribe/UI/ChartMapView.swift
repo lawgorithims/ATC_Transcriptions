@@ -439,6 +439,8 @@ struct ChartCatalog: Decodable {
         let bounds: [Double]        // [west, south, east, north]
         let bytes: Int
         let path: String            // e.g. "sectional/New_York_SEC.mbtiles"
+        /// The file's SHA-256, lowercase. nil in a list published before it carried them, and in this device's own.
+        var sha256: String? = nil
 
         static func == (a: Entry, b: Entry) -> Bool { a.id == b.id }
         func hash(into h: inout Hasher) { h.combine(id) }
@@ -483,6 +485,20 @@ struct ChartCatalog: Decodable {
 
     static let base = "https://huggingface.co/datasets/SingularityUS/faa-charts/resolve/main"
     static let url = URL(string: "\(base)/index.json")!
+}
+
+extension ChartCatalog.Entry {
+    private enum CodingKeys: String, CodingKey { case id, bounds, bytes, path, sha256 }
+
+    /// Hand-written so that a hash this build cannot read is no hash, and not a list that cannot be read: without a
+    /// list the map draws no charts at all.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let sha = (try? c.decodeIfPresent(String.self, forKey: .sha256)) ?? nil
+        self.init(id: try c.decode(String.self, forKey: .id), bounds: try c.decode([Double].self, forKey: .bounds),
+                  bytes: try c.decode(Int.self, forKey: .bytes), path: try c.decode(String.self, forKey: .path),
+                  sha256: ChartPackFile.tag(sha) == nil ? nil : sha?.lowercased())
+    }
 }
 
 /// What to tell the pilot when the chart in front of them is the small overview built into the app and not a
@@ -887,7 +903,7 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
 
     /// Open every one of `entries` that is on the device. No download. Returns whether any was mounted.
     ///
-    /// `readableURL`, NOT `localURL`: on a cycle roll the pilot's downloaded packs are still on
+    /// `readableURL`, not only this cycle's file: on a cycle roll the pilot's downloaded packs are still on
     /// disk under the PREVIOUS cycle's filename, and asking only for the current one blanked the
     /// chart the moment a new index.json was adopted. Falls back to the newest copy on disk and
     /// the Downloads screen offers the re-download (ChartLibrary.stalePackCount).
