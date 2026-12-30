@@ -117,10 +117,10 @@ struct SatellitesView: View {
                     statTile("GEOMETRY", t.geometry.label.uppercased(), geometryColor(t.geometry, p), p)
                     statTile("REPORTED ±", measured.map { "\(Int($0.rounded())) m" } ?? "—", p.text, p)
                 }
-                Text(t.advisory).font(.dsLabel).foregroundStyle(t.warrantsAlert ? p.bad : p.textDim)
+                Text(t.advisory).font(.dsLabel).foregroundStyle(t.threat.isInterference ? p.warn : p.textDim)
                 Text("The left number is computed from orbits. The right one is the only satellite-related "
-                     + "figure iOS actually measures. When good geometry is paired with a poor reported "
-                     + "accuracy, geometry does not explain it — that is the interference signature.")
+                     + "figure iOS actually measures. Good geometry with a poor reported accuracy usually means "
+                     + "something is in the way: a wing, a roof, a bag. Interference looks the same from here.")
                     .font(.dsLabelS).foregroundStyle(p.textDim)
             }
         }

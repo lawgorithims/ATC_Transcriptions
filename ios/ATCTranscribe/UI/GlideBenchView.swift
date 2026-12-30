@@ -235,8 +235,7 @@ struct GlideBenchView: View {
         region = MKCoordinateRegion(
             center: CLLocationCoordinate2D(latitude: start.lat, longitude: start.lon),
             span: MKCoordinateSpan(latitudeDelta: 0.6, longitudeDelta: 0.6))
-        let readout = GPSReadout.merge(stratux: model.freshStratuxGPS,
-                                       device: model.deviceLocation.fix)
+        let readout = model.gpsReadout
         if let a = readout.altitudeFtMSL, a.isFinite { altitudeFt = min(max(a, 500), 25_000) }
         if let t = readout.trackDeg { headingDeg = t }
     }

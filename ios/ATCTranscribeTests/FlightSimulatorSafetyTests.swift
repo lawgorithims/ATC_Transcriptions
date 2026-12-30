@@ -72,17 +72,15 @@ final class FlightSimulatorSafetyTests: XCTestCase {
     }
 
     /// The simulated stream must read as NOMINAL rather than being flagged. Feeding it to the integrity
-    /// monitor would latch `.suspect` at any speed multiplier, which refuses the aircraft under test as
-    /// a clearance anchor and takes it off the approach plate.
+    /// monitor would call it doubtful at any speed multiplier, and mark the aircraft under test on the map,
+    /// the profile and the plate.
     func testTheSimulatedStreamIsNotSuppressed() {
         let loc = DeviceLocation()
         guard let sim = Self.simulator() else { return XCTFail("fixture profile must be flyable") }
         loc.startSimulation(sim, speedMultiplier: 10)
         XCTAssertEqual(loc.integrity.state, .nominal)
-        XCTAssertTrue(loc.integrity.isPositionProbablyReal,
-                      "the aircraft under test must anchor its own clearances")
         XCTAssertTrue(loc.integrity.isTrustedForGuidance)
-        XCTAssertNotNil(loc.trustedCoord)
+        XCTAssertNotNil(loc.coord, "the aircraft under test must anchor its own clearances")
         loc.stopSimulation()
     }
 

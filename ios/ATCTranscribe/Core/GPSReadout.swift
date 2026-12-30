@@ -85,6 +85,17 @@ struct GPSReadout: Equatable {
     var altitudeFtMSL: Double?
     var groundSpeedKt: Double?
     var trackDeg: Double?
+    var coord: Coord?
+    /// When the fix was made; nil when there is none.
+    var at: Date?
+    /// The fixes have stopped: these are the numbers of the last one. Always shown marked, never as current.
+    var isLastKnown = false
+    /// This fix had a place and no altitude, so the altitude is an earlier one, from this time. The same for the
+    /// speed and the track. Each is shown marked as the last one, like everything in a last known readout.
+    var oldAltitudeAt: Date?
+    var isSpeedOld = false
+    var isTrackOld = false
+    var isAltitudeOld: Bool { oldAltitudeAt != nil }
 
     static let none = GPSReadout(source: .none, fixQuality: .none, horizontalAccuracyM: nil,
                                  satellites: nil, altitudeFtMSL: nil, groundSpeedKt: nil, trackDeg: nil)
@@ -98,13 +109,15 @@ struct GPSReadout: Equatable {
         if let s = stratux, s.hasFix {
             return GPSReadout(source: .stratux, fixQuality: FixQuality(stratux: s.fixQuality),
                               horizontalAccuracyM: nil, satellites: s.satellites,
-                              altitudeFtMSL: s.altMSLft, groundSpeedKt: s.groundSpeedKt, trackDeg: s.trackDeg)
+                              altitudeFtMSL: s.altMSLft, groundSpeedKt: s.groundSpeedKt, trackDeg: s.trackDeg,
+                              coord: s.coordinate)
         }
         if let d = device {
             return GPSReadout(source: .device, fixQuality: FixQuality(horizontalAccuracyM: d.horizontalAccuracyM),
                               horizontalAccuracyM: d.horizontalAccuracyM, satellites: nil,
                               altitudeFtMSL: d.altitudeMSLm.map { $0 * mToFt },
-                              groundSpeedKt: d.groundSpeedMps.map { $0 * mpsToKt }, trackDeg: d.courseDeg)
+                              groundSpeedKt: d.groundSpeedMps.map { $0 * mpsToKt }, trackDeg: d.courseDeg,
+                              coord: d.coord)
         }
         return .none
     }

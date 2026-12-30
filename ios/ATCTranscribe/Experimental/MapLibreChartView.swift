@@ -32,6 +32,8 @@ struct MapLibreChartView: UIViewRepresentable {
     /// as the accuracy ring, and integrity tints both the ring and the ownship symbol.
     var ownshipAccuracyM: Double? = nil
     var ownshipIntegrity: GPSIntegrityState = .unknown
+    /// "2 min": the position is the last known one, this old. Drawn as a grey outline with its age under it.
+    var ownshipOldAge: String? = nil
     /// Ground speed, for the between-fix dead reckoning — see `OwnshipMotion`. nil or slow means the
     /// symbol simply sits on its last fix, which is the right answer for a parked airplane.
     var ownshipSpeedKt: Double? = nil
@@ -156,6 +158,7 @@ struct MapLibreChartView: UIViewRepresentable {
         c.cacheInputs(layer: layer, routeCoords: routeCoords, breadcrumbCoords: breadcrumbCoords,
                       radarTemplate: radarTemplate, holds: holds, ownship: ownship, ownshipCourse: ownshipCourse,
                       ownshipAccuracyM: ownshipAccuracyM, ownshipIntegrity: ownshipIntegrity,
+                      ownshipOldAge: ownshipOldAge,
                       ownshipSpeedKt: ownshipSpeedKt,
                       traffic: traffic, wxTrend: wxTrend, tfrs: showTFRs ? tfrs : [], showAirspace: showAirspace,
                       showNearby: showNearby, showAirways: showAirways, declutter: declutter,
@@ -329,7 +332,7 @@ struct MapLibreChartView: UIViewRepresentable {
                          holds: [ApproachHold],
                          ownship: CLLocationCoordinate2D?,
                          ownshipCourse: Double?, ownshipAccuracyM: Double?,
-                         ownshipIntegrity: GPSIntegrityState,
+                         ownshipIntegrity: GPSIntegrityState, ownshipOldAge: String?,
                          ownshipSpeedKt: Double?,
                          traffic: [Aircraft], wxTrend: [WxTrendPin], tfrs: [TFR], showAirspace: Bool,
                          showNearby: Bool, showAirways: Bool, declutter: Bool,
@@ -342,7 +345,7 @@ struct MapLibreChartView: UIViewRepresentable {
             inLayer = layer; inRoute = routeCoords; inBreadcrumb = breadcrumbCoords; inRadarTemplate = radarTemplate
             inHolds = holds
             inOwnship = ownship; inOwnCourse = ownshipCourse
-            inOwnAccuracy = ownshipAccuracyM; inOwnIntegrity = ownshipIntegrity
+            inOwnAccuracy = ownshipAccuracyM; inOwnIntegrity = ownshipIntegrity; inOwnOldAge = ownshipOldAge
             inOwnSpeedKt = ownshipSpeedKt
             inTraffic = traffic; inWxTrend = wxTrend; inTFRs = tfrs; inShowAirspace = showAirspace; inShowNearby = showNearby
             inShowAirways = showAirways; inDeclutter = declutter
@@ -1359,8 +1362,7 @@ struct MapLibreChartView: UIViewRepresentable {
             style.setImage(ChartMapView.Coordinator.traffic, forName: "own-traffic")
             // Ownship symbols are registered lazily in `renderOwnshipSymbol`, one per (shape, integrity),
             // so a degraded fix can never be drawn in the same confident blue as a good one and a shape
-            // picked in Settings needs no style reload. (An unreliable/suspect fix is normally not
-            // passed to the map at all — MapHostView suppresses it — but if one ever is, it reads red.)
+            // picked in Settings needs no style reload.
 
             // 1-sigma horizontal accuracy ring. MapLibre has no metre-radius circle primitive, so this is
             // a real geodesic polygon rebuilt when the fix moves materially (see updateOwnship). It is
@@ -1402,6 +1404,19 @@ struct MapLibreChartView: UIViewRepresentable {
             own.iconPitchAlignment = NSExpression(forConstantValue: "viewport")
             own.iconAllowsOverlap = NSExpression(forConstantValue: true)
             own.iconIgnoresPlacement = NSExpression(forConstantValue: true)
+            // The age of a last known position, upright under the symbol. Empty while the position is live.
+            own.text = NSExpression(forKeyPath: "age")
+            own.textFontNames = NSExpression(forConstantValue: ["Arial Bold"])   // the only bundled fontstack
+            own.textFontSize = NSExpression(forConstantValue: 12)
+            own.textColor = NSExpression(forConstantValue: UIColor.black)
+            own.textHaloColor = NSExpression(forConstantValue: UIColor.white)
+            own.textHaloWidth = NSExpression(forConstantValue: 2)
+            own.textAnchor = NSExpression(forConstantValue: "top")
+            own.textOffset = NSExpression(forConstantValue: NSValue(cgVector: CGVector(dx: 0, dy: 1.5)))
+            own.textRotationAlignment = NSExpression(forConstantValue: "viewport")
+            own.textPitchAlignment = NSExpression(forConstantValue: "viewport")
+            own.textAllowsOverlap = NSExpression(forConstantValue: true)
+            own.textIgnoresPlacement = NSExpression(forConstantValue: true)
             style.addLayer(own)
         }
 
@@ -1909,8 +1924,8 @@ struct MapLibreChartView: UIViewRepresentable {
             let slide = bandSlide()
             let sig = bands.map { "\($0.classification.rawValue):\($0.rings.count)" }
                            .joined(separator: "|")
-                + String(format: "|%.4f,%.4f|%.5f,%.5f", bands.first?.rings.first?.first?.lat ?? 0,
-                         bands.first?.rings.first?.first?.lon ?? 0, slide.dLat, slide.dLon)
+                + String(format: "|%.4f,%.4f|%.5f,%.5f", bands.first?.rings.first?.first?.lat ?? 0.0,
+                         bands.first?.rings.first?.first?.lon ?? 0.0, slide.dLat, slide.dLon)
             guard sig != appliedLZEnergySig else { return }
             appliedLZEnergySig = sig
             guard !bands.isEmpty else { src.shape = nil; onLZEnergyRendered?(0); return }
@@ -2701,6 +2716,7 @@ struct MapLibreChartView: UIViewRepresentable {
         var inOwnAccuracy: Double?
         var inOwnIntegrity: GPSIntegrityState = .unknown
         var inOwnSpeedKt: Double?
+        var inOwnOldAge: String?
         /// Between-fix interpolation for the airplane symbol — see `OwnshipMotion`.
         private var ownMotion = OwnshipMotion()
         private var ownshipLink: CADisplayLink?
@@ -2708,6 +2724,7 @@ struct MapLibreChartView: UIViewRepresentable {
         private var lastDrawnOwnImg: String?
         private var lastDrawnOwnship: Coord?
         private var lastDrawnCourse: Double?
+        private var lastDrawnAge: String?
         private var lastTraffic: [Aircraft] = []
         // Last-APPLIED signatures — early-return guards so an unrelated AppModel publish (e.g. the audio VU
         // meter, ~10-30×/s) can't re-tessellate + re-upload unchanged route/ownship/traffic/TFR geometry.
@@ -2781,18 +2798,22 @@ struct MapLibreChartView: UIViewRepresentable {
             // The image is in the test as well: an integrity change, or a new shape from Settings,
             // must reach a parked airplane that is neither moving nor turning.
             let iconStyle = OwnshipIconStyle.current
-            let img = Self.ownshipImageName(lastOwnIntegrity, style: iconStyle, directional: heldOwnCourse != nil)
-            guard moved || turned || img != lastDrawnOwnImg else { return }
+            let img = Self.ownshipImageName(lastOwnIntegrity, style: iconStyle, directional: heldOwnCourse != nil,
+                                            isOld: inOwnOldAge != nil)
+            guard moved || turned || img != lastDrawnOwnImg || inOwnOldAge != lastDrawnAge else { return }
             if img != lastDrawnOwnImg, let style = map.style, style.image(forName: img) == nil {
                 style.setImage(ChartMapView.Coordinator.ownPlane(for: lastOwnIntegrity, style: iconStyle,
-                                                                 directional: heldOwnCourse != nil),
+                                                                 directional: heldOwnCourse != nil,
+                                                                 isOld: inOwnOldAge != nil),
                                forName: img)
             }
             lastDrawnOwnship = here; lastDrawnCourse = heldOwnCourse; lastDrawnOwnImg = img
+            lastDrawnAge = inOwnOldAge
             let f = MLNPointFeature()
             f.coordinate = CLLocationCoordinate2D(latitude: here.lat, longitude: here.lon)
             f.attributes = ["rot": (heldOwnCourse.map { $0 - 90 } ?? 0),
-                            "img": img]
+                            "img": img,
+                            "age": inOwnOldAge.map { $0 + " ago" } ?? ""]
             src.shape = f
         }
 
@@ -2832,8 +2853,9 @@ struct MapLibreChartView: UIViewRepresentable {
 
         /// Symbol name matching the images registered in `setupDynamicLayers`.
         private static func ownshipImageName(_ state: GPSIntegrityState, style: OwnshipIconStyle,
-                                             directional: Bool) -> String {
+                                             directional: Bool, isOld: Bool) -> String {
             let shape = directional ? style.rawValue : "dot"
+            if isOld { return "own-ship-\(shape)-old" }
             switch state {
             case .degraded:             return "own-ship-\(shape)-degraded"
             case .unreliable, .suspect: return "own-ship-\(shape)-suspect"
@@ -3363,7 +3385,7 @@ struct MapLibreChartScreen: View {
     @State private var probe: MapProbeResult?           // the tapped object(s) → object card sheet
 
     private var ownship: CLLocationCoordinate2D? {
-        let c = model.trustedStratuxOwnship ?? deviceCoord
+        let c = model.presentPosition
         return c.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
     }
     private var ownshipCourse: Double? {

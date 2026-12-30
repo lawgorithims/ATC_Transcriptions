@@ -109,7 +109,6 @@ enum AGLTrust: String, Equatable, Sendable {
 /// them into nil produces a readout that blinks out for unexplained reasons.
 enum AGLUnavailable: String, Equatable, Sendable, CaseIterable {
     case gridUnavailable          // the bundled grid is missing/short/corrupt — feature is off
-    case positionNotTrusted       // caller's GPS integrity says don't derive anything from this fix
     case noAltitude               // the fix carries no MSL altitude at all
     case verticalAccuracyUnknown  // no vertical sigma — we cannot bound the error, so we won't guess
     case verticalAccuracyPoor     // vertical sigma past the usable limit
@@ -120,7 +119,6 @@ enum AGLUnavailable: String, Equatable, Sendable, CaseIterable {
     var label: String {
         switch self {
         case .gridUnavailable:         return "terrain data unavailable"
-        case .positionNotTrusted:      return "GPS not trusted"
         case .noAltitude:              return "no GPS altitude"
         case .verticalAccuracyUnknown: return "altitude accuracy unknown"
         case .verticalAccuracyPoor:    return "GPS altitude too coarse"
@@ -334,22 +332,19 @@ final class TerrainElevation {
     /// clearance by 55 to 115 feet, everywhere, always in the dangerous direction.
     ///
     /// `integrity` is the caller's current `GPSIntegrityMonitor` assessment. Pass it whenever one
-    /// exists: a position the monitor has disowned must not be turned into a terrain clearance, since
-    /// the horizontal error is what selects the cell. nil means the caller runs no monitor and is
-    /// vouching for the fix itself.
+    /// exists: anything short of nominal marks the reading coarse. nil means the caller runs no monitor
+    /// and is vouching for the fix itself.
     ///
     /// Refusal precedence is deliberate: grid first (the feature is simply off, say nothing else),
-    /// then position trust (never derive from a fix we don't believe), then the altitude terms, then
-    /// coverage — so the pilot sees the most actionable cause rather than an incidental one.
+    /// then the altitude terms, then the position's accuracy, then coverage — so the pilot sees the most actionable cause rather than an incidental one.
     func agl(fix: DeviceFix, integrity: GPSIntegrityAssessment? = nil) -> AGLResult {
         assert(fix.horizontalAccuracyM.isFinite, "an invalid fix must not reach the AGL computation")
         assert(Self.coarseVerticalAccuracyM < Self.maxVerticalAccuracyM, "hedge before refusing")
 
         guard isAvailable else { return .unavailable(.gridUnavailable) }
-        // Only a position that may be FABRICATED is refused. A coarse one is still worth an AGL: the
-        // grid's cells are ~1.85 km, so a fix 150 m out usually lands in the same cell, and withdrawing
-        // terrain awareness because the signal dipped is the same mistake that used to delete ownship.
-        if let integrity, !integrity.isPositionProbablyReal { return .unavailable(.positionNotTrusted) }
+        // The integrity state refuses nothing. A coarse or doubtful fix is still worth an AGL, marked coarse:
+        // withdrawing terrain awareness because the signal dipped is the same mistake that used to delete
+        // ownship. What is refused below is a number that cannot be bounded.
         guard let altM = fix.altitudeMSLm, altM.isFinite else { return .unavailable(.noAltitude) }
         // `DeviceLocation` already resolves CoreLocation's `verticalAccuracy <= 0` sentinel to nil, so
         // a non-positive value arriving here is a malformed fix and is treated the same as a missing

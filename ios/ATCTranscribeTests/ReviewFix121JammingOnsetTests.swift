@@ -1,56 +1,66 @@
 import XCTest
 @testable import ATCTranscribe
 
-/// Jamming seldom cuts the signal at once. The fixes on the way down cannot measure the speed, and must not be
-/// taken as proof that the aircraft was not flying.
+/// Jamming seldom cuts the signal at once. The fixes on the way down are coarse and cannot measure the speed, and
+/// must not be taken as proof that the aircraft was not flying. The alert waits just as long as for a clean loss.
+@MainActor
 final class JammingOnsetTests: XCTestCase {
-    private let t0 = Date(timeIntervalSince1970: 1_700_000_000)
-    private let sky = PredictedDOP(gdop: 2.1, pdop: 1.8, hdop: 1.0, vdop: 1.5, tdop: 1.0)
+    private typealias Reading = GPSAlertTraceTests.Reading
+    private var savedSwitch: Any?
 
-    private func fix(_ s: Double, accuracy: Double, speed: Double?, speedError: Double? = nil) -> DeviceFix {
-        var f = DeviceFix(coord: Coord(lat: 33 + 60 * s / 111_320, lon: -97), altitudeMSLm: nil,
-                          groundSpeedMps: speed, courseDeg: 0, horizontalAccuracyM: accuracy)
-        f.speedAccuracyMps = speedError
-        f.timestamp = t0.addingTimeInterval(s)
-        return f
+    override func setUp() {
+        super.setUp()
+        savedSwitch = UserDefaults.standard.object(forKey: "atc.gps.alerts")
+        UserDefaults.standard.removeObject(forKey: "atc.gps.alerts")
     }
-    private func cruising() -> GPSIntegrityMonitor {
-        let m = GPSIntegrityMonitor()
-        for s in -10...0 { m.ingest(fix(Double(s), accuracy: 5, speed: 60, speedError: 0.5)) }
-        return m
-    }
-    /// What it is called once every fix from `from` to `to` has been coarse.
-    private func verdict(_ m: GPSIntegrityMonitor, lost from: Int, to: Int) -> GPSThreat {
-        for s in from...to { m.ingest(fix(Double(s), accuracy: 1_414, speed: nil)) }
-        return GPSThreatClassifier.classify(integrity: m.assessment, predictedDOP: sky, satellitesAboveMask: 11,
-                                            otherReceiverHasFix: false, now: m.assessment.at).threat
+    override func tearDown() {
+        UserDefaults.standard.set(savedSwitch, forKey: "atc.gps.alerts")
+        super.tearDown()
     }
 
-    func testASignalThatFadesIsStillJamming() {
-        for (accuracy, speed, error) in [(50.0, 60.0, 3.0), (65, nil, nil), (50, 60, 40)] as [(Double, Double?, Double?)] {
-            let m = cruising()
-            m.ingest(fix(1, accuracy: accuracy, speed: speed, speedError: error))
-            XCTAssertEqual(verdict(m, lost: 2, to: 120), .jamming, "\(accuracy) m, \(String(describing: error))")
+    /// Two minutes of cruise, then `fade`, then only positions from a phone mast. `seconds` counts from the loss.
+    private func open(fade: [Reading], lostFor seconds: Int, skip: Int = 0) -> (banner: Bool, threat: GPSThreat) {
+        let m = AppModel(), t0 = Date(), lost = 120 + fade.count
+        for s in 0..<(lost + seconds) {
+            if s == 120, skip > 0 {                 // put away in flight, and opened again `skip` seconds later
+                m.handleScenePhase(.background)
+                m.gpsClock = { t0.addingTimeInterval(Double(s + skip)) }
+                m.handleScenePhase(.active)
+            }
+            var r = Reading(accuracy: 1_414, speed: -1, course: -1)
+            if s < 120 { r = Reading() } else if s < lost { r = fade[s - 120] }
+            r.north = Double(s) * 60
+            let now = t0.addingTimeInterval(Double(s < 120 ? s : s + skip))
+            m.gpsClock = { now }
+            GPSAlertTraceTests.deliver(r, at: now, to: m, from: Coord(lat: 42.47, lon: -71.29))
+            if s % 5 == 0 { m.deviceLocation.checkStaleness(now: now) }
         }
+        defer { m.handleScenePhase(.background) }
+        return (m.showsGPSIntegrityBanner, m.gpsThreat.threat)
     }
 
-    func testAFadeOfAMinuteIsStillJamming() {
-        let m = cruising()
-        for s in 1...60 { m.ingest(fix(Double(s), accuracy: 35 + Double(s), speed: 60, speedError: 4)) }
-        XCTAssertEqual(verdict(m, lost: 61, to: 70), .jamming)
+    func testASignalThatFadesStillAlerts() {
+        let fades: [[Reading]] = [
+            [Reading(accuracy: 50, speedAccuracy: 3)],
+            [Reading(accuracy: 65, speed: -1)],
+            [Reading(accuracy: 50, speedAccuracy: 40)],
+            (1...60).map { Reading(accuracy: 35 + Double($0), speedAccuracy: 4) },
+        ]
+        for (n, fade) in fades.enumerated() {
+            XCTAssertFalse(open(fade: fade, lostFor: 120).banner, "fade \(n): two minutes is not yet an alert")
+            XCTAssertTrue(open(fade: fade, lostFor: 200).banner, "fade \(n)")
+            XCTAssertEqual(open(fade: fade, lostFor: 340).threat, .jamming, "fade \(n)")
+        }
     }
 
     /// A slow speed is a slow speed, however roughly it was measured.
     func testARoughTaxiSpeedStillSaysNotFlying() {
-        let m = cruising()
-        m.ingest(fix(1, accuracy: 40, speed: 6, speedError: 4))
-        XCTAssertEqual(verdict(m, lost: 2, to: 120), .degraded)
+        let taxi = (1...40).map { _ in Reading(accuracy: 40, speed: 6, speedAccuracy: 4, altitude: 45) }
+        XCTAssertFalse(open(fade: taxi, lostFor: 340).banner)
     }
 
     /// The app was away while the aircraft landed, and wakes up indoors on Wi-Fi positions.
     func testAFixWithNoSpeedAfterAGapIsNotEvidenceOfFlight() {
-        let m = cruising()
-        m.ingest(fix(600, accuracy: 65, speed: nil))
-        XCTAssertEqual(verdict(m, lost: 601, to: 700), .degraded)
+        XCTAssertFalse(open(fade: [Reading(accuracy: 65, speed: -1)], lostFor: 340, skip: 2_400).banner)
     }
 }

@@ -15,8 +15,8 @@ import CoreLocation
 /// Every fix is also folded into `GPSIntegrityMonitor`, which is why `DeviceFix` carries the receiver's
 /// uncertainty estimates as well as its position: iOS exposes no DOP, satellite count or raw GNSS, so the
 /// only integrity evidence available is those estimates plus the disagreement between position and
-/// velocity. `integrity` is what the map, the banner and the GPS bar read to decide whether the fix can
-/// be trusted at all.
+/// velocity. `integrity` is what the map and the GPS bar read to decide how a fix is MARKED. It never
+/// decides whether the fix is used.
 final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var coord: Coord?
     @Published private(set) var courseDeg: Double?      // true course when moving (>= 0), else nil
@@ -25,20 +25,16 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
     @Published private(set) var fix: DeviceFix?
     /// The last snapshot received, live or not. Only for uses that say so or that fail safe on an old value.
     private(set) var lastFix: DeviceFix?
+    /// The last altitude, speed and course, for a fix that comes without them.
+    private(set) var known = GPSKnownNumbers()
+    /// When the receiver last said anything, published or not: a parked receiver repeats itself, and the
+    /// repeats are not published. nil when nothing has been heard this session.
+    var heardAt: Date? { isSimulating ? fix?.timestamp : monitor.lastFix?.timestamp }
     /// The last ground speed the receiver gave. Kept through `stop()`, unlike the position: an airplane
     /// that was flying when the app left the screen is still flying when it comes back.
     private(set) var lastKnownSpeedKt: Double?
-    /// Current integrity verdict — drives the accuracy ring, the ownship colour, the threat banner.
+    /// Current integrity verdict — drives the accuracy ring, the ownship colour and the words in the GPS bar.
     @Published private(set) var integrity = GPSIntegrityAssessment()
-
-    /// Position for the PRECISION consumers that kept the strict gate when the moving map gave it up —
-    /// today that is the georeferenced ownship on an approach plate, which `PlateViewer` calls the most
-    /// dangerous place in the app to draw a position, and it is right. A plate is flown at a few
-    /// hundred feet against obstacles surveyed to the metre; a fix that may be a hundred metres out
-    /// does not belong on one, even though it belongs perfectly well on the enroute map.
-    ///
-    /// The moving map deliberately does NOT use this — see `MapHostView.trustedDeviceCoord`.
-    var trustedCoord: Coord? { integrity.isTrustedForGuidance ? coord : nil }
 
     private let manager = CLLocationManager()
     private let monitor = GPSIntegrityMonitor()
@@ -49,7 +45,7 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
     private var wanted = false
 
     #if DEBUG
-    /// `--force-gps-integrity nominal|degraded|unreliable|suspect` — pin the verdict so the states a
+    /// `--force-gps-integrity nominal|degraded|unreliable|suspect|lost` — pin the verdict so the states a
     /// real receiver reaches only on a bad day can be seen on demand. DEBUG only; see
     /// `GPSIntegrityMonitor.forcedState`. An unrecognised value is ignored rather than guessed at.
     private static var launchForcedIntegrity: GPSIntegrityState? {
@@ -60,9 +56,16 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
         case "degraded":   return .degraded
         case "unreliable": return .unreliable
         case "suspect":    return .suspect
+        case "lost":       return .unreliable
         default:           return nil
         }
     }
+    /// `lost` also withholds the fix, two minutes back, so the last-known marking can be seen.
+    private static let forcedLost: Bool = {
+        let a = ProcessInfo.processInfo.arguments
+        guard let i = a.firstIndex(of: "--force-gps-integrity"), i + 1 < a.count else { return false }
+        return a[i + 1].lowercased() == "lost"
+    }()
     /// Parsed once — this is read on every published verdict.
     private let forcedIntegrity = DeviceLocation.launchForcedIntegrity
     #endif
@@ -124,15 +127,20 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
 
     /// Begin continuous updates if authorized (asks once if undetermined; updates then begin in
     /// `locationManagerDidChangeAuthorization`). Idempotent.
-    func start() {
+    ///
+    /// `status` is for a test. A refusal given while the app was away is only seen here, and it must take the
+    /// position with it: without permission nothing will ever say where the aircraft is now.
+    func start(status: CLAuthorizationStatus? = nil) {
         wanted = true
         guard !running else { return }
         running = true
         precisionChanged(to: manager.accuracyAuthorization)
-        switch manager.authorizationStatus {
+        switch status ?? manager.authorizationStatus {
         case .notDetermined:                       manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse, .authorizedAlways: startFeed()
-        default:                                   running = false      // denied / restricted — wait for a grant
+        default:                                                        // denied / restricted — wait for a grant
+            running = false
+            if !isSimulating { clearPosition() }
         }
     }
 
@@ -149,6 +157,20 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
         clearPosition()                     // a resumed session must not start from where this one ended
     }
 
+    /// Stop the receiver while the app is off the screen, and keep the last position, marked as old. Coming
+    /// back to an empty map helps nobody, and where the aircraft was is true as long as it says so.
+    func pause(now: Date = Date()) {
+        guard !isSimulating, lastFix != nil else { stop(); return }
+        wanted = false
+        running = false
+        manager.stopUpdatingLocation()
+        staleTimer?.invalidate()
+        staleTimer = nil
+        courseDeg = nil
+        fix = nil
+        integrity = forced(monitor.pause(now: now))
+    }
+
     /// Forget the position AND the verdict. Clearing the verdict alone left the old point with nothing
     /// against it: `.unknown` passes every gate, and an empty monitor can never call it stale.
     private func clearPosition() {
@@ -157,6 +179,7 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
         courseDeg = nil
         fix = nil
         lastFix = nil
+        known = GPSKnownNumbers()
         integrity = GPSIntegrityAssessment()
     }
 
@@ -229,8 +252,10 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
         if integrity.isFixStale, let last = monitor.lastFix, f.timestamp <= last.timestamp { return }
         let verdict = monitor.ingest(f)
         if let kt = f.groundSpeedKt { lastKnownSpeedKt = kt }
+        known.note(f, movingMps: monitor.config.staleMotionMps)
         assert(f.horizontalAccuracyM >= 0, "a widened fix must carry a valid accuracy")
         let verdictChanged = verdict.state != integrity.state || verdict.reasons != integrity.reasons
+            || verdict.isJumpUnproven != integrity.isJumpUnproven || verdict.isMoving != integrity.isMoving
         guard verdictChanged || Self.isWorthPublishing(f, after: fix) else { return }
         coord = c
         // Course is published only when the monitor trusts it: below taxi speed, or outside its 1-sigma
@@ -288,7 +313,10 @@ final class DeviceLocation: NSObject, ObservableObject, CLLocationManagerDelegat
     /// Internal so a test can supply the status. Keyed on `wanted`, not `running`: a refusal stops the
     /// feed, and the grant that follows it from Settings has to be able to start it again.
     func authorizationChanged(to status: CLAuthorizationStatus) {
-        guard wanted else { return }
+        guard wanted else {
+            if status == .denied || status == .restricted, !isSimulating { clearPosition() }
+            return
+        }
         switch status {
         case .notDetermined: return                    // the question is still on screen
         // MUST go through startFeed(), not startUpdatingLocation() alone: this is the deferred-grant
@@ -433,11 +461,22 @@ extension DeviceLocation {
         a.horizontalAccuracyM = 5
         a.courseUsable = sample.groundSpeedKt >= 30
         a.speedUsable = true
+        a.isMoving = sample.groundSpeedKt >= 5
         // verticalSpeedFpm is documented as a MEASURED quantity. Publishing the model's commanded rate
         // would make the on-screen VSI identically equal to the advisory it is supposed to be checked
         // against, so the one instrument that could disagree never would. Left nil on purpose.
         coord = sample.coord
         courseDeg = a.courseUsable ? sample.courseDegTrue : nil
+        #if DEBUG
+        if Self.forcedLost {
+            f.timestamp = f.timestamp.addingTimeInterval(-120)
+            a.reasons = [.fixStale]
+            lastFix = f
+            courseDeg = nil
+            integrity = forced(a)
+            return
+        }
+        #endif
         fix = f
         lastFix = f
         integrity = forced(a)

@@ -195,8 +195,7 @@ final class LZRiskController: ObservableObject {
     /// bands whenever the position becomes untrustworthy.
     ///
     /// A STALE FOOTPRINT IS WORSE THAN NONE. The bands say "you can reach here from where you are";
-    /// drawn against a position the integrity monitor has disowned, or an altitude that is minutes
-    /// old, they are a claim about a situation that no longer exists.
+    /// drawn against a position or an altitude that is minutes old, they are a claim about a situation that no longer exists.
     func refreshEnergy(coord: Coord?, altitudeFtMSL: Double?, aircraft: AircraftProfile?,
                        wind: (fromDeg: Double, kts: Double)?, verticalAccuracyM: Double?,
                        trackDeg: Double? = nil) async {
@@ -205,7 +204,7 @@ final class LZRiskController: ObservableObject {
         // and it is the altitude that is missing (exactly what the Simulator does — CoreLocation
         // there supplies a position with no usable altitude at all).
         guard let coord else {
-            clearEnergy(reason: "no trusted position — GPS suppressed or unavailable")
+            clearEnergy(reason: "no GPS position in the last minute, so no glide area")
             return
         }
         guard let alt = altitudeFtMSL, alt.isFinite else {

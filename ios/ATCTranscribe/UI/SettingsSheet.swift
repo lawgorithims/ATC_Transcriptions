@@ -66,7 +66,7 @@ struct SettingsSheet: View {
                                  id: "settings-cat-satellites") {
                         SatellitesView().environmentObject(model)
                     }
-                    categoryLink("General", "gearshape", "Display · version · what’s new",
+                    categoryLink("General", "gearshape", "Display · GPS alerts · what’s new",
                                  id: "settings-cat-general") {
                         categoryPage("General") { generalCategory }
                     }
@@ -499,6 +499,19 @@ struct SettingsSheet: View {
                     Text("Shows the per-transmission speed and latency (RTF) next to each line, color-coded green / amber / red as the device keeps up or falls behind. Off by default. The Latency widget can also be added to the sidebar by long-pressing it.")
                         .font(.dsLabelS).foregroundStyle(p.textDim)
                 }
+            }
+        }
+        Card(title: "GPS alerts") {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: Binding(get: { model.gpsAlertsOn }, set: { model.gpsAlertsEnabled = $0 })) {
+                    Text("GPS alerts").font(.dsLabel).foregroundStyle(p.text)
+                }
+                .tint(p.accent)
+                .accessibilityIdentifier("gps-alerts-toggle")
+                Text(model.gpsAlertsEnabled && model.gpsAlertsSilenced
+                     ? "Silenced for this flight. Turn on to hear about lost GPS again."
+                     : "A banner when GPS is lost for minutes in flight, or the position looks wrong. Off or on, the app keeps using GPS and the GPS bar shows how good it is.")
+                    .font(.dsLabelS).foregroundStyle(p.textDim)
             }
         }
         #if canImport(MapLibre)
