@@ -53,6 +53,12 @@ struct AircraftSheet: View {
         !callsign.trimmingCharacters(in: .whitespaces).isEmpty
             || !type.trimmingCharacters(in: .whitespaces).isEmpty
     }
+    /// Saving under this callsign would give two aircraft the same one (see `AppModel.callsignInUse`).
+    private var callsignTaken: Bool {
+        var edited = profile
+        edited.callsign = callsign
+        return model.makesDuplicateCallsign(edited)
+    }
     private var isExisting: Bool { model.aircraftProfiles.contains { $0.id == profile.id } }
 
     var body: some View {
@@ -63,6 +69,11 @@ struct AircraftSheet: View {
                     Card(title: "Aircraft") {
                         VStack(alignment: .leading, spacing: 10) {
                             labeled("Callsign", "e.g. N8925T", $callsign)
+                            if callsignTaken {
+                                Text("Another aircraft already has this callsign.")
+                                    .font(.dsLabelS).foregroundStyle(p.bad)
+                                    .accessibilityIdentifier("aircraft-callsign-taken")
+                            }
                             labeled("Type", "e.g. Piper Seneca", $type, autocap: .words)
                             Button {
                                 Haptics.impact(.light); showPicker = true
@@ -184,7 +195,7 @@ struct AircraftSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }.disabled(!hasInput)
+                    Button("Save") { save() }.disabled(!hasInput || callsignTaken)
                         .accessibilityIdentifier("aircraft-save")
                 }
             }
@@ -269,8 +280,11 @@ struct AircraftSheet: View {
         var updated = profile
         updated.callsign = callsign.trimmingCharacters(in: .whitespaces).uppercased()
         updated.type = type.trimmingCharacters(in: .whitespaces)
-        updated.cruiseKts = Int(cruiseText.filter(\.isNumber))
+        updated.cruiseKts = Int(cruiseText.filter(\.isNumber)).flatMap { $0 >= 20 && $0 <= 600 ? $0 : nil }
+        // Finite, because "inf" and "nan" are numbers to `Double` and cannot be stored: the whole hangar
+        // would then fail to save.
         updated.burnGPH = Double(burnText.replacingOccurrences(of: ",", with: "."))
+            .flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         // Clamp to the plausible band rather than trusting a typo: a fat-fingered 90:1 would inflate
         // the NRST glide ring far past the airplane; 0/garbage falls back to nil (= the safe default).
         let ratio = Double(glideRatioText.replacingOccurrences(of: ",", with: "."))

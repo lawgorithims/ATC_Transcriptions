@@ -131,6 +131,9 @@ enum LZGlidePlanner {
     /// warning. That is deliberate: "you can reach this ground but not with a circuit in hand" is a
     /// real and important answer, and returning nil would present it as "no plan", which reads as a
     /// software failure rather than as the situation the pilot is actually in.
+    ///
+    /// An unknown ground elevation IS nil: planned to sea level, ground at 5,000 ft shows 5,000 ft of
+    /// height the airplane does not have. The caller says so.
     static func plan(from origin: Coord,
                      altitudeFtMSL: Double,
                      groundElevationFt: Double?,
@@ -144,7 +147,7 @@ enum LZGlidePlanner {
         let touchdown = candidate.centre
         guard Geo.nmBetween(origin, touchdown) <= maxRunInNm else { return nil }
 
-        let fieldFt = groundElevationFt ?? 0
+        guard let fieldFt = groundElevationFt, fieldFt.isFinite else { return nil }
         var warnings = [String]()
 
         // 1. WHICH WAY DOWN THE RUN. The measured run is bidirectional — a 1590 m run "lying 000"

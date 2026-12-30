@@ -77,7 +77,7 @@ struct AircraftProfile: Codable, Equatable, Identifiable {
     /// glide model is too low exactly when the turn starts nose-high in a climb, and that is the
     /// accident the evidence ranks first. nil = not set, and the briefing says "land ahead".
     /// Optional with no default, like every field added after the first: a non-optional field would
-    /// fail to decode older saved profiles, and `AircraftStore.load()` would return none at all.
+    /// fail to decode older saved profiles, and `AircraftStore.load()` would set every one aside.
     var turnbackMinimumFtAGL: Int?
     /// The density altitude the pilot established that number in. The altitude a turn loses scales
     /// with weight over air density, so a number found at one density altitude is not valid at a
@@ -90,6 +90,9 @@ struct AircraftProfile: Codable, Equatable, Identifiable {
     /// and the listener stays off for this aircraft: it cannot find the engine's lines without the
     /// cylinder and blade counts, and it never assumes them.
     var powerplant: PowerplantSpec?
+
+    /// The cruise speed to divide by, or nil when it is blank or zero (an older profile can hold 0).
+    var usableCruiseKts: Double? { cruiseKts.flatMap { $0 > 0 ? Double($0) : nil } }
 
     /// Can this aircraft alight on water at all?
     var canLandOnWater: Bool { waterOps != nil }
@@ -112,11 +115,57 @@ enum AircraftStore {
     static let storageKey = "atc.aircraftProfiles"
     static let maxProfiles = 32
 
-    /// The saved profiles (empty when nothing stored / undecodable).
+    /// Saved data this build could not read, one entry per record, kept exactly as it was stored.
+    ///
+    /// ⚠️ `save` REPLACES THE WHOLE LIST. One record from a newer version used to empty the hangar, and the
+    /// next edit then wrote the short list over every other airplane. So whatever cannot be read is copied
+    /// here before anything can be saved, and nothing here is ever dropped except by being read back.
+    static let unreadableKey = "atc.aircraftProfiles.unreadable"
+    static var unreadableCount: Int { unreadable().count }
+    private static func unreadable() -> [Data] {
+        UserDefaults.standard.array(forKey: unreadableKey) as? [Data] ?? []
+    }
+
+    /// The saved profiles that can be read (empty when nothing is stored). The rest, and any
+    /// past the cap, go to `unreadableKey`, and any there that this build CAN read — after an update — come back.
     static func load() -> [AircraftProfile] {
-        guard let data = UserDefaults.standard.data(forKey: storageKey),
-              let profiles = try? JSONDecoder().decode([AircraftProfile].self, from: data) else { return [] }
-        return Array(profiles.prefix(maxProfiles))
+        var profiles: [AircraftProfile] = []
+        let before = unreadable()
+        var kept = before
+        for piece in pieces(UserDefaults.standard.data(forKey: storageKey)) {     // bounded by the stored list
+            if profiles.count < maxProfiles,
+               let p = try? JSONDecoder().decode(AircraftProfile.self, from: piece) {
+                profiles.append(p)
+            } else if !kept.contains(piece) {
+                kept.append(piece)
+            }
+        }
+        var still: [Data] = []
+        var restored = false
+        for piece in kept {                                                       // bounded by the stored list
+            guard let p = try? JSONDecoder().decode(AircraftProfile.self, from: piece) else {
+                still.append(piece); continue
+            }
+            if profiles.contains(where: { $0.id == p.id }) { continue }           // already in the list
+            guard profiles.count < maxProfiles else { still.append(piece); continue }
+            profiles.append(p)
+            restored = true
+        }
+        // In this order, so that if the app stops between two writes a record exists twice, not never.
+        if kept != before { UserDefaults.standard.set(kept, forKey: unreadableKey) }
+        if restored { save(profiles) }
+        if still != kept { UserDefaults.standard.set(still, forKey: unreadableKey) }
+        return profiles
+    }
+
+    /// The stored list as one piece of JSON per record, or the whole of it when it is not a list.
+    private static func pieces(_ data: Data?) -> [Data] {
+        guard let data, !data.isEmpty else { return [] }
+        guard let list = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return [data] }
+        // Sorted keys, so the same record gives the same bytes on every launch and is kept once.
+        return list.map { item in
+            (try? JSONSerialization.data(withJSONObject: item, options: [.sortedKeys, .fragmentsAllowed])) ?? data
+        }
     }
 
     /// Persist `profiles` (empty list clears storage). Drops entries beyond the cap.
@@ -128,5 +177,8 @@ enum AircraftStore {
         }
     }
 
-    static func clear() { UserDefaults.standard.removeObject(forKey: storageKey) }
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: storageKey)
+        UserDefaults.standard.removeObject(forKey: unreadableKey)
+    }
 }

@@ -4400,7 +4400,7 @@ final class AppModel: ObservableObject {
     /// profile at the cap is rejected outright (not silently selected-but-unsaved, which would
     /// leave the plan's callsign pointing at a profile that doesn't exist).
     func saveAircraft(_ profile: AircraftProfile) {
-        guard !profile.isEmpty else { return }                            // param check (rule 7)
+        guard !profile.isEmpty, !makesDuplicateCallsign(profile) else { return }   // param check (rule 7)
         if let i = aircraftProfiles.firstIndex(where: { $0.id == profile.id }) {
             aircraftProfiles[i] = profile
         } else if aircraftProfiles.count < AircraftStore.maxProfiles {
@@ -4414,6 +4414,26 @@ final class AppModel: ObservableObject {
     /// Correct a saved aircraft WITHOUT filing it. The hangar editor (Settings → Aircraft, and the
     /// strip's "Manage aircraft…") calls this; the flight-plan strip's own add/edit calls
     /// `saveAircraft`, which also files it.
+    /// Does another saved aircraft already have this callsign? The filed plan names its aircraft by
+    /// callsign alone, so with two the numbers of the first one listed are used for both.
+    func callsignInUse(_ callsign: String, except id: UUID) -> Bool {
+        let want = callsign.trimmingCharacters(in: .whitespaces)
+        guard !want.isEmpty else { return false }
+        return aircraftProfiles.contains {
+            $0.id != id && $0.callsign.trimmingCharacters(in: .whitespaces)
+                .caseInsensitiveCompare(want) == .orderedSame
+        }
+    }
+
+    /// Would saving `profile` CREATE a duplicate callsign? Duplicates saved before this check existed stay
+    /// editable: a pilot must be able to correct their numbers without renaming either one first.
+    func makesDuplicateCallsign(_ profile: AircraftProfile) -> Bool {
+        guard callsignInUse(profile.callsign, except: profile.id) else { return false }
+        guard let stored = aircraftProfiles.first(where: { $0.id == profile.id }) else { return true }
+        return stored.callsign.trimmingCharacters(in: .whitespaces)
+            .caseInsensitiveCompare(profile.callsign.trimmingCharacters(in: .whitespaces)) != .orderedSame
+    }
+
     ///
     /// ⚠️ WHY THESE ARE TWO METHODS AND NOT A FLAG ON ONE. `saveAircraft` ends in
     /// `selectAircraft`, which overwrites the filed plan's callsign and aircraft type. That is right
@@ -4428,7 +4448,7 @@ final class AppModel: ObservableObject {
     /// profile has: the strip's checkmark would vanish and the trip stats would quietly drop back to
     /// "–" with nothing to explain it. Same airplane, corrected tail, so the plan is corrected too.
     func updateAircraft(_ profile: AircraftProfile) {
-        guard !profile.isEmpty else { return }                            // param check (rule 7)
+        guard !profile.isEmpty, !makesDuplicateCallsign(profile) else { return }   // param check (rule 7)
         guard let i = aircraftProfiles.firstIndex(where: { $0.id == profile.id }) else {
             saveAircraft(profile)          // not in the hangar yet — that is an add, and an add files
             return
@@ -4524,7 +4544,7 @@ final class AppModel: ObservableObject {
         }
         let ratio = selectedAircraft?.glideRatio ?? NearestAirports.defaultGlideRatio
         let vbg = Double(selectedAircraft?.bestGlideKts ?? 65)
-        let tas = selectedAircraft?.cruiseKts.map(Double.init)
+        let tas = selectedAircraft?.usableCruiseKts
         let water = selectedAircraft?.canLandOnWater ?? false            // as NRST judges it
         let land = selectedAircraft?.canLandOnLand ?? true
         let winds = windAloft.freshFieldSet                              // Sendable snapshot, or nil

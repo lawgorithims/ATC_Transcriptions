@@ -50,6 +50,7 @@ struct AircraftHangarView: View {
                         }
                     }
                 }
+                if AircraftStore.unreadableCount > 0 { unreadableNote(p) }
                 addButton(p)
                 OwnshipIconPickerCard()
                 if Features.engineListener { EngineSoundHangarCard() }
@@ -103,6 +104,11 @@ struct AircraftHangarView: View {
                     }
                     Text(Self.detailLine(a)).font(.dsLabelS).foregroundStyle(p.textDim)
                         .fixedSize(horizontal: false, vertical: true)
+                    if model.callsignInUse(a.callsign, except: a.id) {
+                        Text("Another aircraft has this callsign. The numbers of the first one listed are used.")
+                            .font(.dsLabelS).foregroundStyle(p.warn)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if !gaps.isEmpty {
                         // Named in terms of what is affected, not which field is nil: "glide ratio"
                         // is a thing the pilot knows about their airplane, `glideRatio` is not.
@@ -121,6 +127,16 @@ struct AircraftHangarView: View {
         }
         .buttonStyle(.plainHaptic)
         .accessibilityIdentifier("aircraft-hangar-row")
+    }
+
+    /// Saved records this version could not read. Their numbers are in use nowhere, so the pilot is told.
+    private func unreadableNote(_ p: Palette) -> some View {
+        Text("Some saved aircraft data could not be read, so an aircraft may be missing from this list. "
+             + "The data is kept on this device.")
+            .font(.dsLabelS).foregroundStyle(p.warn)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("aircraft-unreadable")
     }
 
     private func addButton(_ p: Palette) -> some View {
