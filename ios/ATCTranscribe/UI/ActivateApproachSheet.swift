@@ -51,6 +51,7 @@ struct ActivateApproachSheet: View {
                         ForEach(entries(for: a)) { entry in
                             Button {
                                 model.activateApproach(a, entry: entry)
+                                model.showPlateMenu = false      // done with; the full approach strip takes its place
                                 dismiss()
                             } label: {
                                 HStack(spacing: 10) {

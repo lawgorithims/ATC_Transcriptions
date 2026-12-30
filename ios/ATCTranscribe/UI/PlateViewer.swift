@@ -316,6 +316,8 @@ struct PlateViewer: View {
                     offlineState
                 }
             }
+            // This page covers the tab bar, and the storm banner above it.
+            .safeAreaInset(edge: .bottom, spacing: 0) { ConvectiveAlertStrip() }
             // COLD TEMPERATURE RESTRICTED AIRPORT. An advisory above the plate when the reported
             // temperature is at or below the snowflake figure — never a gate; the plate stays usable.
             .safeAreaInset(edge: .top, spacing: 0) {

@@ -26,6 +26,7 @@ struct ConsoleView: View {
     /// failed to appear in exactly the situation it exists for. It is injected at the app root.
     @EnvironmentObject var recorder: FlightRecorder
     @Environment(\.horizontalSizeClass) private var hSize
+    @Environment(\.verticalSizeClass) private var vSize
     @Environment(\.scenePhase) private var scenePhase
 
     /// Strips slide in from under the heading bar and fade — a "drop-down" reveal that pushes the
@@ -63,6 +64,10 @@ struct ConsoleView: View {
                     }
                 homeArea
             }
+            // Bars taller than the window (a phone on its side with several banners up) run off the BOTTOM.
+            // Without the zero minimum they grew this view, which was then centered: the top bar, with
+            // NRST on it, went off the top.
+            .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
             // Map chrome that must out-rank the pilot's floating cards — the NRST button and the
             // winds-aloft altitude slider. It lives HERE, above `homeArea`, because a control with no
             // second route in must not be coverable by a card (see `MapChrome`). Suppressed in standby,
@@ -245,16 +250,27 @@ struct ConsoleView: View {
     /// TopBar+strips stack) and the map gets one honest number instead of a constant that is only right
     /// in the strips-collapsed state.
     @ViewBuilder private var topChrome: some View {
-        // The plate menu (dropped from the top) OVERRIDES the console top bar while it's open.
+        // The plate menu (dropped from the top) OVERRIDES the console top bar while it's open — the bars,
+        // not the warnings. It can stay open for the whole approach, so MISSED and every safety banner sit
+        // above it, where a short window cuts the menu before it cuts them.
         if let plate = model.plateOverlay, model.showPlateMenu {
-            PlateMenuBar(state: plate).environmentObject(model)
-                .transition(Self.barTransition)
-                .twoFingerSwipeDown {           // two-finger drag-down also closes the menu
-                    withAnimation(.easeInOut(duration: 0.2)) { model.showPlateMenu = false }
-                }
+            VStack(spacing: 0) {
+                if let appr = model.activeApproach { activeApproachStrip(appr) }
+                if let eng = model.nrstEngagement { nrstEngagedStrip(eng) }
+                stormBanner
+                if let sug = model.efbSuggestion { efbSuggestionBanner(sug) }   // MISSED asks its question here
+                positionBanners
+                PlateMenuBar(state: plate).environmentObject(model)
+                    .transition(Self.barTransition)
+                    .twoFingerSwipeDown {           // two-finger drag-down also closes the menu
+                        withAnimation(.easeInOut(duration: 0.2)) { model.showPlateMenu = false }
+                    }
+                awarenessBanners
+            }
         } else {
             VStack(spacing: 0) {
                 TopBar()
+                if warningsFirst { stormBanner; positionBanners }
                 // The Input strip (source picker + setup) is the one genuinely bar-shaped control; it stays
                 // as a toggleable strip under the top bar. Everything else is now a floating widget.
                 //
@@ -305,34 +321,11 @@ struct ConsoleView: View {
                 // suggestion, and that ordering is deliberate: a wildfire 40 NM off the route is
                 // awareness, while a thunderstorm the projected track enters in eight minutes is the
                 // one advisory in this stack with a deadline on it.
-                if !model.convectiveThreats.isEmpty {
-                    ConvectiveAlertBanner(threats: model.convectiveThreats, palette: model.palette) {
-                        model.dismissConvectiveAlert()
-                    }
-                    .transition(Self.barTransition)
-                }
-                // Rain about to start over the aircraft. Below the storm warning (the model already hides
-                // it while one is up) and above the awareness banners: it has a time on it.
-                if let rain = model.rainNowcastBanner {
-                    RainNowcastBanner(result: rain, palette: model.palette,
-                                      onOpen: { model.openOwnshipRainCard() },
-                                      onDismiss: { model.dismissRainBanner() })
-                        .transition(Self.barTransition)
-                }
+                if !warningsFirst { stormBanner }
+                rainBanner
                 if let sug = model.efbSuggestion { efbSuggestionBanner(sug) }
-                if let hz = model.hazardAlert, !hz.isEmpty { hazardBanner(hz) }
-                // A SIMULATED position outranks every other advisory in this stack: any of them may be
-                // read as describing the airplane, and while this is armed none of them do.
-                SimulatedGPSBanner(deviceLocation: model.deviceLocation, palette: model.palette) {
-                    model.disarmSimulator()
-                }
-                // GPS integrity / interference advisory. It belongs HERE in the bar stack, not as an
-                // overlay on the map: the map is full-bleed UNDER this chrome, so a top-aligned overlay
-                // on it renders beneath the top bar and is never seen.
-                if model.showsGPSIntegrityBanner {
-                    GPSIntegrityBanner(assessment: model.gpsIntegrity, palette: model.palette,
-                                       threat: model.gpsThreat) { model.dismissGPSIntegrityBanner() }
-                }
+                fireBanner
+                if !warningsFirst { positionBanners }
             }
             // Two-finger drag UP over the top bars collapses the expandable strips (TopBar's toggles
             // reopen them). Single-finger interaction with the strips is unaffected.
@@ -344,6 +337,49 @@ struct ConsoleView: View {
                     model.showFlightPlanBar = false
                 }
             }
+        }
+    }
+
+    /// On a phone, either way up, an active approach alone can fill the screen: its brief, radio list, missed
+    /// sequence and profile. The warnings go above it there, or the end of this stack is off the screen.
+    private var warningsFirst: Bool { hSize != .regular || vSize == .compact }
+
+    @ViewBuilder private var stormBanner: some View {
+        if !model.convectiveThreats.isEmpty {
+            ConvectiveAlertStrip().transition(Self.barTransition)
+        }
+    }
+
+    /// Rain about to start over the aircraft. Below the storm warning (the model already hides it while one
+    /// is up) and above the awareness banners: it has a time on it.
+    @ViewBuilder private var rainBanner: some View {
+        if let rain = model.rainNowcastBanner {
+            RainNowcastBanner(result: rain, palette: model.palette,
+                              onOpen: { model.openOwnshipRainCard() },
+                              onDismiss: { model.dismissRainBanner() })
+                .transition(Self.barTransition)
+        }
+    }
+
+    @ViewBuilder private var fireBanner: some View {
+        if let hz = model.hazardAlert, !hz.isEmpty { hazardBanner(hz) }
+    }
+
+    @ViewBuilder private var awarenessBanners: some View { rainBanner; fireBanner }
+
+    /// Whether the position itself can be believed.
+    @ViewBuilder private var positionBanners: some View {
+        // A SIMULATED position outranks every other advisory in this stack: any of them may be
+        // read as describing the airplane, and while this is armed none of them do.
+        SimulatedGPSBanner(deviceLocation: model.deviceLocation, palette: model.palette) {
+            model.disarmSimulator()
+        }
+        // GPS integrity / interference advisory. It belongs HERE in the bar stack, not as an
+        // overlay on the map: the map is full-bleed UNDER this chrome, so a top-aligned overlay
+        // on it renders beneath the top bar and is never seen.
+        if model.showsGPSIntegrityBanner {
+            GPSIntegrityBanner(assessment: model.gpsIntegrity, palette: model.palette,
+                               threat: model.gpsThreat) { model.dismissGPSIntegrityBanner() }
         }
     }
 
