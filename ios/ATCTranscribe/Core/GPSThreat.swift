@@ -34,8 +34,8 @@ enum GPSThreat: Int, Comparable, Sendable, CaseIterable {
         switch self {
         case .none:     return "GPS nominal"
         case .degraded: return "GPS degraded"
-        case .jamming:  return "GPS interference suspected"
-        case .spoofing: return "GPS spoofing suspected"
+        case .jamming:  return "Possible GPS interference"
+        case .spoofing: return "GPS position may be wrong"
         }
     }
 
@@ -143,10 +143,6 @@ struct GPSThreatAssessment: Equatable, Sendable {
     /// One-line evidence phrase for the banner and the log ("position contradicts velocity · confident but inconsistent").
     var reasonText: String { reasons.map(\.label).joined(separator: " · ") }
 
-    /// True when the pilot must be told, as opposed to merely logged. `degraded` is intentionally NOT
-    /// included: an ordinary accuracy dip is already carried by the integrity banner, and raising a
-    /// second alert for it is how a warning system trains itself to be ignored.
-    var warrantsAlert: Bool { threat.isInterference }
 }
 
 /// Classify an integrity failure into a THREAT by cross-examining the measurement against the sky that
@@ -234,10 +230,14 @@ enum GPSThreatClassifier {
     ///
     /// `otherReceiverHasFix`: a Stratux in the same cockpit has a good fix right now. A jammer would have
     /// taken both, so the fault is this device's own.
+    ///
+    /// `isLongLoss`: this device's own receiver had good fixes in flight and has now given none for minutes.
+    /// `GPSAlertPolicy` keeps that clock.
     static func classify(integrity: GPSIntegrityAssessment,
                          predictedDOP: PredictedDOP?,
                          satellitesAboveMask: Int?,
                          otherReceiverHasFix: Bool = false,
+                         isLongLoss: Bool = false,
                          now: Date,
                          config: Config = Config()) -> GPSThreatAssessment {
         assert(config.goodPDOP > 0 && config.goodPDOP < config.poorPDOP,
@@ -265,7 +265,7 @@ enum GPSThreatClassifier {
         } else if integrity.isApproximate {
             (threat, reasons, confidence) = (.degraded, [.preciseLocationOff], .high)
         } else if accuracyDenied || fixLost {
-            if !otherReceiverHasFix {
+            if isLongLoss, !otherReceiverHasFix {
                 reasons = jammingReasons(geometry: geometry, accuracyDenied: accuracyDenied, fixLost: fixLost,
                                          integrity: integrity, dop: predictedDOP, config: config)
             }
@@ -336,21 +336,21 @@ enum GPSThreatClassifier {
     /// accuracy for a position that is a lie, and every accuracy-threshold check in the app waves it
     /// through. It documents the signature; it does not raise the confidence on its own.
     ///
-    /// The `selfInconsistentFix` fallback covers a `suspect` state that arrives without one of the four
-    /// suspect-severity reasons. `GPSIntegrityMonitor` cannot currently produce that (its latch re-inserts
-    /// the reasons that tripped it), but silently DOWNGRADING a spoof verdict because the reason list
-    /// changed shape upstream is the one failure mode this file must not have.
+    /// ⚠️ ONLY FOR A `suspect` STATE. A single odd pair of readings carries the same reasons, and it is what an
+    /// ordinary poor signal looks like. The monitor says suspect only after the oddity has lasted.
+    ///
+    /// The `selfInconsistentFix` fallback covers a `suspect` state that arrives without one of those reasons.
     static func spoofReasons(integrity: GPSIntegrityAssessment, config: Config) -> [GPSThreatReason] {
         assert(config.confidentAccuracyM > 0, "the confident-accuracy gate must be positive")
         assert(integrity.reasons.count <= GPSIntegrityReason.allCases.count,
                "the integrity monitor emits each reason at most once")
+        guard integrity.state >= .suspect else { return [] }
         var out: [GPSThreatReason] = []
         if integrity.reasons.contains(.positionJump) { out.append(.velocityDisagreesWithPosition) }
         if integrity.reasons.contains(.impossibleSpeed)
             || integrity.reasons.contains(.impossibleAcceleration) { out.append(.impossibleKinematics) }
         if integrity.reasons.contains(.simulatedSource) { out.append(.softwareGeneratedFix) }
-        if out.isEmpty, integrity.state >= .suspect { out.append(.selfInconsistentFix) }
-        guard !out.isEmpty else { return [] }
+        if out.isEmpty { out.append(.selfInconsistentFix) }
         if let acc = integrity.horizontalAccuracyM, acc <= config.confidentAccuracyM {
             out.append(.confidentButInconsistent)
         }
@@ -363,7 +363,8 @@ enum GPSThreatClassifier {
     /// ⚠️ A GOOD SKY OVERHEAD IS NOT A GOOD SKY AT THE ANTENNA. The almanac cannot see a roof: an iPad in a
     /// hangar, a kitchen or a flight bag reports the same coarse accuracy a jammed one does, under the same
     /// perfect constellation. So two more things are required: the fix is confirmed unusable, not one bad
-    /// reading, and this device had a good fix in flight before it lost it (`isLossInFlight`).
+    /// reading, and this device had good fixes in flight and has had none for minutes (`isLongLoss`, which
+    /// the caller has already checked).
     ///
     /// A lost fix gets no ratio test: there is no accuracy number to compare once the solution has
     /// stopped arriving, and a receiver that cannot hold a lock while a clean constellation sits
@@ -373,7 +374,7 @@ enum GPSThreatClassifier {
                                config: Config) -> [GPSThreatReason] {
         assert(accuracyDenied || fixLost, "called only when the monitor reported a denial symptom")
         assert(config.poorPDOP > config.goodPDOP, "the PDOP bands must be ordered")
-        guard geometry == .good, integrity.state >= .unreliable, integrity.isLossInFlight else { return [] }
+        guard geometry == .good, integrity.state >= .unreliable else { return [] }
         var out: [GPSThreatReason] = []
         // Three conditions, all required. The accuracy must actually be BAD (`jammingFloorM`, not just
         // past the caution line); it must be a real measurement — a MISSING accuracy is not evidence of
@@ -460,16 +461,16 @@ enum GPSThreatClassifier {
         if integrity.isApproximate, threat == .degraded { return preciseLocationOffAdvisory }
         switch threat {
         case .spoofing:
-            return "GPS position may be false. Do not navigate by GPS — cross-check VOR/DME and advise ATC."
+            return "GPS position may be wrong. Check it against VOR, DME or landmarks."
         case .jamming:
-            return severe ? "GPS interference likely. Navigate by navaids, expect GPS loss, advise ATC."
-                          : "Possible GPS interference. Cross-check navaids and advise ATC if it worsens."
+            return "Possible GPS interference. Use navaids or landmarks, and tell ATC."
         case .degraded:
-            return severe ? "GPS position unusable. Navigate by navaids until it recovers."
-                          : "Expect degraded GPS position. Cross-check navaids before relying on it."
+            if integrity.isFixStale { return "No GPS fix. The map shows the last known position." }
+            return severe ? "GPS is poor. The position may be well off."
+                          : "GPS is not at its best. The position may be a little off."
         case .none:
             return integrity.state == .unknown
-                ? "No GPS fix yet. Expect no ownship position until it acquires."
+                ? "No GPS fix yet."
                 : nominalAdvisory
         }
     }

@@ -217,14 +217,13 @@ final class TerrainBundledGridTests: XCTestCase {
         XCTAssertEqual(result.unavailable, .outsideCoverage)
     }
 
-    /// An untrusted position must not produce an AGL number: subtracting terrain from a position we have
-    /// already told the pilot not to believe would launder a bad fix into a confident-looking altitude.
-    func testAGLIsRefusedWhenPositionIsNotTrusted() throws {
+    /// A doubtful position still gives a height above ground, but never a confident-looking one.
+    func testAGLIsCoarseWhenThePositionIsInDoubt() throws {
         try XCTSkipUnless(terrain.status == .ready, "no bundled grid")
         var untrusted = GPSIntegrityAssessment()
         untrusted.state = .suspect
         let result = terrain.agl(fix: fix(lat: 39.8617, lon: -104.6731, altM: 3000), integrity: untrusted)
-        XCTAssertEqual(result.unavailable, .positionNotTrusted)
+        XCTAssertEqual(result.reading?.trust, .coarse)
     }
 
     /// Below the surface model is routine (canopy, buildings, max-aggregation) and must be reported as

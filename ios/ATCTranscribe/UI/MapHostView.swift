@@ -38,30 +38,22 @@ struct MapHostView: View {
     // republish the parent) so a fix change re-renders the map. Stratux is preferred when connected.
     @State private var deviceCoord: Coord?
     @State private var deviceCourse: Double?
-    /// GPS integrity verdict, bridged like deviceCoord. Gates what the map is allowed to DRAW.
+    /// GPS integrity verdict, bridged like deviceCoord. Says how the map MARKS the position.
     @State private var gpsIntegrity = GPSIntegrityAssessment()
 
-    /// The device position the map plots. ⚠️ IT IS NO LONGER GATED ON INTEGRITY, AND THAT IS THE FIX
-    /// FOR A REPORTED IN-FLIGHT FAULT: this returned nil whenever the monitor reached `.unreliable`,
-    /// so an ordinary signal dip — accuracy past 100 m, or 30 s between fixes in a turn — deleted the
-    /// airplane and its track from both engines at once.
+    /// Ownship for the engines: the same point every other tool works from (`AppModel.presentPosition`), so the
+    /// map and the numbers never disagree.
     ///
-    /// The state still reaches the engines, through `ownshipIntegrity` and `ownshipAccuracyM` beside
-    /// this: a coarse fix draws the amber symbol, a suspect one the red, and both carry the 1-sigma
-    /// accuracy ring that shows exactly how much the position could be out by. Those styles already
-    /// existed and were unreachable, because the only states they were built for were the states that
-    /// removed the symbol they were drawn on. A pilot who can see a red airplane inside a 300 m ring
+    /// ⚠️ IT IS NEVER WITHHELD, AND THAT IS THE FIX FOR A REPORTED IN-FLIGHT FAULT: the airplane and its track
+    /// left the map whenever the signal dipped in a turn. The state still reaches the engines beside it: a
+    /// coarse fix draws an amber symbol, a poor or doubtful one red, both in their accuracy ring, and a last
+    /// known position is a grey outline with its age. A pilot who can see a red airplane inside a 300 m ring
     /// knows more than one who can see nothing at all.
-    private var trustedDeviceCoord: Coord? { deviceCoord }
-    /// Ownship for the engines: a FRESH, FIXED Stratux fix still wins (the aircraft's own receiver),
-    /// else the device fix if it is trustworthy.
-    ///
-    /// `trustedStratuxOwnship` (not the raw coordinate) is the gate: a dropped Wi-Fi link leaves the
-    /// last Stratux value published forever, and keying on `coordinate != nil` froze the ownship
-    /// triangle at a stale position drawn as live while the good, moving device GPS was ignored. When
-    /// the Stratux fix goes stale or drops lock, the map now falls through to the device fix rather
-    /// than lying about where the aircraft is.
-    private var engineOwnship: Coord? { model.trustedStratuxOwnship ?? trustedDeviceCoord }
+    private var engineOwnship: Coord? { model.presentPosition }
+    /// No ring on a last known position: a ring says the airplane is inside it.
+    private var ownshipRingM: Double? {
+        stratuxHasFix || model.presentPositionIsOld ? nil : gpsIntegrity.horizontalAccuracyM
+    }
     /// True only when a Stratux fix is CURRENTLY trustworthy (fixed + fresh). This is what suppresses
     /// the accuracy ring/tint — legitimate while a real Stratux fix is driving ownship, wrong the moment
     /// that fix is stale, because then the device GPS is driving and its integrity verdict DOES apply.
@@ -75,8 +67,9 @@ struct MapHostView: View {
     /// symbol vouches for it. `OwnshipMotion` dead-reckons ALONG this between fixes, and projecting
     /// along a speed nobody stands behind is how a parked airplane starts to wander off its stand.
     private var ownshipSpeedKt: Double? {
-        guard stratuxHasFix || gpsIntegrity.speedUsable else { return nil }
-        return GPSReadout.merge(stratux: model.freshStratuxGPS, device: model.deviceLocation.fix).groundSpeedKt
+        let r = model.gpsReadout
+        guard !r.isLastKnown, stratuxHasFix || gpsIntegrity.speedUsable else { return nil }
+        return r.groundSpeedKt
     }
     /// The flight recorder's breadcrumb, bridged from the nested recorder (like deviceCoord). Append-only
     /// during a recording, [] otherwise — the maps guard on its COUNT so it doesn't re-tessellate per tick.
@@ -152,7 +145,7 @@ struct MapHostView: View {
     /// Caught by PlateOverlayUITests: no sectional tiles, and the plate's corner gear never reachable.
     private var launchRegion: MKCoordinateRegion? {
         if let cam = model.lastMapCamera { return cam.region }
-        guard let c = model.trustedStratuxOwnship ?? deviceCoord else { return nil }
+        guard let c = model.presentPosition else { return nil }
         return MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: c.lat, longitude: c.lon),
                                   span: MKCoordinateSpan(latitudeDelta: 1.0, longitudeDelta: 1.0))
     }
@@ -283,32 +276,28 @@ struct MapHostView: View {
             var ticks = 0
             while !Task.isCancelled && ticks < Self.lzEnergyMaxTicks {
                 ticks += 1
-                // `livePosition` IS the integrity gate: nil whenever the monitor has disowned the fix or
-                // its fixes stopped, so the layer blames GPS then and not the altitude. No carry-forward
-                // altitude: `resolveNRSTAltitude`'s reasoning is private to AppModel for good reasons,
-                // and an ambient layer should hide rather than guess.
-                let readout = GPSReadout.merge(stratux: model.freshStratuxGPS,
-                                               device: model.deviceLocation.fix)
+                // The same position and altitude the nearest list glides from. For a minute after the fixes
+                // stop it goes on from the last known position, with the altitude carried down.
+                //
+                // ⚠️ AFTER THAT THE GLIDE AREA COMES OFF, and it is the one thing on the map that does. A
+                // minute is two miles. The area is a claim about the ground under an airplane nobody has
+                // seen since, and a field inside it could be out of reach. The nearest airports stay.
+                let glide = model.glideSituation().flatMap { $0.isReachKnown ? $0 : nil }
                 // ⚠️ THE DESCENT-MEAN WIND, NOT THE SLIDER'S LEVEL. This read the wind at whatever level
                 // the map's wind slider sat on — the surface, by default — of any age. A glide meets
                 // every level between here and the ground; stale runs are refused (still air).
-                let pos = model.livePosition
+                let pos = glide?.coord
                 let groundFt = pos.flatMap { TerrainElevation.shared.sampleElevationFt(at: $0) } ?? 0
-                let wind = pos.flatMap { p in readout.altitudeFtMSL.flatMap { alt in
-                    model.windAloft.descentMeanWind(at: p.lat, lon: p.lon, fromFtMSL: alt,
-                                                    groundFt: groundFt) } }
+                let wind = glide.flatMap { g in
+                    model.windAloft.descentMeanWind(at: g.coord.lat, lon: g.coord.lon,
+                                                    fromFtMSL: g.altitudeFtMSL, groundFt: groundFt) }
                 await lzController.refreshEnergy(
-                    coord: pos,
-                    altitudeFtMSL: readout.altitudeFtMSL,
+                    coord: pos ?? (model.presentPositionIsOld ? nil : model.presentPosition),
+                    altitudeFtMSL: glide?.altitudeFtMSL,
                     aircraft: model.selectedAircraft,
                     wind: wind,
-                    // The sigma that describes THIS altitude: a Stratux altitude carries none, and
-                    // pairing it with the iPad's (often WAAS-tight) sigma shrank the clearance buffer
-                    // using an error bar for a different instrument. NRST already refuses that pairing.
-                    verticalAccuracyM: readout.source == .device
-                        ? model.deviceLocation.fix?.verticalAccuracyM : nil,
-                    trackDeg: GlideAllowance.usableTrack(trackDeg: readout.trackDeg,
-                                                         groundSpeedKt: readout.groundSpeedKt))
+                    verticalAccuracyM: glide?.verticalAccuracyM,       // of THIS altitude; none for a Stratux one
+                    trackDeg: glide?.trackDeg)
                 try? await Task.sleep(nanoseconds: Self.lzEnergyPeriodNs)
             }
         }
@@ -382,8 +371,7 @@ struct MapHostView: View {
                 GeometryReader { geo in
                     MapRulerLayer(store: rulerStore,
                                   palette: model.palette,
-                                  groundSpeedKt: GPSReadout.merge(stratux: model.freshStratuxGPS,
-                                                                  device: model.deviceLocation.fix).groundSpeedKt,
+                                  groundSpeedKt: model.gpsReadout.groundSpeedKt,
                                   cruiseKt: model.selectedAircraft?.cruiseKts,
                                   safeArea: geo.safeAreaInsets)
                         .ignoresSafeArea()      // the map's own space, so a line is not cut at the status bar
@@ -451,11 +439,12 @@ struct MapHostView: View {
                      radarTemplate: radarTemplate,               // live precipitation radar
                      showAirspace: model.showAirspace, showNearby: model.showNearby,
                      showAirways: model.showAirways,
-                     initialCenter: model.trustedStratuxOwnship ?? deviceCoord,
+                     initialCenter: model.presentPosition,
                      ownship: engineOwnship,
                      ownshipCourse: engineCourse,
-                     ownshipAccuracyM: stratuxHasFix ? nil : gpsIntegrity.horizontalAccuracyM,
+                     ownshipAccuracyM: ownshipRingM,
                      ownshipIntegrity: stratuxHasFix ? .unknown : gpsIntegrity.state,
+                     ownshipOldAge: model.gpsLastKnownAge,
                      onVisibleRegion: { rect in
                          // Remember where the user settled so a thermal rebuild restores it (M7);
                          // the settle hook is already debounced (0.4 s) in the coordinator.
@@ -510,8 +499,9 @@ struct MapHostView: View {
                 CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)
             },
             ownshipCourse: engineCourse,
-            ownshipAccuracyM: stratuxHasFix ? nil : gpsIntegrity.horizontalAccuracyM,
+            ownshipAccuracyM: ownshipRingM,
             ownshipIntegrity: stratuxHasFix ? .unknown : gpsIntegrity.state,
+            ownshipOldAge: model.gpsLastKnownAge,
             ownshipSpeedKt: ownshipSpeedKt,
             traffic: model.aircraft,
             wxTrend: wxPins,
@@ -528,7 +518,7 @@ struct MapHostView: View {
             plateOverlay: model.plateOverlay,
             routeIdents: Set(route.map { $0.ident }),
             routeLegs: route,                       // idents + crossing restrictions for the dark base
-            initialCenter: model.trustedStratuxOwnship ?? deviceCoord,
+            initialCenter: model.presentPosition,
             focus: model.mapFocus,
             restoreCamera: model.lastMapCamera,
             onTapObjects: { objs in
@@ -619,6 +609,7 @@ struct MapHostView: View {
     @ViewBuilder private var statusPills: some View {
         if live {
             VStack(spacing: 6) {
+                lastPositionPill
                 chartStatusPill
                 trafficStatusPill
                 lzCoveragePill
@@ -628,6 +619,15 @@ struct MapHostView: View {
             // old constant 150 buried these pills behind the bars in exactly the states where a "chart
             // feed down" warning matters most.
             .padding(.top, mapTopInset)
+        }
+    }
+
+    /// The airplane on the map is where GPS last put it. Said in words as well as in grey, on both engines.
+    @ViewBuilder private var lastPositionPill: some View {
+        if let age = model.gpsLastKnownAge {
+            statusPill("Last GPS position \(age) ago", "location.slash")
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("last-position-pill")
         }
     }
 

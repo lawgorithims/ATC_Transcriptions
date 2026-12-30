@@ -78,7 +78,10 @@ enum OwnshipIconStyle: String, CaseIterable, Identifiable {
 
     /// The symbol in `fill`. White outline for dark bases, a dark hairline for white sectionals —
     /// ownship has to stay readable over every chart, same rule as the traffic chevron.
-    func image(fill: UIColor, d: CGFloat = 32) -> UIImage {
+    ///
+    /// `hollow` is for a last known position: an outline with the chart showing through, in any shape.
+    func image(fill: UIColor, d: CGFloat = 32, hollow: Bool = false) -> UIImage {
+        if hollow { return hollowImage(line: fill, d: d) }
         assert(d > 8, "ownship icon: too small to draw")
         let edge = UIColor.black.withAlphaComponent(0.6)
         return UIGraphicsImageRenderer(size: CGSize(width: d, height: d)).image { _ in
@@ -111,13 +114,30 @@ enum OwnshipIconStyle: String, CaseIterable, Identifiable {
         }
     }
 
+    private func hollowImage(line: UIColor, d: CGFloat) -> UIImage {
+        UIGraphicsImageRenderer(size: CGSize(width: d, height: d)).image { _ in
+            let s = d / 34
+            let p = path(d: d, k: 0.94)
+            if self == .disc || self == .ring {
+                p.append(UIBezierPath(ovalIn: CGRect(x: 2 * s, y: 2 * s, width: 30 * s, height: 30 * s)))
+            }
+            p.lineWidth = 4.6 * s; UIColor.white.withAlphaComponent(0.9).setStroke(); p.stroke()
+            p.lineWidth = 2.2 * s; line.setStroke(); p.stroke()
+        }
+    }
+
     /// Ownship with no known direction of travel, whatever shape the pilot picked.
-    static func dotImage(fill: UIColor, d: CGFloat = 32) -> UIImage {
+    static func dotImage(fill: UIColor, d: CGFloat = 32, hollow: Bool = false) -> UIImage {
         assert(d > 8, "ownship dot: too small to draw")
         return UIGraphicsImageRenderer(size: CGSize(width: d, height: d)).image { _ in
             let s = d / 34
             let r = CGRect(x: d / 2 - 8 * s, y: d / 2 - 8 * s, width: 16 * s, height: 16 * s)
             let p = UIBezierPath(ovalIn: r)
+            if hollow {
+                p.lineWidth = 4.6 * s; UIColor.white.withAlphaComponent(0.9).setStroke(); p.stroke()
+                p.lineWidth = 2.2 * s; fill.setStroke(); p.stroke()
+                return
+            }
             fill.setFill(); p.fill()
             p.lineWidth = 2.6 * s; UIColor.white.setStroke(); p.stroke()
             p.lineWidth = 0.6 * s; UIColor.black.withAlphaComponent(0.6).setStroke(); p.stroke()

@@ -63,6 +63,9 @@ struct GlideSituation: Equatable, Sendable {
     /// estimate about a number nobody is currently measuring.
     var altitudeAgeS: Double = 0
     var isAltitudeCarried: Bool { altitudeAgeS > 0 }
+    /// False with no usable altitude. The fields are then listed by distance and none is said to be in glide:
+    /// where they are is still true, and it is what the pilot needs most.
+    var isReachKnown = true
 
     /// Which surfaces this aircraft may alight on, from `AircraftProfile.waterOps`.
     ///
@@ -119,11 +122,12 @@ enum NRSTReachability: Equatable, Sendable {
     case caution(NRSTCaution)        // in glide, but see the caution
     case blocked(atNm: Double)       // in glide by distance, terrain intersects the descent path
     case outOfGlide                  // beyond still-air range
+    case notChecked                  // no altitude to work a glide out from
 
     var isReachable: Bool { if case .clear = self { return true }; if case .caution = self { return true }; return false }
-    /// Coarse sort group: clear < caution < blocked < outOfGlide.
+    /// Coarse sort group: clear < caution < blocked < outOfGlide < notChecked.
     var group: Int {
-        switch self { case .clear: return 0; case .caution: return 1; case .blocked: return 2; case .outOfGlide: return 3 }
+        switch self { case .clear: return 0; case .caution: return 1; case .blocked: return 2; case .outOfGlide: return 3; case .notChecked: return 4 }
     }
 }
 
@@ -264,6 +268,7 @@ enum NearestAirports {
     /// Search radius for candidate gathering: comfortably past still-air range so "just out of glide"
     /// fields appear (greyed) instead of vanishing, bounded to keep the DB box sane.
     static func searchRadiusNm(for situation: GlideSituation) -> Double {
+        guard situation.isReachKnown else { return unknownReachRadiusNm }
         let range = stillAirRangeNm(situation, fieldElevFt: 0)
         return min(100, max(15, range * 1.3))
     }
@@ -274,6 +279,8 @@ enum NearestAirports {
     /// hundred feet and a mile of range; beyond that the honest answer is "I don't know how high you
     /// are", not a ranked list built on a number from another part of the flight.
     static let maxAltitudeAgeS = 60.0
+    /// How far to look for fields when no glide can be worked out.
+    static let unknownReachRadiusNm = 40.0
     /// Best-glide speed assumed when the aircraft profile has none — only used to size the descent
     /// allowance below, never the glide range itself.
     static let defaultBestGlideKts = 70.0
@@ -463,8 +470,9 @@ enum NearestAirports {
         let glide = situation.toward(bearingDeg: bearing)
         let rangeNm = stillAirRangeNm(glide, fieldElevFt: fieldElevFt)
         let marginFt = (rangeNm - distanceNm) / glide.glideRatio * ftPerNm
-        let reach = reachability(situation: glide, to: airport.coord, distanceNm: distanceNm,
-                                 inGlide: distanceNm <= rangeNm, arrivalMarginFt: marginFt, terrain: terrain)
+        let reach = !situation.isReachKnown ? .notChecked
+            : reachability(situation: glide, to: airport.coord, distanceNm: distanceNm,
+                           inGlide: distanceNm <= rangeNm, arrivalMarginFt: marginFt, terrain: terrain)
 
         let wx = weather[wxIdent(for: airport) ?? ""]
         let category = effectiveCategory(wx)

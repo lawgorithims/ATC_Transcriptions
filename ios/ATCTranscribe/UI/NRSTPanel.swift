@@ -56,7 +56,7 @@ struct NRSTPanelView: View {
     }
 
     /// The list, or the specific reason there isn't one. Ordered by which truth matters most: a
-    /// position we don't trust, then a database we can't read, then an honestly empty search.
+    /// position we don't have, then a database we can't read, then an honestly empty search.
     ///
     /// The position check is re-evaluated HERE rather than relied on from the last refresh: a trusted
     /// fix can lapse purely by time (a cached Stratux fix ageing past its freshness limit) with no
@@ -64,9 +64,7 @@ struct NRSTPanelView: View {
     /// on screen with live DIRECT buttons behind a guard that would silently do nothing.
     @ViewBuilder private func content(_ p: Palette) -> some View {
         if model.presentPosition == nil {
-            message(p, "No trusted GPS position — the glide ranking will not run on a fix the map itself would suppress. It resumes automatically.")
-        } else if model.nrstBlocked == .noAltitude {
-            message(p, Self.noAltitudeNotice(isOld: model.presentPositionIsOld))
+            message(p, "No GPS position yet. The nearest airports appear as soon as there is one.")
         } else if !model.nrstDatabaseAvailable {
             message(p, "Airport database unavailable — this is a data fault, NOT a statement that nothing is reachable. Check Downloads for the navigation data cycle.")
         } else if let assessment = model.nrstAssessment {
@@ -89,9 +87,8 @@ struct NRSTPanelView: View {
 
     /// A lost signal takes the altitude with it, so the altitude is not the fault to name. Pure, so it can be tested.
     static func noAltitudeNotice(isOld: Bool) -> String {
-        if isOld { return "GPS signal lost. The last position is too old to rank airports from." }
-        return "No GPS altitude — a glide range cannot be computed without one. Ranking resumes as soon as "
-            + "the receiver reports altitude (a 2D-only fix never will)."
+        if isOld { return "GPS signal lost. Airports are listed by distance from the last position. What you can glide to is not checked." }
+        return "No GPS altitude. Airports are listed by distance. What you can glide to is not checked."
     }
 
     private func noticeBar(_ p: Palette, _ text: String) -> some View {
@@ -148,7 +145,15 @@ struct NRSTPanelView: View {
 
     private func header(_ p: Palette) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            if let a = model.nrstAssessment {
+            if let old = model.lastPositionNote() {
+                Text("\(old). Distances are from there.").font(.dsLabelBold).foregroundStyle(p.warn)
+                    .accessibilityIdentifier("nrst-old-position")
+            }
+            if let a = model.nrstAssessment, !a.situation.isReachKnown {
+                Text(Self.noAltitudeNotice(isOld: model.presentPositionIsOld))
+                    .font(.dsLabel).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("nrst-reach-unknown")
+            } else if let a = model.nrstAssessment {
                 let s = a.situation
                 let ratio = String(format: "%g:1", s.glideRatio)
                 // AGL rides beside MSL because they answer different questions: MSL over each field's
@@ -216,7 +221,7 @@ struct NRSTPanelView: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(engaged ? p.bad.opacity(0.12) : .clear)
-        .opacity(c.reachability.isReachable ? 1 : 0.55)
+        .opacity(c.reachability.isReachable || c.reachability == .notChecked ? 1 : 0.55)
         .accessibilityIdentifier("nrst-row-\(c.airport.ident)")
     }
 
@@ -233,7 +238,7 @@ struct NRSTPanelView: View {
                 onEngaged?()
             case .noTrustedPosition:
                 Haptics.impact(.rigid)
-                engageNotice = "Not engaged — no trusted GPS position to fly the course FROM. Nothing was changed."
+                engageNotice = "Not engaged. There is no GPS position to fly the course from. Nothing was changed."
             }
         } label: {
             Text(engaged ? "ACTIVE" : "DIRECT").font(.dsLabelBold)
@@ -255,6 +260,7 @@ struct NRSTPanelView: View {
             case .caution(.terrainUnknown): return ("TER ?", p.warn)
             case .blocked(let nm):          return (String(format: "TER %.0f", nm), p.bad)
             case .outOfGlide:               return ("OUT", p.textDim)
+            case .notChecked:               return ("GLD ?", p.warn)
             }
         }()
         return Text(text).font(.dsLabelSBold).foregroundStyle(color)

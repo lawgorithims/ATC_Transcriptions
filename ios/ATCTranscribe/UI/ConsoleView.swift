@@ -377,9 +377,14 @@ struct ConsoleView: View {
         // GPS integrity / interference advisory. It belongs HERE in the bar stack, not as an
         // overlay on the map: the map is full-bleed UNDER this chrome, so a top-aligned overlay
         // on it renders beneath the top bar and is never seen.
-        if model.showsGPSIntegrityBanner {
-            GPSIntegrityBanner(assessment: model.gpsIntegrity, palette: model.palette,
-                               threat: model.gpsThreat) { model.dismissGPSIntegrityBanner() }
+        if let content = model.gpsBanner {
+            GPSIntegrityBanner(content: content, displacedM: model.gpsIntegrity.displacedM, palette: model.palette,
+                               onDismiss: { model.dismissGPSIntegrityBanner() },
+                               onSilence: {
+                                   model.silenceGPSAlerts()
+                                   model.say("GPS alerts are silenced for this flight. Tap the GPS signal box to turn them on.",
+                                             icon: "bell.slash")
+                               })
         }
     }
 
@@ -785,14 +790,9 @@ struct ConsoleView: View {
     /// by default on compact width, where 132 points of chart is most of the screen.
     @ViewBuilder private func approachProfileStrip(_ profile: ApproachProfile) -> some View {
         let pos = model.presentPosition.flatMap { c -> ApproachProfile.Position? in
-            let readout = GPSReadout.merge(stratux: model.freshStratuxGPS, device: model.deviceLocation.fix)
-            // A glidepath is the one place that keeps the STRICTEST gate. `presentPosition` now admits
-            // a coarse fix — it is the right position, just a fuzzy one, and refusing it blanked half
-            // the app during an ordinary signal dip — but vertical error is exactly what this view is
-            // about, and a receiver the monitor has called unreliable must not place the airplane on
-            // a glidepath and colour it green. Hence `isTrustedForGuidance` here and not there.
-            guard model.gpsIntegrity.isTrustedForGuidance || model.stratuxOwnshipTrusted,
-                  let alt = readout.altitudeFtMSL, alt.isFinite else { return nil }
+            // Drawn in every GPS state and marked by `profileFixMark`. This used to go blank on a poor fix,
+            // which took the picture away in the middle of an approach.
+            guard let alt = model.gpsReadout.altitudeFtMSL, alt.isFinite else { return nil }
             let rwy = AppModel.landingThreshold(airport: profile.airport,
                                                 runway: model.activeApproach?.runway ?? "")
             return profile.position(of: c, altitudeFtMSL: alt, threshold: rwy?.coord)
@@ -802,7 +802,8 @@ struct ConsoleView: View {
         let annotations = profile.naAnnotations(temperatureC: metars.metar(profile.airport)?.currentTempC(),
                                                 baroVNAVLimitC: model.activeBaroVNAVLimitC())
         VStack(spacing: 0) {
-            ApproachProfileView(profile: profile, position: pos, terrain: model.approachProfileTerrain,
+            ApproachProfileView(profile: profile, position: pos, fixMark: model.profileFixMark,
+                                terrain: model.approachProfileTerrain,
                                 annotations: annotations)
                 .environmentObject(model)
                 .padding(.horizontal, 12).padding(.vertical, 8)
@@ -821,6 +822,7 @@ struct ConsoleView: View {
         let liveBearing = model.presentPosition.map { Geo.bearing($0, eng.coord) }
         let subtitle: String = {
             var parts = [eng.name.capitalized]
+            if let age = model.gpsLastKnownAge { parts = ["From last GPS position \(age) ago"] }
             if let d = liveDistance, let b = liveBearing {
                 parts.append(String(format: "%.1f NM · %03.0f°T", d, b))
             }
@@ -918,6 +920,9 @@ struct ConsoleView: View {
                 .foregroundStyle(Color(uiColor: HazardAnnotation.tint(lead?.category ?? .wildfires)))
             VStack(alignment: .leading, spacing: 1) {
                 Text(headline).font(.dsHeadline).foregroundStyle(p.text).lineLimit(1)
+                if !hz.vicinityHits.isEmpty, let old = model.lastPositionNote() {
+                    Text("\(old). Measured from there.").font(.dsLabelS).foregroundStyle(p.warn).lineLimit(1)
+                }
                 Text("Satellite-observed (NASA EONET) · not an official NOTAM")
                     .font(.dsLabelS).foregroundStyle(p.textDim).lineLimit(1)
             }

@@ -39,7 +39,6 @@ final class GPSIntegrityTests: XCTestCase {
         XCTAssertTrue(a.reasons.isEmpty)
         XCTAssertEqual(a.horizontalAccuracyM, 5)
         XCTAssertTrue(a.isTrustedForGuidance)
-        XCTAssertTrue(a.isPositionProbablyReal)
     }
 
     // MARK: - Accuracy
@@ -56,7 +55,6 @@ final class GPSIntegrityTests: XCTestCase {
         XCTAssertEqual(blown.state, .unreliable)
         XCTAssertEqual(blown.reasons, [.accuracyUnusable])
         XCTAssertFalse(blown.isTrustedForGuidance, "a 250 m fix cannot fly a glidepath")
-        XCTAssertTrue(blown.isPositionProbablyReal, "coarse is not fabricated — it still gets drawn")
     }
 
     /// The reported in-flight fault, as a test. A single blown accuracy estimate is what CoreLocation
@@ -68,7 +66,6 @@ final class GPSIntegrityTests: XCTestCase {
         m.ingest(fix(dt: 0, accuracy: 5))
         let dip = m.ingest(fix(dt: 1, accuracy: 250))
         XCTAssertEqual(dip.state, .degraded, "one sample is a caution, not a verdict")
-        XCTAssertTrue(dip.isPositionProbablyReal)
         XCTAssertEqual(m.ingest(fix(dt: 2, accuracy: 4)).state, .nominal, "and it clears at once")
     }
 
@@ -126,55 +123,31 @@ final class GPSIntegrityTests: XCTestCase {
         XCTAssertTrue(coarse.isSimulatedVerdict, "a pinned verdict must announce itself")
         XCTAssertEqual(coarse.state, .unreliable)
         XCTAssertFalse(coarse.isTrustedForGuidance)
-        XCTAssertTrue(coarse.isPositionProbablyReal, "coarse is still drawn — that is the whole point")
-        XCTAssertFalse(coarse.courseUsable)
-        XCTAssertNil(coarse.verticalSpeedFpm)
+        XCTAssertEqual(coarse.courseUsable, live.courseUsable, "the state marks the fix, it switches nothing off")
         // Widened so the 1-sigma ring is bigger than the symbol sitting on it.
         XCTAssertEqual(coarse.horizontalAccuracyM ?? 0, 250, accuracy: 0.001)
 
         let spoof = GPSIntegrityMonitor.forcing(live, to: .suspect)
-        XCTAssertFalse(spoof.isPositionProbablyReal, "a disowned position cannot anchor a clearance")
+        XCTAssertEqual(spoof.state, .suspect)
         XCTAssertEqual(spoof.horizontalAccuracyM, live.horizontalAccuracyM,
                        "a spoof reports excellent accuracy — that is part of what it looks like")
     }
 
-    // MARK: - The dismissal rule
+    // MARK: - Odd readings
+    //
+    // The old rule called each of these spoofing from one pair of fixes and held it for a minute. That is the
+    // banner a pilot reported as always on. What spoofing takes now is in GPSAlertTraceTests.
 
-    /// "I should be able to dismiss any warning" — but an X that muted the whole category would switch
-    /// a safety advisory off for the flight, which is never what the tap means.
-    func testDismissingOneStateStillLetsAWorseOneThrough() {
-        let shows = AppModel.showsIntegrityBanner
-        XCTAssertFalse(shows(.nominal, .none, nil, nil), "silent while the fix is good")
-        XCTAssertTrue(shows(.degraded, .degraded, nil, nil))
-        XCTAssertFalse(shows(.degraded, .degraded, .degraded, .degraded), "acknowledged — stays down")
-        XCTAssertTrue(shows(.unreliable, .degraded, .degraded, .degraded), "worse than acknowledged — comes back")
-        XCTAssertTrue(shows(.suspect, .degraded, .unreliable, .degraded), "and worse again")
-        XCTAssertFalse(shows(.degraded, .degraded, .suspect, .degraded), "improved below what was acknowledged")
-        // Interference is acknowledged on its own; the model clears both acknowledgements as soon as
-        // the state falls back under `.degraded`.
-        XCTAssertTrue(shows(.nominal, .jamming, nil, nil))
-        XCTAssertTrue(shows(.unreliable, .jamming, .unreliable, .degraded), "a cause not yet acknowledged")
-        XCTAssertTrue(shows(.suspect, .spoofing, .suspect, .jamming), "jamming waved away is not spoofing waved away")
-        XCTAssertFalse(shows(.unreliable, .jamming, .unreliable, .jamming))
-        XCTAssertFalse(shows(.unreliable, .jamming, .suspect, .spoofing), "less bad than what was acknowledged")
-    }
-
-    // MARK: - Spoofing tells
-
-    /// The classic tell: the position teleports while the velocity solution stays smooth and slow.
-    func testPositionJumpWithSmoothVelocityIsSuspect() {
+    func testAPositionJumpIsOneOddReading() {
         let m = GPSIntegrityMonitor()
         m.ingest(fix(dt: 0, metresNorth: 0, speedMps: 30))
         // 30 m/s allows ~90 m + slack; 300 m in 1 s is still under the envelope ceiling, so this
         // isolates the jump detector from the impossible-speed one.
         let jumped = m.ingest(fix(dt: 1, metresNorth: 300, speedMps: 30))
-        XCTAssertEqual(jumped.state, .suspect)
+        XCTAssertEqual(jumped.state, .degraded)
         XCTAssertEqual(jumped.reasons, [.positionJump])
-        XCTAssertTrue(jumped.reasons.contains(.positionJump))
-        // A suspect fix is the one case that may not anchor a clearance — but it is STILL DRAWN, in
-        // red, inside its accuracy ring. The pilot needs to see where the receiver claims to be.
-        XCTAssertFalse(jumped.isPositionProbablyReal)
         XCTAssertFalse(jumped.isTrustedForGuidance)
+        XCTAssertTrue(jumped.isJumpUnproven, "the flight recorder waits")
     }
 
     func testHonestMotionAtSpeedIsNotAJump() {
@@ -192,26 +165,28 @@ final class GPSIntegrityTests: XCTestCase {
                        "both accuracy radii are subtracted out — edge-of-fix noise is not a spoof")
     }
 
-    func testImpossibleSpeedIsSuspect() {
+    func testImpossibleSpeedIsOneOddReading() {
         let m = GPSIntegrityMonitor()
         m.ingest(fix(dt: 0, metresNorth: 0, speedMps: 400))
         let warped = m.ingest(fix(dt: 1, metresNorth: 900, speedMps: 400))  // ~1750 kt implied
         XCTAssertTrue(warped.reasons.contains(.impossibleSpeed))
-        XCTAssertEqual(warped.state, .suspect)
+        XCTAssertEqual(warped.state, .degraded)
     }
 
-    func testImpossibleAccelerationIsSuspect() {
+    func testImpossibleAccelerationIsOneOddReading() {
         let m = GPSIntegrityMonitor()
         m.ingest(fix(dt: 0, speedMps: 10))
         let slammed = m.ingest(fix(dt: 1, metresNorth: 10, speedMps: 90))   // 80 m/s² ≈ 8 g
         XCTAssertTrue(slammed.reasons.contains(.impossibleAcceleration))
+        XCTAssertEqual(slammed.state, .degraded)
     }
 
-    func testSimulatedSourceIsSuspect() {
+    func testASimulatedSourceIsSuspectOnceItLasts() {
         let m = GPSIntegrityMonitor()
-        let sim = m.ingest(fix(dt: 0, speedMps: 50, simulated: true))
-        XCTAssertEqual(sim.state, .suspect)
-        XCTAssertEqual(sim.reasons, [.simulatedSource])
+        XCTAssertEqual(m.ingest(fix(dt: 0, speedMps: 50, simulated: true)).state, .degraded)
+        for s in 1...10 { m.ingest(fix(dt: Double(s), metresNorth: Double(s) * 50, speedMps: 50, simulated: true)) }
+        XCTAssertEqual(m.assessment.state, .suspect)
+        XCTAssertEqual(m.assessment.reasons, [.simulatedSource])
     }
 
     /// A backgrounded app resuming produces a big position delta over a big time gap. That is a gap,
@@ -231,17 +206,15 @@ final class GPSIntegrityTests: XCTestCase {
         XCTAssertEqual(stale.state, .nominal, "a cached out-of-order fix must not be diffed as motion")
     }
 
-    // MARK: - Suspect latch
+    // MARK: - How long a doubt lasts
 
-    func testSuspectIsLatchedThenClears() {
+    func testADoubtLastsTenSecondsSoTheColourDoesNotFlicker() {
         let m = GPSIntegrityMonitor()
         m.ingest(fix(dt: 0, metresNorth: 0, speedMps: 30))
-        XCTAssertEqual(m.ingest(fix(dt: 1, metresNorth: 400, speedMps: 30)).state, .suspect)
-        // A spoof that settles into a smooth false track would otherwise clear itself one fix later.
-        XCTAssertEqual(m.ingest(fix(dt: 2, metresNorth: 430, speedMps: 30)).state, .suspect,
-                       "suspect must hold, not blink off on the next consistent fix")
-        XCTAssertEqual(m.ingest(fix(dt: 120, metresNorth: 430, speedMps: 0)).state, .nominal,
-                       "the latch must expire so it can't stick for the rest of the flight")
+        XCTAssertEqual(m.ingest(fix(dt: 1, metresNorth: 400, speedMps: 30)).state, .degraded)
+        XCTAssertEqual(m.ingest(fix(dt: 2, metresNorth: 430, speedMps: 30)).state, .degraded)
+        for s in 3...11 { m.ingest(fix(dt: Double(s), metresNorth: 370 + Double(s) * 30, speedMps: 30)) }
+        XCTAssertEqual(m.assessment.state, .nominal)
     }
 
     // MARK: - Course / speed usability
@@ -264,20 +237,18 @@ final class GPSIntegrityTests: XCTestCase {
         XCTAssertFalse(a.speedUsable)
     }
 
-    func testUnreliableStateMakesCourseAndSpeedUnusable() {
+    func testAPoorPositionKeepsItsCourseSpeedAndClimb() {
         let m = GPSIntegrityMonitor()
-        // Three to reach `.unreliable` — and the first two are the point of the confirmation run:
-        // course and speed stay usable through a momentary dip, so track-up and the wind correction
-        // do not drop out every time the receiver blinks.
-        let dip = m.ingest(fix(dt: 0, accuracy: 400, speedMps: 50))
-        XCTAssertTrue(dip.courseUsable, "a single bad reading must not disable track-up")
-        XCTAssertTrue(dip.speedUsable)
-        m.ingest(fix(dt: 1, accuracy: 400, speedMps: 50))
-        let blown = m.ingest(fix(dt: 2, accuracy: 400, speedMps: 50))
-        XCTAssertEqual(blown.state, .unreliable)
-        XCTAssertFalse(blown.courseUsable)
-        XCTAssertFalse(blown.speedUsable)
-        XCTAssertNil(blown.verticalSpeedFpm)
+        // They are judged by their own accuracy. A wide position often comes with a good speed.
+        for s in 0...4 { m.ingest(fix(dt: Double(s), metresNorth: Double(s) * 50, accuracy: 400, speedMps: 50, altitudeM: 900)) }
+        XCTAssertEqual(m.assessment.state, .unreliable)
+        XCTAssertTrue(m.assessment.courseUsable)
+        XCTAssertTrue(m.assessment.speedUsable)
+        XCTAssertNotNil(m.assessment.verticalSpeedFpm)
+        let late = m.tick(now: t0.addingTimeInterval(20))
+        XCTAssertFalse(late.courseUsable, "once the fixes stop they are about the past")
+        XCTAssertFalse(late.speedUsable)
+        XCTAssertNil(late.verticalSpeedFpm)
     }
 
     // MARK: - Derived VSI
@@ -348,10 +319,10 @@ final class GPSIntegrityTests: XCTestCase {
 
     func testReasonTextIsWorstFirst() {
         let m = GPSIntegrityMonitor()
-        m.ingest(fix(dt: 0, metresNorth: 0, accuracy: 45, speedMps: 30))
-        let both = m.ingest(fix(dt: 1, metresNorth: 300, accuracy: 45, speedMps: 30))
-        XCTAssertEqual(both.reasons, [.positionJump, .accuracyDegraded])
-        XCTAssertEqual(both.reasons.first, .positionJump, "the worst reason leads the banner")
-        XCTAssertTrue(both.reasonText.hasPrefix("position jump"))
+        for s in 0...2 { m.ingest(fix(dt: Double(s), accuracy: 45, speedMps: 0)) }
+        for s in 3...5 { m.ingest(fix(dt: Double(s), accuracy: 250, speedMps: 0)) }
+        let both = m.ingest(fix(dt: 6, metresNorth: 2_000, accuracy: 250, speedMps: 0))
+        XCTAssertEqual(both.reasons.first, .accuracyUnusable, "the worst reason leads")
+        XCTAssertTrue(both.reasons.contains(.positionJump))
     }
 }

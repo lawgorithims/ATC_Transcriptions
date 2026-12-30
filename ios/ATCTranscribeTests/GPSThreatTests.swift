@@ -32,9 +32,7 @@ final class GPSThreatTests: XCTestCase {
     /// An integrity verdict as the monitor would have published it.
     private func integrity(_ state: GPSIntegrityState, _ reasons: [GPSIntegrityReason],
                            accuracy: Double?) -> GPSIntegrityAssessment {
-        // Lost in flight: without that no loss is called jamming (see GPSJammingFalseAlarmTests).
-        GPSIntegrityAssessment(state: state, reasons: reasons, at: t0, horizontalAccuracyM: accuracy,
-                               isLossInFlight: true)
+        GPSIntegrityAssessment(state: state, reasons: reasons, at: t0, horizontalAccuracyM: accuracy)
     }
 
     /// A device fix, for the end-to-end cases that drive a real `GPSIntegrityMonitor`.
@@ -51,7 +49,7 @@ final class GPSThreatTests: XCTestCase {
                           hdop: Double? = nil, sats: Int? = nil) -> GPSThreatAssessment {
         let dop = pdop.map { sky(pdop: $0, hdop: hdop ?? $0 / 1.6) }
         return GPSThreatClassifier.classify(integrity: integrity, predictedDOP: dop,
-                                            satellitesAboveMask: sats, now: t0)
+                                            satellitesAboveMask: sats, isLongLoss: true, now: t0)
     }
 
     // MARK: - The threat ladder
@@ -127,7 +125,7 @@ final class GPSThreatTests: XCTestCase {
         XCTAssertEqual(a.threat, .spoofing)
         XCTAssertEqual(a.reasons, [.velocityDisagreesWithPosition, .confidentButInconsistent])
         XCTAssertEqual(a.confidence, .medium, "one kinematic tell is a strong hint, not a proof")
-        XCTAssertTrue(a.warrantsAlert)
+        XCTAssertTrue(a.threat.isInterference)
     }
 
     func testSimulatedSourceIsSpoofingAtHighConfidence() {
@@ -281,7 +279,7 @@ final class GPSThreatTests: XCTestCase {
                                                            config: cfg), .poor)
         let a = GPSThreatClassifier.classify(integrity: integrity(.unreliable, [.accuracyUnusable],
                                                                   accuracy: 200),
-                                             predictedDOP: broken, satellitesAboveMask: 11, now: t0)
+                                             predictedDOP: broken, satellitesAboveMask: 11, isLongLoss: true, now: t0)
         XCTAssertEqual(a.threat, .degraded)
     }
 
@@ -293,7 +291,7 @@ final class GPSThreatTests: XCTestCase {
         XCTAssertTrue(a.reasons.isEmpty)
         XCTAssertEqual(a.confidence, .high)
         XCTAssertEqual(a.advisory, GPSThreatClassifier.nominalAdvisory)
-        XCTAssertFalse(a.warrantsAlert)
+        XCTAssertFalse(a.threat.isInterference)
     }
 
     /// Never having had a fix is not the same as having lost one — and silence is not evidence of health,
@@ -359,10 +357,10 @@ final class GPSThreatTests: XCTestCase {
                        "each verdict needs its own headline")
     }
 
-    func testSpoofingAdvisoryForbidsNavigatingByGPS() {
+    func testSpoofingAdvisoryIsHedgedAndSaysWhatToCheck() {
         let a = classify(integrity(.suspect, [.positionJump], accuracy: 5), pdop: 1.8, hdop: 1.0, sats: 11)
-        XCTAssertTrue(a.advisory.contains("Do not navigate by GPS"))
-        XCTAssertTrue(a.advisory.contains("ATC"), "a spoof is worth a report")
+        XCTAssertTrue(a.advisory.contains("may be wrong"), "hedged: the app cannot prove it")
+        XCTAssertTrue(a.advisory.contains("VOR"), "and it says what to check against")
     }
 
     func testJammingAdvisoryTellsThePilotToUseNavaidsAndTellATC() {
@@ -381,7 +379,6 @@ final class GPSThreatTests: XCTestCase {
         XCTAssertFalse(a.advisory.lowercased().contains("interference"))
         XCTAssertFalse(a.advisory.lowercased().contains("spoof"))
         XCTAssertFalse(a.advisory.contains("Do not"))
-        XCTAssertTrue(a.advisory.lowercased().contains("cross-check"))
     }
 
     func testReasonTextJoinsTheEvidence() {
@@ -404,7 +401,7 @@ final class GPSThreatTests: XCTestCase {
         let integrity = m.ingest(fix(dt: 30, accuracy: 250, speedMps: 60))
         XCTAssertEqual(integrity.state, .unreliable)
         let a = GPSThreatClassifier.classify(integrity: integrity, predictedDOP: sky(pdop: 1.8, hdop: 1.0),
-                                             satellitesAboveMask: 11, now: t0)
+                                             satellitesAboveMask: 11, isLongLoss: true, now: t0)
         XCTAssertEqual(a.threat, .jamming)
         XCTAssertEqual(a.confidence, .high)
     }
@@ -413,11 +410,12 @@ final class GPSThreatTests: XCTestCase {
     /// with a 5 m accuracy, must come out as spoofing rather than sailing through as a healthy fix.
     func testPositionJumpFromTheRealMonitorClassifiesAsSpoofing() {
         let m = GPSIntegrityMonitor()
-        m.ingest(fix(dt: 0, metresNorth: 0, speedMps: 30))
-        let jumped = m.ingest(fix(dt: 1, metresNorth: 300, speedMps: 30))
-        XCTAssertEqual(jumped.state, .suspect)
+        for s in 0...70 { m.ingest(fix(dt: Double(s), metresNorth: Double(s) * 30, speedMps: 30)) }
+        for s in 71...110 { m.ingest(fix(dt: Double(s), metresNorth: 3_000 + Double(s) * 30, speedMps: 30)) }
+        let jumped = m.assessment
+        XCTAssertEqual(jumped.state, .suspect, "it stepped 3 km and stayed there")
         let a = GPSThreatClassifier.classify(integrity: jumped, predictedDOP: sky(pdop: 1.8, hdop: 1.0),
-                                             satellitesAboveMask: 11, now: t0.addingTimeInterval(1))
+                                             satellitesAboveMask: 11, isLongLoss: true, now: t0.addingTimeInterval(1))
         XCTAssertEqual(a.threat, .spoofing)
         XCTAssertTrue(a.reasons.contains(.velocityDisagreesWithPosition))
         XCTAssertTrue(a.reasons.contains(.confidentButInconsistent),
@@ -431,9 +429,9 @@ final class GPSThreatTests: XCTestCase {
         m.ingest(fix(dt: 0, metresNorth: 0, speedMps: 100))
         let ok = m.ingest(fix(dt: 1, metresNorth: 100, speedMps: 100))
         let a = GPSThreatClassifier.classify(integrity: ok, predictedDOP: sky(pdop: 1.8, hdop: 1.0),
-                                             satellitesAboveMask: 11, now: t0.addingTimeInterval(1))
+                                             satellitesAboveMask: 11, isLongLoss: true, now: t0.addingTimeInterval(1))
         XCTAssertEqual(a.threat, .none)
-        XCTAssertFalse(a.warrantsAlert)
+        XCTAssertFalse(a.threat.isInterference)
     }
 }
 
@@ -453,7 +451,6 @@ final class GPSThreatFalsePositiveTests: XCTestCase {
         a.reasons = reasons
         a.horizontalAccuracyM = accuracy
         a.at = now
-        a.isLossInFlight = true          // the case most likely to be called jamming
         return a
     }
 
@@ -466,15 +463,15 @@ final class GPSThreatFalsePositiveTests: XCTestCase {
     /// ceiling (HDOP 1.0 x 8 x 3 = 24 m) sat below the monitor's own 30 m caution line.
     func testOrdinaryThirtyMetreAccuracyIsNotJamming() {
         let a = GPSThreatClassifier.classify(integrity: integrity(accuracy: 31, reasons: [.accuracyDegraded]),
-                                             predictedDOP: goodSky(), satellitesAboveMask: 11, now: now)
+                                             predictedDOP: goodSky(), satellitesAboveMask: 11, isLongLoss: true, now: now)
         XCTAssertNotEqual(a.threat, .jamming, "31 m under an open sky is ordinary, not interference")
-        XCTAssertFalse(a.warrantsAlert)
+        XCTAssertFalse(a.threat.isInterference)
     }
 
     /// The quantised 65 m an iPhone commonly reports outdoors — same story, louder.
     func testQuantisedSixtyFiveMetreAccuracyIsNotJamming() {
         let a = GPSThreatClassifier.classify(integrity: integrity(accuracy: 65, reasons: [.accuracyDegraded]),
-                                             predictedDOP: goodSky(), satellitesAboveMask: 10, now: now)
+                                             predictedDOP: goodSky(), satellitesAboveMask: 10, isLongLoss: true, now: now)
         XCTAssertNotEqual(a.threat, .jamming)
     }
 
@@ -485,7 +482,7 @@ final class GPSThreatFalsePositiveTests: XCTestCase {
         let a = GPSThreatClassifier.classify(integrity: integrity(accuracy: 250,
                                                                   reasons: [.accuracyUnusable],
                                                                   state: .unreliable),
-                                             predictedDOP: goodSky(), satellitesAboveMask: 11, now: now)
+                                             predictedDOP: goodSky(), satellitesAboveMask: 11, isLongLoss: true, now: now)
         XCTAssertEqual(a.threat, .jamming, "250 m under an 11-satellite PDOP-1.8 sky is not geometry")
         XCTAssertFalse(a.advisory.isEmpty)
     }
@@ -494,7 +491,7 @@ final class GPSThreatFalsePositiveTests: XCTestCase {
     /// through the "geometry does not explain it" branch and produced a jamming verdict out of nothing.
     func testMissingAccuracyIsNotEvidenceOfJamming() {
         let a = GPSThreatClassifier.classify(integrity: integrity(accuracy: nil, reasons: [.accuracyDegraded]),
-                                             predictedDOP: goodSky(), satellitesAboveMask: 11, now: now)
+                                             predictedDOP: goodSky(), satellitesAboveMask: 11, isLongLoss: true, now: now)
         XCTAssertNotEqual(a.threat, .jamming, "absent data cannot be an accusation")
     }
 
@@ -503,7 +500,7 @@ final class GPSThreatFalsePositiveTests: XCTestCase {
     func testSpoofingStillWinsAtGoodAccuracy() {
         let a = GPSThreatClassifier.classify(integrity: integrity(accuracy: 4, reasons: [.positionJump],
                                                                   state: .suspect),
-                                             predictedDOP: goodSky(), satellitesAboveMask: 11, now: now)
+                                             predictedDOP: goodSky(), satellitesAboveMask: 11, isLongLoss: true, now: now)
         XCTAssertEqual(a.threat, .spoofing, "a confident wrong position is the spoofing signature")
     }
 }
@@ -568,9 +565,9 @@ final class GPSThreatStaleGeometryTests: XCTestCase {
 
     private func blownAccuracyGoodSky(dop: PredictedDOP?, sats: Int?) -> GPSThreatAssessment {
         let integ = GPSIntegrityAssessment(state: .unreliable, reasons: [.accuracyUnusable],
-                                           at: now, horizontalAccuracyM: 200, isLossInFlight: true)
+                                           at: now, horizontalAccuracyM: 200)
         return GPSThreatClassifier.classify(integrity: integ, predictedDOP: dop,
-                                            satellitesAboveMask: sats, now: now)
+                                            satellitesAboveMask: sats, isLongLoss: true, now: now)
     }
 
     /// With FRESH geometry, blown accuracy under a good sky is jamming (the safeguard's "on" state).

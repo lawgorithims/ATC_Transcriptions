@@ -56,8 +56,8 @@ enum WhatsNew {
                     detail: "Filing a flight plan now packs every chart along the route, in every layer your subscription includes, plus the plates. The Flight Bag shows what is packed, and a bar over the tabs tells you when something is missing. Charts stay until you remove them, and each new cycle downloads by itself on Wi-Fi, about 2.2 GB if you keep them all. Settings \u{203A} Downloads can get every US chart at once. If a chart is still missing where you are looking on the map, it downloads on any connection, including cellular."),
                 WhatsNewHighlight(
                     icon: "location.slash",
-                    title: "An old position no longer looks live",
-                    detail: "When GPS stops, or you come back to the app, your last position is no longer shown as current. The GPS bar says No signal, and the aircraft comes off the plate until a new fix arrives. The app can warn of suspected GPS jamming again, and tells you if Precise Location is off."),
+                    title: "A bad GPS signal no longer gets in the way",
+                    detail: "The app keeps using GPS when the signal is poor. The aircraft stays on the map and on the plate, in amber or red. When GPS stops, it stays where it last was, in gray with its age, and the GPS bar says how long ago. The GPS warning is now rare: only when GPS is lost for minutes in flight, or your position looks wrong. Tap Silence to stop GPS warnings for the flight, or turn them off in Settings \u{203A} General. The app also tells you if Precise Location is off."),
                 WhatsNewHighlight(
                     icon: "cloud.bolt",
                     title: "The map says when hazard data is missing or old",

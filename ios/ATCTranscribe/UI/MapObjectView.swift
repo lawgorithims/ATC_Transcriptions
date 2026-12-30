@@ -1210,6 +1210,9 @@ struct MapObjectView: View {
             } else {
                 Text("No warning raised").font(.dsHeadline).foregroundStyle(p.text)
                     .accessibilityIdentifier("storm-card-quiet")
+                if let old = model.lastPositionNote() {
+                    Text("\(old). Checked from there.").font(.dsLabel).foregroundStyle(p.warn)
+                }
                 Text("Your projected track over the next \(Int(ConvectiveAlert.lookAheadMin)) minutes stays more than \(Int(ConvectiveAlert.avoidNm)) NM clear of this cell, or clears its top by the margin AIM 7-1-28 asks for. It is drawn because it is close enough to matter if the track changes — yours or its own.")
                     .font(.dsLabel).foregroundStyle(p.textDim)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1246,7 +1249,7 @@ struct MapObjectView: View {
     /// what it is measured from when that is no longer where the aircraft is.
     @ViewBuilder private func bearingRow(_ c: Coord) -> some View {
         if let own = model.presentPosition {
-            let old = !model.stratuxOwnshipTrusted && model.gpsIntegrity.isFixStale
+            let old = model.presentPositionIsOld
             KV(old ? "From last GPS position" : "From you", String(format: "%03.0f°T · %.0f nm", Geo.bearing(own, c), Geo.nmBetween(own, c)))
         }
     }

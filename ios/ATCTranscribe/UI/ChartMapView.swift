@@ -1086,6 +1086,8 @@ struct ChartMapView: UIViewRepresentable {
     var ownshipAccuracyM: Double? = nil
     /// Integrity of the fix behind the symbol — tints ownship and its ring.
     var ownshipIntegrity: GPSIntegrityState = .unknown
+    /// "2 min": the position is the last known one, this old. Drawn as a grey outline.
+    var ownshipOldAge: String? = nil
     let onVisibleRegion: (MKMapRect) -> Void
     let onTapObjects: ([IdentifiedObject]) -> Void   // tap / long-press → ranked objects there (empty = nothing)
     let focus: Coord?                                // recenter here when it changes (search result)
@@ -1390,7 +1392,8 @@ struct ChartMapView: UIViewRepresentable {
         }
 
         c.syncDynamic(mv, aircraft: model.aircraft, ownship: ownship, ownshipCourse: ownshipCourse,
-                      accuracyM: ownshipAccuracyM, integrity: ownshipIntegrity)
+                      accuracyM: ownshipAccuracyM, integrity: ownshipIntegrity,
+                      isOld: ownshipOldAge != nil)
         c.syncHazards(mv, events: model.showHazards ? model.hazardEvents : [])
         c.syncTFRs(mv, tfrs: model.showTFRs ? model.tfrs : [])
         // The storm layer needs no toggle of its own: `convectiveDrawCells` is already empty unless the
@@ -2165,7 +2168,7 @@ struct ChartMapView: UIViewRepresentable {
                 let v = mv.dequeueReusableAnnotationView(withIdentifier: "own") ?? MKAnnotationView(annotation: annotation, reuseIdentifier: "own")
                 o.iconStyle = .current
                 v.annotation = annotation
-                v.image = Self.ownPlane(for: o.integrity, style: o.iconStyle, directional: o.course >= 0)
+                v.image = Self.ownPlane(for: o.integrity, style: o.iconStyle, directional: o.course >= 0, isOld: o.isOld)
                 v.transform = Self.symbolTransform(track: o.course, heading: mv.camera.heading)
                 return v
             default: return nil
@@ -2178,7 +2181,8 @@ struct ChartMapView: UIViewRepresentable {
         /// removed + re-added EVERY annotation whenever any aircraft moved, so the whole field blinked
         /// each ADS-B tick. Incoming is bounded (rule 2) and de-duped by hex.
         func syncDynamic(_ mv: MKMapView, aircraft: [Aircraft], ownship: Coord?, ownshipCourse: Double? = nil,
-                         accuracyM: Double? = nil, integrity: GPSIntegrityState = .unknown) {
+                         accuracyM: Double? = nil, integrity: GPSIntegrityState = .unknown,
+                         isOld: Bool = false) {
             var incoming: [String: Aircraft] = [:]
             var order: [String] = []
             for ac in aircraft.prefix(128) {                       // bound the field (rule 2)
@@ -2226,10 +2230,10 @@ struct ChartMapView: UIViewRepresentable {
                     }
                 }
                 let style = OwnshipIconStyle.current               // re-draw only on an actual change of
-                if a.integrity != integrity || a.iconStyle != style || gainedCourse {   // tint or shape
-                    a.integrity = integrity; a.iconStyle = style
+                if a.integrity != integrity || a.iconStyle != style || a.isOld != isOld || gainedCourse {   // tint or shape
+                    a.integrity = integrity; a.iconStyle = style; a.isOld = isOld
                     if let v = mv.view(for: a) {
-                        v.image = Self.ownPlane(for: integrity, style: style, directional: course >= 0)
+                        v.image = Self.ownPlane(for: integrity, style: style, directional: course >= 0, isOld: isOld)
                     }
                 }
             } else if let a = ownshipAnn { mv.removeAnnotation(a); ownshipAnn = nil }
@@ -2296,16 +2300,17 @@ struct ChartMapView: UIViewRepresentable {
         private static var ownPlaneCache: [String: UIImage] = [:]
 
         /// Ownship symbol in the pilot's chosen shape (`OwnshipIconStyle`), tinted by integrity.
-        /// `unreliable`/`suspect` are normally suppressed upstream (MapHostView refuses to pass an
-        /// untrusted coordinate at all); they map to red here so that if any caller ever does plot
-        /// one, it can never silently look trustworthy. `directional: false` (no course known yet) draws
+        /// Every state is drawn: a poor fix is orange or red, never missing. A last known position is a grey
+        /// outline, whatever its state was, so it cannot pass for a current one. `directional: false` (no course known yet) draws
         /// a plain dot: every shape points somewhere, and an unrotated one would claim a 090 heading.
         static func ownPlane(for state: GPSIntegrityState,
-                             style: OwnshipIconStyle = .current, directional: Bool = true) -> UIImage {
-            let key = "\(directional ? style.rawValue : "dot")-\(state.rawValue)"
+                             style: OwnshipIconStyle = .current, directional: Bool = true,
+                             isOld: Bool = false) -> UIImage {
+            let key = "\(directional ? style.rawValue : "dot")-\(isOld ? "old" : String(state.rawValue))"
+            let tint = isOld ? UIColor.darkGray : integrityTint(state)
             if let hit = ownPlaneCache[key] { return hit }
-            let img = directional ? style.image(fill: integrityTint(state), d: 32)
-                                  : OwnshipIconStyle.dotImage(fill: integrityTint(state), d: 32)
+            let img = directional ? style.image(fill: tint, d: 32, hollow: isOld)
+                                  : OwnshipIconStyle.dotImage(fill: tint, d: 32, hollow: isOld)
             ownPlaneCache[key] = img
             return img
         }
@@ -2386,8 +2391,9 @@ final class OwnshipAnnotation: NSObject, MKAnnotation {
     @objc dynamic var coordinate = CLLocationCoordinate2D()
     var course: Double = -1        // true course in degrees when moving, else -1 (none yet: drawn as a dot)
     /// Integrity of the fix behind this symbol — drives its tint so a degraded position can never look
-    /// like a good one. (An unreliable/suspect fix is normally not drawn at all; see MapHostView.)
+    /// like a good one.
     var integrity: GPSIntegrityState = .unknown
+    var isOld = false
     /// The shape the view was last drawn in, so a Settings change re-draws a symbol already on screen.
     var iconStyle: OwnshipIconStyle = .current
 }

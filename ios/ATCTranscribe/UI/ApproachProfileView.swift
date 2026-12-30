@@ -16,12 +16,30 @@ struct ApproachProfileView: View {
     let profile: ApproachProfile
     /// Live aircraft position in the profile, or nil when it is not on this segment.
     let position: ApproachProfile.Position?
+    var fixMark: FixMark = .good
     /// Terrain under the final segment, sampled outermost → threshold, for the shaded ground.
     let terrain: [ApproachTerrainSample]
     /// ITEM 32: "not authorised" annotations, each at the station where the limitation begins. Empty is
     /// the normal case — see `ApproachProfile.naAnnotations`, which marks one it could not
     /// check as not confirmed.
     var annotations: [ApproachProfile.NAAnnotation] = []
+
+    /// How far to believe the airplane drawn here. It is drawn either way: taking it off an approach because the
+    /// signal dipped helps nobody. But only a good fix may be shown as on the path.
+    enum FixMark: Equatable {
+        case good
+        case poor
+        case old(age: String)       // the fixes stopped: the airplane is frozen where the last one put it
+
+        var note: String? {
+            switch self {
+            case .good:         return nil
+            case .poor:         return "GPS poor. Do not fly the path from this picture."
+            case .old(let age): return "No GPS. This is where you were \(age) ago."
+            }
+        }
+        var isOld: Bool { if case .old = self { return true }; return false }
+    }
 
     private var p: Palette { model.palette }
 
@@ -177,8 +195,11 @@ struct ApproachProfileView: View {
         let px = x(pos.distanceNm, size), py = y(pos.altitudeFtMSL, size)
         Image(systemName: "airplane")
             .font(.system(size: 13, weight: .bold))
-            .foregroundStyle(deviationColor(pos))
+            .foregroundStyle(Self.color(deviationFt: profile.hasVerticalGuidance ? pos.deviationFt : nil,
+                                        mark: fixMark, p))
             .rotationEffect(.degrees(180))          // nose left→right along the direction of flight
+            .padding(4)
+            .overlay { if fixMark.isOld { Circle().stroke(p.textDim, style: StrokeStyle(lineWidth: 1.2, dash: [3, 2])) } }
             .position(x: px, y: py)
             .accessibilityHidden(true)
     }
@@ -186,9 +207,11 @@ struct ApproachProfileView: View {
     /// Green on the path, amber off it, red well off it — but ONLY where a path exists to be off.
     /// With no published guidance every altitude inside the floors is equally legal, and colouring one of
     /// them "wrong" would be inventing a target.
-    private func deviationColor(_ pos: ApproachProfile.Position) -> Color {
-        guard profile.hasVerticalGuidance, let d = pos.deviationFt else { return p.text }
-        if abs(d) <= 100 { return p.good }
+    /// Never green on a poor fix, and grey on an old one: green says "on path", and neither of them can.
+    static func color(deviationFt: Double?, mark: FixMark, _ p: Palette) -> Color {
+        if mark.isOld { return p.textDim }
+        guard let d = deviationFt else { return mark == .poor ? p.warn : p.text }
+        if abs(d) <= 100 { return mark == .poor ? p.warn : p.good }
         if abs(d) <= 300 { return p.warn }
         return p.bad
     }
@@ -209,6 +232,10 @@ struct ApproachProfileView: View {
 
     private var caption: some View {
         VStack(alignment: .leading, spacing: 2) {
+            if position != nil, let note = fixMark.note {
+                Text(note).font(.dsLabelBold).foregroundStyle(p.warn)
+                    .accessibilityIdentifier("profile-gps-note")
+            }
             if let pos = position, let dev = pos.deviationFt, profile.hasVerticalGuidance {
                 Text(String(format: "%.1f NM to threshold · %@ %d ft",
                             pos.distanceNm, dev >= 0 ? "above path" : "below path", Int(abs(dev))))
@@ -232,8 +259,7 @@ struct ApproachProfileView: View {
     /// The rate that holds the path at the current groundspeed — the number the chart's inside-cover
     /// table exists to look up.
     private var verticalSpeedAdvice: String? {
-        let merged = GPSReadout.merge(stratux: model.freshStratuxGPS, device: model.deviceLocation.fix)
-        guard let gs = merged.groundSpeedKt, gs > 30,
+        guard !fixMark.isOld, let gs = model.gpsReadout.groundSpeedKt, gs > 30,
               let fpm = profile.requiredVerticalSpeedFpm(groundSpeedKt: gs) else { return nil }
         return String(format: "%.0f kt GS → %d fpm to hold the path", gs, Int(fpm.rounded()))
     }

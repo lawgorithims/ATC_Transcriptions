@@ -6,14 +6,24 @@ struct PlateTraffic { let coord: Coord; let track: Double? }
 
 /// A PDF annotation that draws an ownship dot or a traffic chevron in PAGE space, so PDFKit pans/zooms
 /// it with the plate for free. Ownship = blue dot; traffic = orange chevron rotated to its track.
+/// How far to believe the airplane on the plate.
+enum PlateOwnshipMark: Equatable {
+    case good
+    case poor(radiusM: Double)      // amber, in a circle as wide as the fix is uncertain
+    case old                        // the fixes stopped: a grey outline where the last one was
+}
+
 final class PlateMarkerAnnotation: PDFAnnotation {
     enum Kind { case ownship, traffic }
     private let kind: Kind
     private let headingDeg: Double?
+    private let mark: PlateOwnshipMark
+    private let ringPt: CGFloat
 
-    init(pagePoint: CGPoint, kind: Kind, heading: Double?) {
-        self.kind = kind; self.headingDeg = heading
-        let r: CGFloat = 13
+    /// `ringPt`: the accuracy circle's radius on the page, 0 for none.
+    init(pagePoint: CGPoint, kind: Kind, heading: Double?, mark: PlateOwnshipMark = .good, ringPt: CGFloat = 0) {
+        self.kind = kind; self.headingDeg = heading; self.mark = mark; self.ringPt = ringPt
+        let r: CGFloat = max(13, ringPt + 2)
         super.init(bounds: CGRect(x: pagePoint.x - r, y: pagePoint.y - r, width: 2 * r, height: 2 * r),
                    forType: .stamp, withProperties: nil)
     }
@@ -21,15 +31,11 @@ final class PlateMarkerAnnotation: PDFAnnotation {
 
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
         let c = CGPoint(x: bounds.midX, y: bounds.midY)
-        let r = min(bounds.width, bounds.height) * 0.42
+        let r: CGFloat = 26 * 0.42
         context.saveGState()
         switch kind {
         case .ownship:
-            context.setFillColor(UIColor.systemBlue.cgColor)
-            context.setStrokeColor(UIColor.white.cgColor)
-            context.setLineWidth(1.6)
-            context.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
-            context.drawPath(using: .fillStroke)
+            drawOwnship(at: c, r: r, in: context)
         case .traffic:
             context.translateBy(x: c.x, y: c.y)
             // Page space is y-up (north = +y). Heading is clockwise-from-north → rotate by -heading.
@@ -48,6 +54,28 @@ final class PlateMarkerAnnotation: PDFAnnotation {
         }
         context.restoreGState()
     }
+
+    private func drawOwnship(at c: CGPoint, r: CGFloat, in context: CGContext) {
+        let dot = CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)
+        if mark == .old {
+            context.setLineWidth(4.5); context.setStrokeColor(UIColor.white.cgColor)
+            context.strokeEllipse(in: dot)
+            context.setLineWidth(2.2); context.setStrokeColor(UIColor.darkGray.cgColor)
+            context.strokeEllipse(in: dot)
+            return
+        }
+        let color: UIColor = mark == .good ? .systemBlue : .systemOrange
+        if ringPt > r {
+            let ring = CGRect(x: c.x - ringPt, y: c.y - ringPt, width: 2 * ringPt, height: 2 * ringPt)
+            context.setFillColor(color.withAlphaComponent(0.12).cgColor); context.fillEllipse(in: ring)
+            context.setStrokeColor(color.cgColor); context.setLineWidth(1.2); context.strokeEllipse(in: ring)
+        }
+        context.setFillColor(color.cgColor)
+        context.setStrokeColor(UIColor.white.cgColor)
+        context.setLineWidth(1.6)
+        context.addEllipse(in: dot)
+        context.drawPath(using: .fillStroke)
+    }
 }
 
 /// Renders a PDF (an FAA terminal-procedure plate) with PDFKit — pinch-zoom, scroll, native. When a
@@ -56,6 +84,7 @@ struct PDFKitView: UIViewRepresentable {
     let url: URL
     var georef: PlateGeorefEntry? = nil
     var ownship: Coord? = nil
+    var ownshipMark: PlateOwnshipMark = .good
     var traffic: [PlateTraffic] = []
     var showTraffic: Bool = false
 
@@ -121,7 +150,11 @@ struct PDFKitView: UIViewRepresentable {
         guard active, let g = georef else { return }
         let size = page.bounds(for: .mediaBox).size
         if let own = ownship, let pt = g.pagePoint(lat: own.lat, lon: own.lon, pageSize: size) {
-            let a = PlateMarkerAnnotation(pagePoint: pt, kind: .ownship, heading: nil)
+            var ring: CGFloat = 0
+            if case .poor(let m) = ownshipMark, m.isFinite, g.widthMeters > 0 {
+                ring = min(CGFloat(max(m, 0) / g.widthMeters) * size.width, size.width)
+            }
+            let a = PlateMarkerAnnotation(pagePoint: pt, kind: .ownship, heading: nil, mark: ownshipMark, ringPt: ring)
             page.addAnnotation(a); co.markers.append(a)
         }
         var drawn = 0
@@ -136,7 +169,7 @@ struct PDFKitView: UIViewRepresentable {
         guard active else { return "off" }
         func r(_ d: Double) -> Int { Int((d * 5000).rounded()) }   // ~0.0002° buckets
         var s = "on|"
-        if let o = ownship { s += "\(r(o.lat)),\(r(o.lon))" }
+        if let o = ownship { s += "\(r(o.lat)),\(r(o.lon)),\(ownshipMark)" }
         s += "|"
         for t in traffic.prefix(200) { s += "\(r(t.coord.lat)),\(r(t.coord.lon));" }
         return s
@@ -289,21 +322,25 @@ struct PlateViewer: View {
     private var trafficMarkers: [PlateTraffic] {
         model.aircraft.compactMap { ac in ac.coordinate.map { PlateTraffic(coord: $0, track: ac.trackDeg) } }
     }
-    /// Ownship position: a fixed AND fresh Stratux fix wins (the gate the map uses), else the
-    /// device's own GPS — so a Stratux-less iPad still shows the pilot on a georeferenced plate.
-    /// `trustedCoord`, not `coord`: an approach plate is the most dangerous place in the app to draw a
-    /// position that can't be trusted, so an unreliable / suspect fix hides ownship rather than plotting
-    /// it (the "waiting for GPS" caption below then explains the absence).
-    private var ownshipCoord: Coord? {
-        model.trustedStratuxOwnship ?? deviceLocation.trustedCoord
+    /// Ownship: the same point the map draws, in every GPS state.
+    ///
+    /// ⚠️ IT USED TO COME OFF THE PLATE WHEN THE FIX WAS POOR, so the airplane vanished in the middle of an
+    /// approach. It stays now, and `ownshipMark` says how far to believe it: amber with a circle of its own
+    /// uncertainty when poor, a grey outline with its age when GPS has stopped.
+    private var ownshipCoord: Coord? { model.presentPosition }
+
+    private var ownshipMark: PlateOwnshipMark {
+        if model.presentPositionIsOld { return .old }
+        if model.stratuxOwnshipTrusted || model.gpsIntegrity.isTrustedForGuidance { return .good }
+        return .poor(radiusM: model.gpsIntegrity.horizontalAccuracyM ?? 0)
     }
 
     /// The page with its markers. On a clock because a Stratux fix goes stale by age alone: a dropped
-    /// link publishes nothing, and nothing else would take the airplane off the plate.
+    /// link publishes nothing, and nothing else would mark the airplane on the plate as old.
     private func platePage(_ url: URL) -> some View {
         TimelineView(.periodic(from: .now, by: 2)) { _ in
             PDFKitView(url: url, georef: georef,
-                       ownship: showOverlay ? ownshipCoord : nil,
+                       ownship: showOverlay ? ownshipCoord : nil, ownshipMark: ownshipMark,
                        traffic: showOverlay ? trafficMarkers : [],
                        showTraffic: showOverlay)
                 .ignoresSafeArea(edges: .bottom)
@@ -493,7 +530,14 @@ struct PlateViewer: View {
     /// honest caveat (georef is a reference aid; own position needs a Stratux/GPS fix).
     private var trafficLegend: some View {
         HStack(spacing: 12) {
-            Label("You", systemImage: "circle.fill").foregroundStyle(.blue)
+            switch ownshipMark {
+            case .good: Label("You", systemImage: "circle.fill").foregroundStyle(.blue)
+            case .poor(let m):
+                Label("You, GPS poor ±\(Int(min(max(m, 0), 1e6).rounded())) m", systemImage: "circle.fill")
+                    .foregroundStyle(.orange)
+            case .old:
+                Label("Last GPS \(model.gpsLastKnownAge ?? "") ago", systemImage: "circle").foregroundStyle(palette.text)
+            }
             Label("Traffic", systemImage: "triangle.fill").foregroundStyle(.orange)
             if ownshipCoord == nil { Text("· waiting for GPS").foregroundStyle(palette.textDim) }
         }

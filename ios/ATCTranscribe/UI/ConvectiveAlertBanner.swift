@@ -17,6 +17,8 @@ import SwiftUI
 struct ConvectiveAlertBanner: View {
     let threats: [ConvectiveThreat]
     let palette: Palette
+    /// "Last GPS position 2 min ago": the warning is worked out from there, not from here.
+    var positionNote: String? = nil
     let onDismiss: () -> Void
 
     private var lead: ConvectiveThreat? { threats.first }
@@ -46,6 +48,10 @@ struct ConvectiveAlertBanner: View {
                     Text(headline)
                         .font(.dsHeadline).foregroundStyle(palette.text).lineLimit(1)
                         .accessibilityIdentifier("convective-headline")
+                    if let positionNote {
+                        Text(positionNote).font(.dsLabelS).foregroundStyle(palette.warn).lineLimit(1)
+                            .accessibilityIdentifier("convective-old-position")
+                    }
                     // ⚠️ THREE LINES, NOT TWO, SINCE THE CLEARANCE RULE CAN ADD A CLAUSE. The detail is
                     // truncated from the END, and the end is where the age and the drift allowance sit —
                     // the two facts that say how much of the rest to believe. "AIM wants 9,300 ft (93 kt
@@ -73,7 +79,7 @@ struct ConvectiveAlertBanner: View {
             .background(palette.surface)
             .overlay(alignment: .bottom) { Rectangle().fill(tint.opacity(0.5)).frame(height: 1) }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(headline). \(ConvectiveAlertText.detail(lead))")
+            .accessibilityLabel("\(headline). \(positionNote.map { $0 + ". " } ?? "")\(ConvectiveAlertText.detail(lead))")
             .accessibilityIdentifier("convective-banner")
         }
     }
@@ -86,7 +92,8 @@ struct ConvectiveAlertStrip: View {
 
     var body: some View {
         if !model.convectiveThreats.isEmpty {
-            ConvectiveAlertBanner(threats: model.convectiveThreats, palette: model.palette) {
+            ConvectiveAlertBanner(threats: model.convectiveThreats, palette: model.palette,
+                                  positionNote: model.lastPositionNote()) {
                 model.dismissConvectiveAlert()
             }
         }

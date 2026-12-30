@@ -69,7 +69,6 @@ final class AuditPositionTests: XCTestCase {
         XCTAssertNil(d.coord, "nothing would ever call this point stale again")
         XCTAssertNil(d.fix)
         XCTAssertNil(d.lastFix)
-        XCTAssertNil(d.trustedCoord)
     }
 
     func testALocationCachedFromBeforeIsNotAPosition() {
@@ -102,13 +101,12 @@ final class AuditPositionTests: XCTestCase {
         let d = DeviceLocation()
         deliver(location(), to: d)
         d.checkStaleness(now: Date().addingTimeInterval(12))
-        XCTAssertNotNil(d.coord, "the map keeps drawing the airplane, marked")
-        XCTAssertNil(d.trustedCoord, "a plate must not")
+        XCTAssertNotNil(d.coord, "the map and the plate keep drawing the airplane, marked")
         XCTAssertFalse(d.integrity.isTrustedForGuidance)
         let r = GPSReadout.merge(stratux: nil, device: d.fix)
         XCTAssertEqual(r.source, .none)
         XCTAssertNil(r.altitudeFtMSL)
-        XCTAssertEqual(GPSBottomBar.signalWord(r.fixQuality), "No signal")
+        XCTAssertEqual(GPSStatusText.word(r, state: .degraded, isApproximate: false, now: Date()), "No GPS")
         XCTAssertNotNil(d.lastFix)
     }
 
@@ -117,7 +115,7 @@ final class AuditPositionTests: XCTestCase {
         deliver(location(speed: 0), to: d)
         d.checkStaleness(now: Date().addingTimeInterval(3600))
         XCTAssertNotNil(d.fix)
-        XCTAssertNotNil(d.trustedCoord, "an hour on the ramp is not a lost signal")
+        XCTAssertTrue(d.integrity.isTrustedForGuidance, "an hour on the ramp is not a lost signal")
     }
 
     /// Braking to a stop moves less than 15 m, so the last fix published must not keep the taxi speed.
@@ -237,14 +235,15 @@ final class AuditPositionTests: XCTestCase {
     func testALostSignalIsNotBlamedOnTheAltitude() {
         let m = AppModel()
         deliver(location(), to: m.deviceLocation)
-        XCTAssertNotNil(m.livePosition)
+        XCTAssertEqual(m.glideSituation()?.isReachKnown, true)
         m.deviceLocation.checkStaleness(now: Date().addingTimeInterval(12))
         XCTAssertNotNil(m.presentPosition, "the map keeps drawing the airplane")
-        XCTAssertNil(m.livePosition, "the glide bands and the ground list have nowhere to start")
+        m.gpsClock = { Date().addingTimeInterval(90) }
+        XCTAssertEqual(m.glideSituation()?.isReachKnown, false, "two miles on, a glide area would be a guess")
         let lost = LandableGroundPanelView.missingFixNotice(hasPosition: true, isOld: m.presentPositionIsOld)
         XCTAssertTrue(lost.hasPrefix("GPS signal lost"), lost)
         XCTAssertTrue(LandableGroundPanelView.missingFixNotice(hasPosition: true, isOld: false).contains("no altitude"))
-        XCTAssertTrue(LandableGroundPanelView.missingFixNotice(hasPosition: false, isOld: false).hasPrefix("No trusted"))
+        XCTAssertTrue(LandableGroundPanelView.missingFixNotice(hasPosition: false, isOld: false).hasPrefix("No GPS position"))
     }
 
     func testTheNearestAirportPanelNamesALostSignal() {
@@ -260,7 +259,7 @@ final class AuditPositionTests: XCTestCase {
         XCTAssertNotNil(m.currentBreadcrumbFix())
         m.deviceLocation.checkStaleness(now: Date().addingTimeInterval(12))
         XCTAssertTrue(m.gpsIntegrity.isFixStale)
-        XCTAssertNil(m.aglResult.reading)
+        XCTAssertTrue(m.gpsReadout.isLastKnown, "the bar labels its numbers LAST, height above ground too")
         XCTAssertNil(m.currentBreadcrumbFix(), "a gap, not an aircraft standing still")
         XCTAssertNotNil(m.gpsFix, "the predicted sky still needs a place to predict for")
     }

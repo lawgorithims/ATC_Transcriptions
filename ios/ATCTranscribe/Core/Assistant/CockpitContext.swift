@@ -185,9 +185,9 @@ extension CockpitContext {
         }
         i.position = model.presentPosition
         i.positionIsOld = model.presentPositionIsOld
-        i.positionAt = i.positionIsOld ? model.deviceLocation.lastFix?.timestamp : nil
+        i.positionAt = i.positionIsOld ? model.gpsReadout.at : nil
         if i.position != nil {
-            let r = GPSReadout.merge(stratux: model.freshStratuxGPS, device: model.deviceLocation.fix)
+            let r = i.positionIsOld ? GPSReadout.none : model.gpsReadout   // old numbers are not facts about now
             i.altitudeFtMSL = r.altitudeFtMSL
             i.groundSpeedKt = r.groundSpeedKt
             i.trackDeg = r.trackDeg
@@ -211,6 +211,7 @@ extension CockpitContext {
                     glide = "in glide, caution: " + (why == .thinMargin ? "thin arrival margin" : "terrain along the path not verified")
                 case .blocked(let nm): glide = "terrain blocks the glide path at \(fmt(nm)) NM"
                 case .outOfGlide: glide = "out of glide range"
+                case .notChecked: glide = "glide range not known, no current altitude"
                 }
                 return .init(ident: c.airport.icao.isEmpty ? c.airport.ident : c.airport.icao, name: c.airport.name,
                              distanceNm: c.distanceNm, bearingTrueDeg: c.bearingTrueDeg, glide: glide,

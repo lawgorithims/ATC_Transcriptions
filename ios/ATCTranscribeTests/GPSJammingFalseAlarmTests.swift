@@ -19,9 +19,10 @@ final class GPSJammingFalseAlarmTests: XCTestCase {
         return f
     }
 
-    private func threat(_ a: GPSIntegrityAssessment, stratux: Bool = false) -> GPSThreatAssessment {
+    /// `longLoss`: what `GPSAlertPolicy` has measured. Its own rules are in GPSAlertTraceTests.
+    private func threat(_ a: GPSIntegrityAssessment, stratux: Bool = false, longLoss: Bool = false) -> GPSThreatAssessment {
         GPSThreatClassifier.classify(integrity: a, predictedDOP: sky, satellitesAboveMask: 11,
-                                     otherReceiverHasFix: stratux, now: a.at)
+                                     otherReceiverHasFix: stratux, isLongLoss: longLoss, now: a.at)
     }
 
     /// Ten seconds at `speed` with a good fix, the last at t = 0.
@@ -47,13 +48,13 @@ final class GPSJammingFalseAlarmTests: XCTestCase {
 
     func testAccuracyLostInCruiseIsJamming() {
         let m = monitor(speed: 60)
-        XCTAssertEqual(threat(coarse(m, 1...31)).threat, .jamming)
+        XCTAssertEqual(threat(coarse(m, 1...200), longLoss: true).threat, .jamming)
     }
 
     func testFixesLostInCruiseIsJamming() {
         let m = monitor(speed: 60)
         XCTAssertNotEqual(threat(m.tick(now: t0.addingTimeInterval(12))).threat, .jamming, "late, not lost")
-        XCTAssertEqual(threat(m.tick(now: t0.addingTimeInterval(31))).threat, .jamming)
+        XCTAssertEqual(threat(m.tick(now: t0.addingTimeInterval(200)), longLoss: true).threat, .jamming)
     }
 
     // MARK: Precise Location off
@@ -70,7 +71,7 @@ final class GPSJammingFalseAlarmTests: XCTestCase {
             XCTAssertTrue(a.advisory.contains("Location Services"), "it says where the switch is")
         }
         let quiet = m.tick(now: t0.addingTimeInterval(200))
-        XCTAssertEqual(threat(quiet).threat, .degraded)
+        XCTAssertEqual(threat(quiet, longLoss: true).threat, .degraded)
     }
 
     /// Blurred by miles is not one noisy reading: it is unusable from the first fix, on a plate above all.
@@ -83,11 +84,9 @@ final class GPSJammingFalseAlarmTests: XCTestCase {
     }
 
     func testTheBannerNamesTheSetting() {
-        var a = GPSIntegrityAssessment(state: .unreliable, reasons: [.accuracyUnusable], at: t0, horizontalAccuracyM: 5_000)
-        a.isApproximate = true
-        let b = GPSIntegrityBanner(assessment: a, palette: AppTheme.cockpit.palette, threat: threat(a))
+        let b = GPSBannerContent.preciseLocationOff
         XCTAssertEqual(b.headline, "Precise Location is off")
-        XCTAssertTrue(b.detail.contains("Settings"))
+        XCTAssertTrue(b.detail(displacedM: nil).contains("Settings"))
     }
 
     /// Turning the setting off or on moves the point by miles in a moment. That is not the airplane moving.
@@ -169,8 +168,8 @@ final class GPSJammingFalseAlarmTests: XCTestCase {
     func testAWorkingStratuxBesideItIsNotJamming() {
         let m = monitor(speed: 60)
         let a = coarse(m, 1...40)
-        XCTAssertEqual(threat(a, stratux: false).threat, .jamming)
-        XCTAssertEqual(threat(a, stratux: true).threat, .degraded, "a jammer takes both")
+        XCTAssertEqual(threat(a, stratux: false, longLoss: true).threat, .jamming)
+        XCTAssertEqual(threat(a, stratux: true, longLoss: true).threat, .degraded, "a jammer takes both")
     }
 
     // MARK: spoofing
@@ -184,12 +183,12 @@ final class GPSJammingFalseAlarmTests: XCTestCase {
         XCTAssertEqual(m.ingest(f).state, .nominal)
     }
 
-    func testATeleportBetweenGoodFixesIsStillSpoofing() {
+    func testATeleportIsNotCalledSpoofingOnTheSpot() {
         let m = monitor(speed: 60)
         var f = fix(1, accuracy: 5, speed: 60)
         f.coord = Coord(lat: 33.2, lon: -97)
         XCTAssertTrue(m.ingest(f).reasons.contains(.impossibleSpeed))
-        XCTAssertEqual(threat(m.assessment).threat, .spoofing)
+        XCTAssertNotEqual(threat(m.assessment).threat, .spoofing)
     }
 }
 
@@ -208,19 +207,26 @@ final class BundledAlmanacTests: XCTestCase {
 
     private func deliver(to m: AppModel, ago: Double, speed: Double, accuracy: Double = 6) {
         m.deviceLocation.locationManager(CLLocationManager(), didUpdateLocations: [
-            CLLocation(coordinate: CLLocationCoordinate2D(latitude: 42.47, longitude: -71.29), altitude: 1500,
-                       horizontalAccuracy: accuracy, verticalAccuracy: 8, course: 90, speed: speed,
+            CLLocation(coordinate: CLLocationCoordinate2D(latitude: 42.47 - max(speed, 0) * ago / 111_320, longitude: -71.29),
+                       altitude: 1500, horizontalAccuracy: accuracy, verticalAccuracy: 8, course: 0, speed: speed,
                        timestamp: Date().addingTimeInterval(-ago))])
     }
 
-    /// With the old almanac this read "degraded" for ever.
+    /// With the old almanac this read "degraded" for ever. A minute of flight, then nothing for more than five.
     func testAFixLostInFlightIsCalledJammingWithTheBundledAlmanac() {
         let m = AppModel()
-        deliver(to: m, ago: 1, speed: 60)
+        for s in 0...60 {
+            m.gpsClock = { Date().addingTimeInterval(Double(s)) }
+            deliver(to: m, ago: -Double(s), speed: 60)
+        }
         XCTAssertEqual(m.gpsThreat.threat, .none)
-        m.deviceLocation.checkStaleness(now: Date().addingTimeInterval(40))
+        for s in stride(from: 65.0, through: 380, by: 5) {
+            m.gpsClock = { Date().addingTimeInterval(s) }
+            m.deviceLocation.checkStaleness(now: Date().addingTimeInterval(s))
+        }
         XCTAssertEqual(m.gpsThreat.geometry, .good)
         XCTAssertEqual(m.gpsThreat.threat, .jamming)
+        XCTAssertEqual(m.gpsAlert, .interference)
     }
 
     func testAnIPadOnATableIsNotJammedWithTheBundledAlmanac() {
@@ -228,25 +234,6 @@ final class BundledAlmanacTests: XCTestCase {
         for s in stride(from: 9.0, through: 1, by: -1) { deliver(to: m, ago: s, speed: -1, accuracy: 1_414) }
         XCTAssertEqual(m.gpsIntegrity.state, .unreliable)
         XCTAssertEqual(m.gpsThreat.threat, .degraded)
-        XCTAssertTrue(m.showsGPSIntegrityBanner, "it still says the position is no good")
-    }
-
-    // MARK: closing the banner
-
-    func testClosingAnEarlierBannerDoesNotHideJamming() {
-        let m = AppModel()
-        deliver(to: m, ago: 1, speed: 60)
-        m.deviceLocation.checkStaleness(now: Date().addingTimeInterval(12))
-        XCTAssertEqual(m.gpsIntegrity.state, .degraded)
-        m.dismissGPSIntegrityBanner()
-        XCTAssertFalse(m.showsGPSIntegrityBanner)
-        m.deviceLocation.checkStaleness(now: Date().addingTimeInterval(40))
-        XCTAssertEqual(m.gpsThreat.threat, .jamming)
-        XCTAssertTrue(m.showsGPSIntegrityBanner)
-        m.dismissGPSIntegrityBanner()
-        m.deviceLocation.checkStaleness(now: Date().addingTimeInterval(45))
-        XCTAssertFalse(m.showsGPSIntegrityBanner, "answered, and nothing new")
-        deliver(to: m, ago: 0, speed: 60)
-        XCTAssertNil(m.gpsThreatAcked, "recovered: the next one announces itself")
+        XCTAssertFalse(m.showsGPSIntegrityBanner, "the bar says GPS poor; that is enough")
     }
 }

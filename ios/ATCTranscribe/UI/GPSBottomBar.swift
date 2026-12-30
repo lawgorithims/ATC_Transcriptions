@@ -5,13 +5,13 @@ import SwiftUI
 /// compact row. Reads only; never a 2nd GPS session.
 struct GPSBottomBar: View {
     @EnvironmentObject var model: AppModel
-    @State private var deviceFix: DeviceFix?
     @State private var showConstraint = false
+    @State private var showStatus = false
     @State private var notSaving = false
 
     var body: some View {
         let p = model.palette
-        let r = GPSReadout.merge(stratux: model.freshStratuxGPS, device: deviceFix)
+        let r = model.gpsReadout
         return HStack(spacing: 8) {
             // Full size where it fits, then smaller, then sideways scrolling: a figure is never wrapped or cut short.
             ViewThatFits(in: .horizontal) {
@@ -30,8 +30,8 @@ struct GPSBottomBar: View {
         .frame(maxWidth: .infinity)
         .background(p.overlay)
         .overlay(alignment: .top) { Rectangle().fill(p.hairline).frame(height: DS.Stroke.hairline) }
+        .accessibilityElement(children: .contain)      // or its own name would replace the names of the boxes
         .accessibilityIdentifier("gps-bottom-bar")
-        .onReceive(model.deviceLocation.$fix) { deviceFix = $0 }
         .onReceive(model.flightRecorder.$persistFailed.removeDuplicates()) { notSaving = $0 }
     }
 
@@ -39,40 +39,52 @@ struct GPSBottomBar: View {
         HStack(spacing: spacing) {
             signalBox(r)
             altBox(r)
-            aglBox()
-            metricBox("GS", Self.intText(r.groundSpeedKt, "kt"))
-            metricBox("TRK", r.trackDeg.map { String(format: "%03.0f°", $0) } ?? "—")
+            aglBox(old: r.isLastKnown)
+            metricBox("GS", Self.intText(r.groundSpeedKt, "kt"), old: r.isLastKnown)
+            metricBox("TRK", r.trackDeg.map { String(format: "%03.0f°", $0) } ?? "—", old: r.isLastKnown)
             // Live progress down the filed route at the current ground speed (only while a route + fix + GS
             // exist). TIME REMAINING (ETE, a duration) to the next waypoint and to the destination — the
             // pilot's "how long until I'm there" — plus the clock ARRIVAL time at the destination (its local
             // time zone). ETE was the missing piece: the boxes used to show only clock times.
             if let eta = model.liveETAs {
-                let now = Date()
-                metricBox("ETE \(eta.nextIdent)", eta.nextETEText())          // time remaining to next waypoint
-                metricBox("ETE \(eta.destIdent)", eta.destETEText())          // time remaining to destination
-                metricBox("ARR \(eta.destIdent)", eta.destLocalText(now: now)) // clock arrival (destination local time)
+                let now = r.isLastKnown ? (r.at ?? Date()) : Date()      // from the fix the time was worked out from
+                metricBox("ETE \(eta.nextIdent)", eta.nextETEText(), old: r.isLastKnown)          // time remaining to next waypoint
+                metricBox("ETE \(eta.destIdent)", eta.destETEText(), old: r.isLastKnown)          // time remaining to destination
+                metricBox("ARR \(eta.destIdent)", eta.destLocalText(now: now), old: r.isLastKnown) // clock arrival (destination local time)
             }
         }
         .fixedSize()
     }
 
-    /// Signal box: the 4-bar indicator + the quality WORD (No signal / Weak / Marginal / Good) + the source.
+    /// Signal box: the 4-bar indicator, the quality in words ("Good", "GPS poor", "No GPS 2 min") and the source.
+    /// Always the truth, silenced or not. Tapping it explains, and is where alerts are turned back on.
     private func signalBox(_ r: GPSReadout) -> some View {
         let p = model.palette
-        return HStack(spacing: 7) {
+        let q = GPSStatusText.quality(r, state: model.gpsIntegrity.state)
+        return Button { showStatus = true } label: { HStack(spacing: 7) {
             HStack(alignment: .bottom, spacing: 2) {
                 ForEach(0..<4, id: \.self) { i in
                     RoundedRectangle(cornerRadius: 1)
-                        .fill(i < r.fixQuality.bars ? Self.qualityColor(r.fixQuality, p) : p.textDim.opacity(0.25))
+                        .fill(i < q.bars ? Self.qualityColor(q, p) : p.textDim.opacity(0.25))
                         .frame(width: 4, height: 6 + CGFloat(i) * 4)
                 }
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(Self.signalWord(r.fixQuality)).font(.dsLabelBold).foregroundStyle(p.text)
+                Text(GPSStatusText.word(r, state: model.gpsIntegrity.state,
+                                        isApproximate: model.gpsIntegrity.isApproximate, now: model.gpsClock()))
+                    .font(.dsLabelBold).foregroundStyle(p.text)
+                    .accessibilityIdentifier("gps-signal-word")
                 Text(sourceBadge(r.source)).font(.system(size: 9, weight: .semibold)).foregroundStyle(p.textDim).tracking(0.5)
             }
+            if !model.gpsAlertsOn {
+                Image(systemName: "bell.slash.fill").font(.system(size: 11)).foregroundStyle(p.textDim)
+                    .accessibilityLabel("GPS alerts are off")
+            }
         }
-        .modifier(BoxCell(p: p))
+        .modifier(BoxCell(p: p)) }
+        .buttonStyle(.plainHaptic)
+        .accessibilityIdentifier("gps-signal")
+        .popover(isPresented: $showStatus) { GPSStatusPopover().environmentObject(model) }
     }
 
     /// Height above the terrain grid, beside the MSL altitude it is derived from.
@@ -84,17 +96,17 @@ struct GPSBottomBar: View {
     /// the source is a max-aggregated SURFACE model — is floored to "SFC" rather than being drawn as a
     /// negative altitude, which reads as an instrument fault. See TerrainElevation for the datum rule
     /// and Tools/build_terrain_grid.py for what the grid is and is not.
-    @ViewBuilder private func aglBox() -> some View {
+    @ViewBuilder private func aglBox(old: Bool) -> some View {
         let p = model.palette
         let result = model.aglResult
         switch result {
         case .reading(let r):
             let text = r.isBelowSurfaceModel ? "SFC" : Self.intText(r.aglFt, "ft")
             VStack(alignment: .leading, spacing: 1) {
-                Text("AGL").font(.system(size: 9, weight: .semibold))
+                Text(old ? "LAST AGL" : "AGL").font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(p.textDim).tracking(0.5)
                 Text(text).font(.callout.monospaced().weight(.semibold))
-                    .foregroundStyle(r.trust == .usable ? p.text : p.textDim)
+                    .foregroundStyle(r.trust == .usable && !old ? p.text : p.textDim)
             }
             .modifier(BoxCell(p: p))
             .accessibilityIdentifier("gps-agl")
@@ -124,7 +136,7 @@ struct GPSBottomBar: View {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 3) {
                         Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 8))
-                        Text("ALT").font(.system(size: 9, weight: .semibold)).tracking(0.5)
+                        Text(r.isLastKnown ? "LAST ALT" : "ALT").font(.system(size: 9, weight: .semibold)).tracking(0.5)
                     }
                     .foregroundStyle(p.warn)
                     Text(Self.intText(r.altitudeFtMSL, "ft"))
@@ -137,7 +149,7 @@ struct GPSBottomBar: View {
             .accessibilityIdentifier("gps-alt-warning")
             .popover(isPresented: $showConstraint) { constraintDetail(w) }
         } else {
-            metricBox("ALT", Self.intText(r.altitudeFtMSL, "ft"))
+            metricBox("ALT", Self.intText(r.altitudeFtMSL, "ft"), old: r.isLastKnown)
         }
     }
 
@@ -147,6 +159,9 @@ struct GPSBottomBar: View {
             Text(w.headline).font(.headline).foregroundStyle(p.text)
             Text("\(w.fix) is published \(w.limitText).")
                 .font(.callout).foregroundStyle(p.text)
+            if let old = model.lastPositionNote() {
+                Text("\(old). This is about then, not now.").font(.callout).foregroundStyle(p.warn)
+            }
             Text("Advisory only. This compares your GPS altitude against the charted restriction — and "
                  + "charted altitudes are barometric, so the two differ with pressure and temperature. "
                  + "Your altimeter is the authority. Speed limits are shown but never checked, because "
@@ -169,26 +184,18 @@ struct GPSBottomBar: View {
         .presentationCompactAdaptation(.popover)
     }
 
-    private func metricBox(_ label: String, _ value: String) -> some View {
+    /// `old`: the number of the last fix, after the fixes stopped. Kept, dimmed, and labelled as last.
+    private func metricBox(_ label: String, _ value: String, old: Bool = false) -> some View {
         let p = model.palette
         return VStack(alignment: .leading, spacing: 1) {
-            Text(label).font(.system(size: 9, weight: .semibold)).foregroundStyle(p.textDim).tracking(0.5)
-            Text(value).font(.callout.monospaced().weight(.semibold)).foregroundStyle(p.text)
+            Text(old ? "LAST \(label)" : label).font(.system(size: 9, weight: .semibold)).foregroundStyle(p.textDim).tracking(0.5)
+            Text(value).font(.callout.monospaced().weight(.semibold)).foregroundStyle(old ? p.textDim : p.text)
         }
         .modifier(BoxCell(p: p))
     }
 
     private func sourceBadge(_ s: GPSReadout.Source) -> String {
         switch s { case .stratux: return "STRATUX"; case .device: return "DEVICE"; case .none: return "—" }
-    }
-    /// The plain-English signal word the pilot asked for, collapsing the 5 quality tiers to 4 words.
-    static func signalWord(_ q: FixQuality) -> String {
-        switch q {
-        case .none: return "No signal"
-        case .poor: return "Weak"
-        case .fair: return "Marginal"
-        case .good, .excellent: return "Good"
-        }
     }
     private static func qualityColor(_ q: FixQuality, _ p: Palette) -> Color {
         switch q { case .none: return p.textDim; case .poor, .fair: return p.warn; default: return p.good }
