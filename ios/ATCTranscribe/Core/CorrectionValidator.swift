@@ -33,6 +33,9 @@ struct CorrectionValidator {
     /// stages' grounding veto (PR #5 Deliverable 3): an LLM edit may never INTRODUCE a runway
     /// that does not exist at the airport. Nil disables the veto (no context available).
     var groundedRunways: Set<String>? = nil
+    /// Normalized (no-space) airline telephony names. An edit may respell the airline that was heard but
+    /// never swap it for another: that moves an instruction to a different aircraft.
+    var airlines: Set<String> = []
 
     /// Apply the safe subset of `edits` to `raw`, returning a transparent `Correction`.
     func validate(raw: String, edits: [CorrectionEdit], backend: String) -> Correction {
@@ -50,6 +53,7 @@ struct CorrectionValidator {
             guard spokenDigits(from) == spokenDigits(to) else { continue }  // (1a) spoken digit words too
             guard directionWords(from) == directionWords(to) else { continue }  // (1b) no left/right flips
             guard clearanceVerbs(from) == clearanceVerbs(to) else { continue }  // (1c) no land↔hold swaps
+            guard guardedWords(from) == guardedWords(to) else { continue }  // (1d) no lost "not", no thousand→hundred
             guard isAllowed(to: to, from: from) else { continue }       // (2) anti-hallucination
             guard !introducesUnknownRunway(to: to, from: from) else { continue }  // (2b) grounding veto
             guard let replaced = replaceFirst(in: tokens, from: from, to: to) else { continue }  // (3) applicable
@@ -82,6 +86,10 @@ struct CorrectionValidator {
             return phoneticSkeleton(from) == toKey
                 || SequenceMatcher(norm(from), norm(to)).ratio() >= minEditRatio
         }
+        // (c) The airline that was heard stays. After (b), because "delta" is also a letter and a
+        // spelled-out callsign is judged there.
+        let heard = airlineNames(from)
+        if !heard.isEmpty, heard != airlineNames(to) { return false }
         if allowed.contains(toKey) { return true }
         // Each word of a multi-word `to` known? (e.g. "Lone Star Approach")
         let words = to.split(separator: " ").map { normNoSpace(String($0)) }.filter { !$0.isEmpty }
@@ -226,6 +234,40 @@ struct CorrectionValidator {
             }
     }
 
+    /// The airline names in `s`, in order, trying three joined words, then two, then one ("jet blue" and
+    /// "JetBlue" are the same name).
+    private func airlineNames(_ s: String) -> [String] {
+        guard !airlines.isEmpty else { return [] }
+        let words = norm(s).split(separator: " ").prefix(64).map(String.init)
+        var out: [String] = []
+        var i = 0
+        while i < words.count {                                       // bounded: i always advances
+            let hit = [3, 2, 1].first { n in
+                i + n <= words.count && airlines.contains(words[i..<(i + n)].joined())
+            }
+            if let hit { out.append(words[i..<(i + hit)].joined()) }
+            i += hit ?? 1
+        }
+        return out
+    }
+
+    /// Words whose loss, gain or swap changes what was said although every digit and verb is still there:
+    /// "do not cross" → "cross", "three thousand" → "three hundred", "above" → "below". Protected like
+    /// the digits. The cost is that a misheard one ("tousand") stays as transcribed, which is safe.
+    static let guardedWordSet: Set<String> = [
+        "not", "no", "never", "negative", "unable", "cancel", "disregard", "dont", "cannot", "cant", "wont",
+        "hundred", "thousand", "point",
+        "above", "below", "inbound", "outbound", "increase", "reduce", "up", "down", "before", "after",
+    ]
+    private func guardedWords(_ s: String) -> [String] {
+        // "128.7" says "point" as much as "128 point 7" does, and "decimal" is the same word.
+        let spoken = s.replacingOccurrences(of: #"(?<=[0-9])\.(?=[0-9])"#, with: " point ", options: .regularExpression)
+        return norm(spoken).split(separator: " ").compactMap { w -> String? in
+            let word = w == "decimal" ? "point" : String(w)
+            return Self.guardedWordSet.contains(word) ? word : nil
+        }
+    }
+
     /// Clearance / instruction verbs are a protected semantic class: an edit may never add, remove,
     /// or swap one across classes ("cleared to LAND"→"cleared to HOLD", "HOLD short"→"CROSS",
     /// "CONTINUE"→"go around" are meaning-reversals a malicious remote fixer could otherwise slip
@@ -246,6 +288,22 @@ struct CorrectionValidator {
 }
 
 extension CorrectionValidator {
+    /// The validator every language-model backend uses, built in ONE place so a new guard cannot be set
+    /// on one backend and missed on another.
+    static func forModel(retrieved: RetrievedContext, knowledge: ATCKnowledgeBase,
+                         feedKey: String?) -> CorrectionValidator {
+        var v = CorrectionValidator(
+            allowed: allowedTerms(retrieved: retrieved, knowledge: knowledge,
+                                  freqType: frequencyType(forFeedKey: feedKey)),
+            deniedTargets: deniedTargets(from: retrieved.trafficLabels),
+            phonetic: knowledge.phoneticWordToLetter)
+        if let grounding = retrieved.snapGrounding, !grounding.airportRunways.isEmpty {
+            v.groundedRunways = runwayKeys(designators: grounding.airportRunways)
+        }
+        v.airlines = deniedTargets(from: knowledge.allTelephonyNames)      // the same no-space key
+        return v
+    }
+
     /// Build the allowed-term set from a retrieved context + the knowledge base: every term the
     /// LLM is permitted to introduce, in normalized (no-space) form, including whole-phrase keys
     /// for multi-word phraseology.

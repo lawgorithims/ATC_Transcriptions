@@ -141,16 +141,7 @@ struct RemoteLLMCorrector: LLMCorrector {
         }
 
         let edits = parsed.correctionEdits(backend: backend)
-        let allowed = CorrectionValidator.allowedTerms(retrieved: retrieved,
-                                                       knowledge: knowledge,
-                                                       freqType: frequencyType(forFeedKey: feedKey))
-        var validator = CorrectionValidator(
-            allowed: allowed,
-            deniedTargets: CorrectionValidator.deniedTargets(from: retrieved.trafficLabels),
-            phonetic: knowledge.phoneticWordToLetter)
-        if let grounding = retrieved.snapGrounding, !grounding.airportRunways.isEmpty {
-            validator.groundedRunways = CorrectionValidator.runwayKeys(designators: grounding.airportRunways)
-        }
+        let validator = CorrectionValidator.forModel(retrieved: retrieved, knowledge: knowledge, feedKey: feedKey)
         return validator.validate(raw: text, edits: edits, backend: backend)
     }
 }

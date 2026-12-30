@@ -163,19 +163,21 @@ enum ATCCommandParser {
         // transmission must never leak, even when that aircraft's callsign-start word is unknown (so the
         // aircraft count looks like 1). If ownship's clean clause can't be located, abstain.
         var scoped = tokens
+        var ownFrom = 0
         if let addressee {
             guard let (range, after) = ownshipSegment(tokens, addressee: addressee) else { return nil }
+            ownFrom = after
             // Ownship's OWN immediate instruction must open an EFB clearance. This rejects "ownship,
             // <turn / ident / roger> … OTHER aircraft cleared direct X" — where the actionable clearance
             // belongs to a later aircraft, not ownship (a wrong suggestion is worse than a miss).
             guard efbClauseOpens(tokens, from: after) else { return nil }
             scoped = Array(tokens[range])
         }
-        // A retraction/self-correction anywhere in the (scoped) transmission — "cleared direct GABBS
+        // A retraction/self-correction anywhere AFTER ownship's callsign — "cleared direct GABBS
         // disregard cleared direct DENNA", "cleared ils runway 4 correction runway 22" — makes EVERY
         // clearance class unreliable: first-match-wins would otherwise lock onto the target the
         // controller just cancelled. Abstain for all kinds (a wrong suggestion is worse than a miss).
-        guard !containsRetraction(scoped) else { return nil }
+        guard !retractedAfter(normalized, token: ownFrom) else { return nil }
         if let direct = parseDirectTo(scoped, fixes: grounding.fixes, airports: grounding.airports) { return direct }
         if let approach = parseApproach(scoped, runways: grounding.approachRunways) { return approach }
         if let sid = parseProcedure(scoped, idents: grounding.sids, keyword: "departure", kind: .loadSID) { return sid }
@@ -427,6 +429,25 @@ enum ATCCommandParser {
         let bound = min(tokens.count, maxTokens)
         assert(bound <= maxTokens, "retraction scan over an oversized token list")
         for i in 0..<bound where retractionTokens.contains(tokens[i]) { return true }   // bounded by maxTokens
+        return false
+    }
+
+    /// True when a word from `token` to the END of the transmission takes the clearance back.
+    ///
+    /// ⚠️ NOT LIMITED TO OWNSHIP'S CLAUSE. The clause stops after 8 words, at the second opener and at the
+    /// next callsign, and "disregard" is said last: "cleared direct BOSOX climb and maintain five thousand
+    /// disregard" still offered BOSOX. Nor to the token cap, for the same reason. It can lose a good
+    /// clearance when a LATER aircraft is told to disregard; that is the safe direction.
+    ///
+    /// "negative" and "unable" count here. "not", "no" and "longer" do not: "climb via the blazzer 6
+    /// departure the camron 4 departure is not in use" is a correct clearance (see `cleanAround`).
+    static func retractedAfter(_ normalized: String, token from: Int) -> Bool {
+        guard from >= 0 else { return true }
+        let words = normalized.prefix(maxChars).split(separator: " ", omittingEmptySubsequences: true)
+        for w in words.dropFirst(from) {                             // bounded by maxChars
+            let t = String(w)
+            if retractionTokens.contains(t) || t == "negative" || t == "unable" { return true }
+        }
         return false
     }
 
