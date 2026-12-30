@@ -263,6 +263,10 @@ final class ChartCapabilityTests: XCTestCase {
     /// them. The remote subdirectories come from that script's `FAMILIES` table.
     func testEachPublishedFamilyMapsToItsTier() {
         XCTAssertEqual(entry("sectional/New_York_SEC.mbtiles").capability, .vfrCharts)
+        // The form the server has published since cycle 12-24-2026.
+        XCTAssertEqual(entry("c/12-24-2026/sectional/New_York_SEC.mbtiles").capability, .vfrCharts)
+        XCTAssertEqual(entry("c/12-24-2026/ifr/ENR_L25.mbtiles").capability, .ifrLowCharts)
+        XCTAssertEqual(entry("c/12-24-2026/ifrhigh/ENR_H12.mbtiles").capability, .ifrHighCharts)
         XCTAssertEqual(entry("ifr/ENR_L25.mbtiles").capability, .ifrLowCharts)
         XCTAssertEqual(entry("ifrhigh/ENR_H06.mbtiles").capability, .ifrHighCharts)
     }

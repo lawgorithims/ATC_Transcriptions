@@ -289,7 +289,7 @@ final class FAAChartFallbackTests: XCTestCase {
     }
 
     @MainActor func testCancellingABuildStopsItsTransferButNotEveryoneElses() async throws {
-        let q = NetworkActivity.shared
+        let q = NetworkActivity()          // its own queue: the app's is busy with real traffic
         for ends in [true, false] {
             let label = "cancel-\(UUID())"
             let t = Task { try await q.run(label, category: .other, endsWithCaller: ends) { try await Task.sleep(nanoseconds: 1_500_000_000) } }
@@ -312,8 +312,8 @@ final class FAAChartFallbackTests: XCTestCase {
 
     /// Runs on the main actor, so without the check in `waitForTurn` this never returns.
     @MainActor func testAnAlreadyCancelledCallerDoesNotSpinTheQueue() async {
-        let q = NetworkActivity.shared
-        q.setPaused(.other, true); defer { q.setPaused(.other, false) }
+        let q = NetworkActivity()          // its own queue: the app's is busy with real traffic
+        q.setPaused(.other, true)
         let t = Task { @MainActor in
             withUnsafeCurrentTask { $0?.cancel() }
             return try await q.run("spin-\(UUID())", category: .other) { 1 }

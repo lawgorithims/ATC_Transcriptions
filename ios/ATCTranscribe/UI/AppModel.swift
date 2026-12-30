@@ -4468,7 +4468,9 @@ final class AppModel: ObservableObject {
         // and SUA features that could not be reported stale because nothing dated them.
         NavDatabase.primeAirspaceProvenance()
         sources.append(("Airspace", NavDatabase.airspaceProvenance))
-        staleDataSummary = StaleDataSummary.make(sources: sources, asOf: now)
+        // Only when it changed: this now runs as chart packs land, and assigning redraws every screen that watches the model.
+        let summary = StaleDataSummary.make(sources: sources, asOf: now)
+        if summary != staleDataSummary { staleDataSummary = summary }
     }
 
     /// Published altitude restriction on the leg being flown, when the aircraft is outside it by more

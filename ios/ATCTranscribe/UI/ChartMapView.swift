@@ -414,6 +414,9 @@ struct ChartCatalog: Decodable {
         /// assert means a new family added to `publish_packs.py` without a line here fails in debug
         /// and in the test suite rather than shipping either way.
         var capability: Capability {
+            // `publish_packs.py` hosts each cycle under `c/<cycle>/`; older lists, and this device's own, do not.
+            let parts = path.split(separator: "/", maxSplits: 2, omittingEmptySubsequences: false)
+            let path = parts.count == 3 && parts[0] == "c" ? String(parts[2]) : self.path
             if path.hasPrefix("sectional/") { return .vfrCharts }
             if path.hasPrefix("ifrhigh/")   { return .ifrHighCharts }   // before "ifr/" — it is a prefix of it
             if path.hasPrefix("ifr/")       { return .ifrLowCharts }
