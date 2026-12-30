@@ -335,15 +335,15 @@ final class RadarCellFinderTests: XCTestCase {
                                                  previous: base, previousAt: noon))
     }
 
-    /// Two windows with different geometry cannot be correlated: a shift in grid cells would mean
-    /// something different in each, and the recovered vector would be meaningless. This is the case
-    /// that arises in flight, when the aircraft has moved far enough to re-centre the window.
+    /// Two windows that share too little ground, or whose cells differ in size, cannot be correlated: a
+    /// shift in grid cells would mean something different in each. Windows of one grid that overlap well
+    /// can be, and are the ordinary case in flight: see `RadarMotionInFlightTests`.
     func testWindowsWithDifferentGeometryAreRefused() {
         let a = window(ni: 120, nj: 120, minLat: 0, minLon: 0, blobs: [(40..<70, 30..<60, 40_000)])
         let b = window(ni: 120, nj: 120, minLat: 1, minLon: 0, blobs: [(40..<70, 30..<60, 40_000)])
         XCTAssertNil(RadarCellFinder.fieldMotion(current: b, currentAt: noon.addingTimeInterval(600),
                                                  previous: a, previousAt: noon))
-        let c = window(ni: 100, nj: 120, blobs: [(40..<70, 30..<60, 40_000)])
+        let c = window(ni: 120, nj: 120, d: 0.02, blobs: [(40..<70, 42..<72, 40_000)])
         XCTAssertNil(RadarCellFinder.fieldMotion(current: c, currentAt: noon.addingTimeInterval(600),
                                                  previous: a, previousAt: noon))
     }

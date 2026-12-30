@@ -223,7 +223,8 @@ enum RadarCellFinder {
         }
 
         // Tallest first: if the banner can only show four, they should be the four worst.
-        found.sort { ($0.topsFtMSL ?? 0) > ($1.topsFtMSL ?? 0) }
+        // An unknown top goes first: it warns at every altitude, so the cap must not cut it.
+        found.sort { ($0.topsFtMSL ?? .infinity) > ($1.topsFtMSL ?? .infinity) }
         return Array(found.prefix(config.maxCells))
     }
 
@@ -243,7 +244,9 @@ enum RadarCellFinder {
             id: id,
             label: "radar-detected cell",
             polygon: ring,
-            topsFtMSL: topsFt,
+            // A damaged frame can hold a height no storm has. Unknown alerts at every altitude, so it is
+            // the safe reading.
+            topsFtMSL: ConvectiveFeed.plausibleFt(topsFt),
             // ⚠️ nil, NOT ZERO. An echo top says nothing about what is below it, and nil reads as
             // "surface" in the vertical gate — so the whole column alerts, which is correct. A 0 would
             // read as a stated base at sea level and mean the same thing here, but it would be a number
@@ -419,6 +422,11 @@ enum RadarCellFinder {
     /// honest handling is not to multiply it by 1.25 and call it measured: it is to publish what was
     /// measured and widen the uncertainty, which is why `ConvectiveAlert.radarDriftErrorFraction`
     /// exists and is larger than the fraction used for a stated vector.
+    ///
+    /// # The two windows need not be the same one
+    ///
+    /// The window is cut around the aircraft, so in flight its corners differ between the two frames. Both
+    /// are cut from the one fixed MRMS grid, so they differ by whole cells, and `gridOffset` says how many.
     static func fieldMotion(current: Grib2Decoder.Window, currentAt: Date,
                             previous: Grib2Decoder.Window, previousAt: Date,
                             config: Config = Config(),
@@ -426,17 +434,11 @@ enum RadarCellFinder {
         assert(config.maxStormKt > 0, "RadarCellFinder: storm speed cap must be positive")
         assert(config.minMotionKt >= 0, "RadarCellFinder: negative motion floor")
         let dt = currentAt.timeIntervalSince(previousAt)
-        guard dt >= config.minFrameGapSeconds, dt <= config.maxFrameGapSeconds else { return nil }
-        // The two frames must be the SAME window, or a shift in grid cells means two different things
-        // in each and the recovered vector is meaningless.
-        guard current.ni == previous.ni, current.nj == previous.nj,
-              abs(current.minLat - previous.minLat) < 1e-9,
-              abs(current.minLon - previous.minLon) < 1e-9,
-              abs(current.dLat - previous.dLat) < 1e-12,
-              abs(current.dLon - previous.dLon) < 1e-12 else { return nil }
-
-        let n = current.ni * current.nj
-        guard n > 0, current.values.count == n, previous.values.count == n else { return nil }
+        guard dt >= config.minFrameGapSeconds, dt <= config.maxFrameGapSeconds,
+              current.ni > 0, current.nj > 0, previous.ni > 0, previous.nj > 0,
+              current.values.count == current.ni * current.nj,
+              previous.values.count == previous.ni * previous.nj,
+              let offset = gridOffset(of: current, from: previous) else { return nil }
 
         // NM per grid cell on each axis, at the window's mid-latitude.
         let midLat = current.minLat + Double(current.nj - 1) * current.dLat / 2
@@ -446,8 +448,8 @@ enum RadarCellFinder {
 
         let dtHours = dt / 3_600
         let reachNm = config.maxStormKt * dtHours
-        let maxDj = min(Int((reachNm / nmPerRow).rounded(.up)), current.nj - 1)
-        let maxDi = min(Int((reachNm / nmPerCol).rounded(.up)), current.ni - 1)
+        let maxDj = Int(min((reachNm / nmPerRow).rounded(.up), Double(current.nj - 1)))
+        let maxDi = Int(min((reachNm / nmPerCol).rounded(.up), Double(current.ni - 1)))
         guard maxDj >= 1, maxDi >= 1 else { return nil }
 
         // What counts as "echo" in the mask. Default: a convective echo top (this type's own product).
@@ -455,65 +457,110 @@ enum RadarCellFinder {
         // rain. NaN (no data) is never echo, whichever predicate is used.
         let floorFt = config.minTopsFtMSL
         let unitToFeet = config.unitToFeet
-        let echo: (Float) -> Bool = isEcho ?? { v in v > 0 && Double(v) * unitToFeet >= floorFt }
-        func convective(_ w: Grib2Decoder.Window, _ k: Int) -> Bool {
-            let v = w.values[k]
-            return v.isFinite && echo(v)
-        }
+        let test: (Float) -> Bool = isEcho ?? { v in v > 0 && Double(v) * unitToFeet >= floorFt }
+        let echo: (Float) -> Bool = { $0.isFinite && test($0) }
 
-        // The current frame's convective points, subsampled to a bounded list.
-        var pts: [Int32] = []
-        pts.reserveCapacity(min(n, maxCorrelationPoints))
+        let pts = echoPoints(current, sharedWith: previous, offset: offset, echo: echo)
+        guard pts.count >= config.minCorrelationPoints,
+              let peak = bestShift(pts, in: current, against: previous, offset: offset,
+                                   maxDi: maxDi, maxDj: maxDj, echo: echo),
+              peak.overlap >= config.minMotionOverlap,
+              peak.sharpness >= config.minMotionSharpness else { return nil }
+        return vector(peak, nmPerCol: nmPerCol, nmPerRow: nmPerRow, dtHours: dtHours, config: config)
+    }
+
+    /// Where a window's south-west corner sits in another's rows and columns.
+    struct GridOffset: Equatable { let rows: Int, cols: Int }
+
+    /// nil when the two windows are not cut from one grid, or share less than half of either axis: then a
+    /// storm in one may simply be outside the other, and a match would mean nothing.
+    static func gridOffset(of current: Grib2Decoder.Window, from previous: Grib2Decoder.Window) -> GridOffset? {
+        guard current.dLat > 0, current.dLon > 0,
+              abs(current.dLat - previous.dLat) < 1e-12,
+              abs(current.dLon - previous.dLon) < 1e-12,
+              let rows = wholeCells((current.minLat - previous.minLat) / current.dLat,
+                                    current.nj, previous.nj),
+              let cols = wholeCells((current.minLon - previous.minLon) / current.dLon,
+                                    current.ni, previous.ni) else { return nil }
+        return GridOffset(rows: rows, cols: cols)
+    }
+
+    /// `raw` as a whole number of cells, when it is one and the two spans share at least half of the longer.
+    private static func wholeCells(_ raw: Double, _ currentCount: Int, _ previousCount: Int) -> Int? {
+        let longer = max(currentCount, previousCount)
+        // The size first: a wild offset would crash the conversion.
+        guard raw.isFinite, abs(raw) < Double(longer), abs(raw - raw.rounded()) < 0.01 else { return nil }
+        let offset = Int(raw.rounded())
+        let shared = min(currentCount, previousCount - offset) - max(0, -offset)
+        return shared * 2 >= longer ? offset : nil
+    }
+
+    /// The current frame's echo points that the previous window also covers, subsampled to a bounded list.
+    /// A point outside it could not have matched, and would count against every shift.
+    private static func echoPoints(_ w: Grib2Decoder.Window, sharedWith previous: Grib2Decoder.Window,
+                                   offset: GridOffset, echo: (Float) -> Bool) -> [Int32] {
+        let ni = w.ni
+        func counts(_ k: Int) -> Bool {
+            let j = k / ni + offset.rows, i = k % ni + offset.cols
+            return j >= 0 && j < previous.nj && i >= 0 && i < previous.ni && echo(w.values[k])
+        }
+        let n = w.ni * w.nj
         var total = 0
-        for k in 0..<n where convective(current, k) { total += 1 }       // bounded by the window (rule 2)
-        guard total >= config.minCorrelationPoints else { return nil }
+        for k in 0..<n where counts(k) { total += 1 }                    // bounded by the window (rule 2)
         let stride = max(1, (total + maxCorrelationPoints - 1) / maxCorrelationPoints)
+        var pts: [Int32] = []
+        pts.reserveCapacity(min(total, maxCorrelationPoints))
         var seen = 0
-        for k in 0..<n where convective(current, k) {                    // bounded by the window (rule 2)
+        for k in 0..<n where counts(k) {                                 // bounded by the window (rule 2)
             if seen % stride == 0 { pts.append(Int32(k)) }
             seen += 1
         }
-        guard pts.count >= config.minCorrelationPoints else { return nil }
+        return pts
+    }
 
+    /// The best shift found, in grid cells, and how good it was. See `FieldMotion` for the two scores.
+    private struct Peak { let di: Int, dj: Int, overlap: Double, sharpness: Double }
+
+    private static func bestShift(_ pts: [Int32], in current: Grib2Decoder.Window,
+                                  against previous: Grib2Decoder.Window, offset: GridOffset,
+                                  maxDi: Int, maxDj: Int, echo: (Float) -> Bool) -> Peak? {
+        assert(!pts.isEmpty, "RadarCellFinder: nothing to correlate")
         // Previous frame's mask, as a flat lookup.
-        var prevMask = [Bool](repeating: false, count: n)
-        for k in 0..<n { prevMask[k] = convective(previous, k) }          // bounded by the window (rule 2)
+        let pi = previous.ni, pj = previous.nj, ni = current.ni
+        var prevMask = [Bool](repeating: false, count: pi * pj)
+        for k in 0..<(pi * pj) { prevMask[k] = echo(previous.values[k]) }  // bounded by the window (rule 2)
 
-        let ni = current.ni, nj = current.nj
         var bestHits = -1, bestDi = 0, bestDj = 0
         var hitSum = 0, shifts = 0
-        // A shift (di, dj) asks: if the field came from (i-di, j-dj), do the masks line up?
-        var dj = -maxDj
-        while dj <= maxDj {                                              // bounded (rule 2)
-            var di = -maxDi
-            while di <= maxDi {                                          // bounded (rule 2)
+        // A shift (di, dj) asks: if the field came from (i-di, j-dj), do the masks line up? The offset turns
+        // a cell of the current window into the same place in the previous one.
+        for dj in -maxDj...maxDj {                                       // bounded (rule 2)
+            for di in -maxDi...maxDi {                                   // bounded (rule 2)
                 var hits = 0
                 for p in pts {                                           // bounded by the point cap (rule 2)
                     let k = Int(p)
-                    let j = k / ni - dj, i = k % ni - di
-                    if i >= 0, i < ni, j >= 0, j < nj, prevMask[j * ni + i] { hits += 1 }
+                    let j = k / ni + offset.rows - dj, i = k % ni + offset.cols - di
+                    if i >= 0, i < pi, j >= 0, j < pj, prevMask[j * pi + i] { hits += 1 }
                 }
                 hitSum += hits; shifts += 1
                 if hits > bestHits { bestHits = hits; bestDi = di; bestDj = dj }
-                di += 1
             }
-            dj += 1
         }
         guard bestHits > 0, shifts > 0 else { return nil }
-
-        let overlap = Double(bestHits) / Double(pts.count)
         let mean = Double(hitSum) / Double(shifts)
         // Sharpness is the peak against the average of the whole surface. A field that translated
         // rigidly gives a tall, narrow peak; one that grew in place gives a broad plateau whose best
         // shift is barely better than its worst, and whose argmax is therefore arbitrary.
-        let sharpness = mean > 0 ? Double(bestHits) / mean : .greatestFiniteMagnitude
-        guard overlap >= config.minMotionOverlap,
-              sharpness >= config.minMotionSharpness else { return nil }
+        return Peak(di: bestDi, dj: bestDj, overlap: Double(bestHits) / Double(pts.count),
+                    sharpness: mean > 0 ? Double(bestHits) / mean : .greatestFiniteMagnitude)
+    }
 
-        let eastNm = Double(bestDi) * nmPerCol
-        let northNm = Double(bestDj) * nmPerRow
-        let distNm = (eastNm * eastNm + northNm * northNm).squareRoot()
-        let kt = distNm / dtHours
+    private static func vector(_ peak: Peak, nmPerCol: Double, nmPerRow: Double,
+                               dtHours: Double, config: Config) -> FieldMotion? {
+        assert(dtHours > 0, "RadarCellFinder: frames in order")
+        let eastNm = Double(peak.di) * nmPerCol
+        let northNm = Double(peak.dj) * nmPerRow
+        let kt = (eastNm * eastNm + northNm * northNm).squareRoot() / dtHours
         guard kt <= config.maxStormKt else { return nil }
         guard kt >= config.minMotionKt else { return nil }     // stationary within a grid cell or two
         // atan2(east, north) is the compass bearing the field is travelling TOWARD; the reciprocal is
@@ -521,7 +568,7 @@ enum RadarCellFinder {
         var toward = atan2(eastNm, northNm) * 180 / .pi
         if toward < 0 { toward += 360 }
         let from = (toward + 180).truncatingRemainder(dividingBy: 360)
-        return FieldMotion(movingFromDeg: from, motionKt: kt, overlap: overlap, sharpness: sharpness)
+        return FieldMotion(movingFromDeg: from, motionKt: kt, overlap: peak.overlap, sharpness: peak.sharpness)
     }
 
     /// Stamp one recovered field vector onto every cell of the frame. A nil motion leaves the cells
