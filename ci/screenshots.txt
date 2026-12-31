@@ -3,11 +3,14 @@
 # The app is installed fresh, started with these arguments, left alone for the given time, and the
 # screen is then printed to the job log as a JPEG in base64. ci/results.py turns it back into a file.
 # `-atc.onboardingDismissed YES` is what the UI tests pass to get past the first-run screens.
-# Each line adds about two minutes to the job.
+# Each line adds about two minutes to the job. The simulator is an iPad in portrait. The app is not
+# reinstalled between lines, so what one launch saves (the map's last position, say) is there for
+# the next; say what you need in the arguments.
 
 # The Map tab with a held position and seeded traffic.
 map-baseline | 45 | -atc.onboardingDismissed YES --reset-widgets --start-tab map --demo-traffic --hold-ownship 42.5 -77.0 39000 270 300
 
-# The winds-aloft particles: the app's existing Metal view, a sibling of the map. Its data comes from
-# the network, so an empty sky here can also mean the forecast did not arrive.
-map-wind | 60 | -atc.onboardingDismissed YES --reset-widgets --start-tab map --chart-center 32.9,-97.0 -atc.map.engine.maplibre YES -atc.map.wind YES -atc.map.windLevel 5
+# The winds-aloft particles: the app's existing Metal view, a sibling of the map, drawn with the
+# app's own shaders. The forecast comes from the network, so no particles can also mean it did not
+# arrive. The held position is what frames the map: zoomed out, the particles are switched off.
+map-wind | 60 | -atc.onboardingDismissed YES --reset-widgets --start-tab map --hold-ownship 32.9 -97.0 18000 270 250 -atc.map.engine.maplibre YES -atc.map.wind YES -atc.map.windLevel 5

@@ -68,12 +68,39 @@ gives up on one expression in `FAAChartCompiler.swift`, and `cos` is ambiguous i
 `AirportSymbolRenderer.swift`). Those are differences between compilers, not errors this job is
 meant to find, so the Xcode is pinned in the workflow's `env:` block.
 
+## Checking a state of a branch
+
+The branch to check never has to be pushed; the job sees it only through this scratch branch. In
+the worktree that has the scratch branch checked out (`<branch>` is the branch to check):
+
+    git merge --no-ff -m "Merge <branch> for a CI run" <branch>
+    git push origin claude/flight-3d-ci
+    python3 ci/results.py            # waits for the run, prints the @@ lines, writes the screenshots
+
+If the merge conflicts, or `<branch>` was rewritten (rebased, amended), do not resolve anything by
+hand: start again from the branch itself and put the CI files back on top. The scratch branch may be
+force-pushed, and this way its `ios/` is exactly the branch's.
+
+    git merge --abort                       # if a merge is under way
+    ci=$(git rev-parse HEAD)                # the scratch tip: it has the CI files
+    git checkout -B claude/flight-3d-ci <branch>
+    git checkout "$ci" -- .github/workflows/flight3d-ci.yml ci
+    git commit -m "CI files on top of <branch>"
+    git push --force origin claude/flight-3d-ci
+
+(`--force-with-lease` needs a remote-tracking ref for the scratch branch, which a clone that fetches
+only its main branch does not keep; name the branch in the push, as above, and nothing else moves.)
+
+Every push to the scratch branch starts a run and cancels the one before it if that is still going.
+A run takes about 20 minutes when everything builds, and about 7 when the app does not compile.
+
 ## What to change
 
 | To | Edit |
 |---|---|
 | run other unit tests | `only-testing.txt` |
 | take other screenshots (other launch arguments) | `screenshots.txt` |
+| add a declaration the stand-in MapLibre lacks | a Swift file in `shims/app/` |
 | use another Xcode, simulator, or MapLibre release | the `env:` block of the workflow |
 | say what the checked branch is stacked on | `BASE_COMMIT` in the same block |
 
@@ -82,6 +109,15 @@ meant to find, so the Xcode is pinned in the workflow's `env:` block.
 - Nothing about the fork's behaviour: the map engine here is upstream's.
 - Nothing about the local language-model path: llama is absent, so everything behind
   `canImport(llama)` is not compiled.
-- Only the simulator slice for one architecture is built, in the Debug configuration.
+- Only the simulator slice for one architecture is built, in the Debug configuration. Code inside
+  `#if !DEBUG` or `#if !targetEnvironment(simulator)` is not compiled, and nothing is archived.
+- The simulator's Metal device is not a device's: it reports GPU families apple1 and apple2 only,
+  and it draws through the runner's virtual GPU. A picture from it shows that a view draws, not
+  how fast, and not what a newer GPU family would allow.
+- The UI tests are compiled and never run. At the base commit one of their files does not
+  type-check with this Xcode (`NewFeaturesLiveUITests.swift:484`), so that step fails before any
+  branch is merged; look for errors in other files.
+- Screenshots are of an iPad in portrait, after a fixed wait, with whatever the network gave the
+  app in that time (charts, winds).
 - Package versions are resolved fresh each run (the generated project has no `Package.resolved` in
   git), so a new release of a dependency can change the result. The job prints what it resolved.
