@@ -1,0 +1,5 @@
+# The map engine this code needs. ship_testflight.sh stops if the archive holds another one.
+# Change these lines together with ios/Vendor, after every engine build (dwarfdump --uuid).
+device 7C3DB4F5-A942-3728-A561-8AE3B6923636
+simulator 2997CE1A-6B8A-37D9-BFDA-25E613C0A79B
+commit 8eca32e3cca86798349d383cb7dcff9c8b95e1f7

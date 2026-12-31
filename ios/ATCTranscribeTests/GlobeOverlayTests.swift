@@ -109,7 +109,7 @@ final class GlobeOverlayTests: XCTestCase {
             let band = GlobeOverlay.bands.first { $0.from <= z && z < $0.to }!, size = CGSize(width: 1366, height: 1024)
             let tile = pow(2, z - min(floor(z), Double(band.deepest ?? 18))), center = C(latitude: lat, longitude: -150)
             var c = center                                                    // walk east to the side of the screen
-            while GlobePlacementRenderTests.truth(c, center: center, zoom: z, size: size).x < size.width, c.longitude < -60 { c.longitude += 0.01 }
+            while GlobePlacementRenderTests.northUp(c, center: center, zoom: z, size: size).x < size.width, c.longitude < -60 { c.longitude += 0.01 }
             let flat = (c.longitude - center.longitude) / 360 * 512 * pow(2, z)
             XCTAssertLessThan(flat - 683, Double(GlobeOverlay.tileMargin) * tile, "zoom \(z) latitude \(lat)")
             XCTAssertLessThanOrEqual(tile / 16 / 2, 1, "zoom \(z): a corner is rounded by more than a point")
@@ -136,6 +136,27 @@ final class GlobeOverlayTests: XCTestCase {
         let there = GlobeOverlay.names(along: line, in: everywhere, levels: 9...9)
         let back = GlobeOverlay.names(along: line.reversed(), in: everywhere, levels: 9...9)
         XCTAssertEqual(there.map(\.angle).sorted().first!, back.map(\.angle).sorted().first!, accuracy: 0.01)
+    }
+
+    func testNamesAreNotUpsideDownWhenTheMapIsTurned() {
+        for turned in stride(from: 0.0, to: 360, by: 15) {
+            for n in GlobeOverlay.names(along: line, in: everywhere, levels: 9...9, turned: turned) {
+                let onScreen = (n.angle - turned).remainder(dividingBy: 360)
+                XCTAssertGreaterThan(onScreen, -90.001, "turned \(turned)"); XCTAssertLessThan(onScreen, 90.001, "turned \(turned)")
+            }
+        }
+    }
+
+    /// The box must hold everything within reach of the finger, whichever way the map is turned.
+    func testATapReachesAsFarOnATurnedMap() {
+        for turned in stride(from: 0.0, to: 360, by: 15) {
+            let a = turned * .pi / 180
+            let s = GlobeOverlay.span(at: CGPoint(x: 500, y: 500), reach: 60) { p in        // 0.01 degrees to a point
+                let x = Double(p.x) - 500, y = 500 - Double(p.y)
+                return C(latitude: 10 + 0.01 * (y * cos(a) - x * sin(a)), longitude: 20 + 0.01 * (x * cos(a) + y * sin(a)))
+            }
+            for d in [s.lat, s.lon] { XCTAssertGreaterThan(d, 0.599, "turned \(turned)"); XCTAssertLessThan(d, 0.85) }
+        }
     }
 
     func testNamesLieOnTheLineAlongIt() {
@@ -178,28 +199,6 @@ final class GlobeOverlayTests: XCTestCase {
         XCTAssertGreaterThan(f.names.count, 50)
         XCTAssertLessThan(f.names.count, MapLibreChartView.Coordinator.maxAirwayNames, "some airways would go without")
         XCTAssertLessThan(t2.timeIntervalSince(t1), 1)
-    }
-
-    // MARK: zoom 11 to 12
-
-    func testThePlaceUnderAPointIsTheOneDrawnThere() {
-        let mid = CGPoint(x: 512, y: 683)
-        for lat in [25.0, 39, 61, -34] { for zoom in [11.05, 11.5, 11.95] {
-            let center = C(latitude: lat, longitude: -105), size = CGSize(width: 1024, height: 1366)
-            func truth(_ c: C) -> CGPoint { GlobePlacementRenderTests.truth(c, center: center, zoom: zoom, size: size) }
-            // The engine's answer is the globe alone, whose size also changes with the zoom.
-            func globe(_ c: C) -> CGPoint {
-                let f = GlobeOverlay.flat(c, center: center, middle: mid, zoom: zoom), t = 12 - zoom, q = truth(c)
-                return CGPoint(x: (q.x - f.x * (1 - t)) / t, y: (q.y - f.y * (1 - t)) / t)
-            }
-            func drawn(_ c: C) -> CGPoint {
-                GlobeOverlay.drawn(globe: globe(c), flat: GlobeOverlay.flat(c, center: center, middle: mid, zoom: zoom), zoom: zoom)
-            }
-            let p = CGPoint(x: 1000, y: 40)
-            let c = GlobeOverlay.place(at: p, start: C(latitude: lat + 0.05, longitude: -104.9), zoom: zoom, project: drawn)
-            let back = truth(c)
-            XCTAssertEqual(back.x, p.x, accuracy: 0.05, "\(lat) \(zoom)"); XCTAssertEqual(back.y, p.y, accuracy: 0.05, "\(lat) \(zoom)")
-        } }
     }
 
     // MARK: rings

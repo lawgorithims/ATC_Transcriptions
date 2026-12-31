@@ -70,6 +70,7 @@ struct MapLibreChartView: UIViewRepresentable {
     var searchHighlight: CLLocationCoordinate2D? = nil            // a pulsing search-result marker (layer-independent)
     var onSearchPoint: (CGPoint?) -> Void = { _ in }             // its screen-point → the SwiftUI pulsing overlay
     var mapCommand: MapCommandRequest? = nil                      // one-shot side-bar camera command (zoom / center)
+    var onDirection: (Double) -> Void = { _ in }                  // which way is up, as the map turns
     var onRenderStalled: () -> Void = {}                           // map drew 0 frames → host falls back to classic map
     var onVisibleRegion: (MKMapRect, SavedMapCamera) -> Void = { _, _ in }   // settle → host persists model.lastMapCamera
     var renderMeter: MapRenderMeter? = nil                         // battery diagnostics: per-frame counter → map fps
@@ -132,6 +133,7 @@ struct MapLibreChartView: UIViewRepresentable {
         let c = context.coordinator
         c.onVisibleRegion = onVisibleRegion
         c.onSearchPoint = onSearchPoint
+        c.onDirection = onDirection
         c.inMapCommand = mapCommand
         c.northLocked = northLocked
         c.inTheme = theme
@@ -356,6 +358,15 @@ struct MapLibreChartView: UIViewRepresentable {
         }
         var inSearchHighlight: CLLocationCoordinate2D?
         var onSearchPoint: (CGPoint?) -> Void = { _ in }
+        var onDirection: (Double) -> Void = { _ in }
+        private var sentDirection: Double?
+
+        /// In steps of a degree, and always the exact last one of north.
+        private func emitDirection(_ map: MLNMapView) {
+            let d = map.direction
+            guard d.isFinite, sentDirection.map({ abs((d - $0).remainder(dividingBy: 360)) >= 1 || (d == 0 && $0 != 0) }) ?? true else { return }
+            sentDirection = d; onDirection(d)
+        }
         /// Stream the search highlight's screen point (or nil) so the SwiftUI pulsing marker rides the map.
         /// The measuring rulers' gestures and projection for THIS map view.
         ///
@@ -378,7 +389,7 @@ struct MapLibreChartView: UIViewRepresentable {
             let controller = MapRulerController(
                 toCoord: { [weak self, weak map] point in
                     guard let self, let map else { return nil }
-                    let ll = map.drawnCoordinate(at: point, onGlobe: self.globeProjection)
+                    let ll = map.convert(point, toCoordinateFrom: map)
                     // On the globe projection a point outside the sphere converts to something
                     // non-finite or out of range; a ruler end there would poison every number taken
                     // from it, so the gesture simply declines that touch.
@@ -388,8 +399,7 @@ struct MapLibreChartView: UIViewRepresentable {
                 },
                 toPoint: { [weak self, weak map] coord in
                     guard let self, let map else { return .zero }
-                    return map.drawnPoint(for: CLLocationCoordinate2D(latitude: coord.lat, longitude: coord.lon),
-                                          onGlobe: self.globeProjection)
+                    return map.convert(CLLocationCoordinate2D(latitude: coord.lat, longitude: coord.lon), toPointTo: map)
                 })
             controller.attach(to: map)
             ruler = controller
@@ -408,7 +418,7 @@ struct MapLibreChartView: UIViewRepresentable {
 
         func emitSearchPoint(_ map: MLNMapView) {
             guard let cc = inSearchHighlight else { onSearchPoint(nil); return }
-            onSearchPoint(map.drawnPoint(for: cc, onGlobe: globeProjection))
+            onSearchPoint(map.convert(cc, toPointTo: map))
         }
 
         var inMapCommand: MapCommandRequest?
@@ -478,10 +488,9 @@ struct MapLibreChartView: UIViewRepresentable {
             guard let wind = WindParticleView.make(frame: container.bounds) else { return }
             wind.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             container.addSubview(wind)                  // inserted AFTER the map → draws on top of it
-            let globe = globeProjection
             wind.setCameraProvider { [weak map, weak wind] in
                 guard let map, let wind else { return nil }
-                return Coordinator.camera(from: map, in: wind, onGlobe: globe)
+                return Coordinator.camera(from: map, in: wind)
             }
             windView = wind
         }
@@ -492,7 +501,7 @@ struct MapLibreChartView: UIViewRepresentable {
         /// below zoom 12 and honours chart rotation — both of which a hand-rolled projection gets wrong.
         /// The probe step scales with the visible span so it stays inside the linear region when zoomed in
         /// and above pixel quantisation when zoomed out.
-        static func camera(from map: MLNMapView, in view: UIView, onGlobe: Bool) -> WindCamera? {
+        static func camera(from map: MLNMapView, in view: UIView) -> WindCamera? {
             let bounds = map.visibleCoordinateBounds
             let lonSpan = abs(bounds.ne.longitude - bounds.sw.longitude)
             let center = map.centerCoordinate
@@ -503,9 +512,9 @@ struct MapLibreChartView: UIViewRepresentable {
             let north = CLLocationCoordinate2D(latitude: center.latitude + latStep, longitude: center.longitude)
             let east = CLLocationCoordinate2D(latitude: center.latitude, longitude: center.longitude + step)
             guard let t = WindViewportTransform.fit(center: center,
-                                                   centerPoint: map.drawnPoint(for: center, onGlobe: onGlobe, in: view),
-                                                   northPoint: map.drawnPoint(for: north, onGlobe: onGlobe, in: view),
-                                                   eastPoint: map.drawnPoint(for: east, onGlobe: onGlobe, in: view),
+                                                   centerPoint: map.convert(center, toPointTo: view),
+                                                   northPoint: map.convert(north, toPointTo: view),
+                                                   eastPoint: map.convert(east, toPointTo: view),
                                                    northDelta: latStep, eastDelta: step) else { return nil }
             return WindCamera(transform: t, zoom: map.zoomLevel,
                               lonSpan: lonSpan > 0 ? lonSpan : 360)
@@ -547,6 +556,7 @@ struct MapLibreChartView: UIViewRepresentable {
             if let cam = restoreCamera, SavedMapCamera.cameraIsFresh(savedAt: cam.savedAt, now: Date()),
                let pose = cam.restorePose(viewSize: map.bounds.size) {
                 map.setCenter(pose.coordinate, zoomLevel: pose.zoom, animated: false)
+                if !northLocked { map.setDirection(cam.direction, animated: false) }
                 didFrame = true; return
             }
             if let pose = SavedMapCamera.routePose(inRoute, viewSize: map.bounds.size, onGlobe: globeProjection) {
@@ -895,9 +905,13 @@ struct MapLibreChartView: UIViewRepresentable {
             emitPlateAnchors(mapView)              // keep the plate corner gear pinned (NOT debounced — must be live)
             emitSearchPoint(mapView)
             emitRulerSegments()
+            emitDirection(mapView)
             regionDebounce?.cancel()
             let work = DispatchWorkItem { [weak self, weak mapView] in
                 guard let self, let mapView else { return }
+                // A touch or a zoom button can stop the turn back to north part way. Only here, at rest: starting a turn
+                // stops the one before it, which calls `regionDidChangeAnimated` again on the spot.
+                self.applyNorthLock(mapView)
                 let c = mapView.centerCoordinate, zoom = mapView.zoomLevel
                 let lon = c.longitude.isFinite ? c.longitude.remainder(dividingBy: 360) : 0   // may be unwrapped
                 let center = CLLocationCoordinate2D(latitude: c.latitude, longitude: lon)
@@ -908,7 +922,7 @@ struct MapLibreChartView: UIViewRepresentable {
                 if !SavedMapCamera.isLaunchPose(.init(center: Coord(lat: c.latitude, lon: lon), zoom: zoom)) {
                     self.didFrame = true
                 }
-                self.onVisibleRegion?(rect, SavedMapCamera(center: center, zoom: zoom, visible: rect, now: Date()))
+                self.onVisibleRegion?(rect, SavedMapCamera(center: center, zoom: zoom, visible: rect, direction: mapView.direction, now: Date()))
                 self.ensureVisiblePacks(mapView)
                 // Behind the line above, so packs already on the device are mounted before this looks.
                 Task { @MainActor [weak self, weak mapView] in
@@ -929,10 +943,24 @@ struct MapLibreChartView: UIViewRepresentable {
                              width: abs(ne.x - sw.x), height: abs(ne.y - sw.y))
         }
 
+        /// How much of the world the screen shows, in degrees. North up it is the box around the screen; that box grows when the
+        /// map turns although the zoom is the same, so a turned map is measured at its middle instead.
+        static func visibleSpan(_ map: MLNMapView) -> (lat: Double, lon: Double) {
+            let b = map.visibleCoordinateBounds, box = (lat: b.ne.latitude - b.sw.latitude, lon: b.ne.longitude - b.sw.longitude)
+            guard abs(map.direction.remainder(dividingBy: 360)) > 0.5 else { return box }
+            let mid = CGPoint(x: map.bounds.midX, y: map.bounds.midY)
+            func place(_ x: CGFloat, _ y: CGFloat) -> Coord {
+                let c = map.convert(CGPoint(x: mid.x + x, y: mid.y + y), toCoordinateFrom: map); return Coord(lat: c.latitude, lon: c.longitude)
+            }
+            let nm = Geo.nmBetween(place(-50, 0), place(50, 0)) / 100, c = max(cos(map.centerCoordinate.latitude * .pi / 180), 0.05)
+            guard nm.isFinite, nm > 0 else { return box }
+            return (Double(map.bounds.height) * nm / 60, Double(map.bounds.width) * nm / 60 / c)
+        }
+
         /// Stream the plate corner gear's screen anchors continuously during an active pan/zoom (cheap:
         /// projects 2 points, guarded to no-op when no plate is loaded), so the gear rides the plate live.
         func mapViewRegionIsChanging(_ mapView: MLNMapView) {
-            emitPlateAnchors(mapView); emitSearchPoint(mapView); emitRulerSegments()
+            emitPlateAnchors(mapView); emitSearchPoint(mapView); emitRulerSegments(); emitDirection(mapView)
         }
 
         /// Tracks WHICH style object the overlay layers were built into.
@@ -1141,6 +1169,8 @@ struct MapLibreChartView: UIViewRepresentable {
             let nav = MLNSymbolStyleLayer(identifier: "nav-sym", source: navSrc)
             nav.iconImageName = NSExpression(forKeyPath: "glyph")       // "nav-vor" / "nav-fix" / … set per feature
             nav.iconAllowsOverlap = NSExpression(forConstantValue: false)
+            nav.iconRotationAlignment = NSExpression(forConstantValue: "map")       // an airport's runways lie as they do on the chart
+            nav.iconPitchAlignment = NSExpression(forConstantValue: "viewport")     // or it leaves the globe: see ownship
             nav.text = NSExpression(forKeyPath: "ident")
             nav.textFontNames = NSExpression(forConstantValue: ["Arial Bold"])
             nav.textFontSize = NSExpression(forConstantValue: 9)
@@ -1461,6 +1491,7 @@ struct MapLibreChartView: UIViewRepresentable {
             // rotation-alignment → pitch-with-map, which makes the globe fork place the anchor through the
             // flat Mercator label plane instead of on the sphere.
             sym.iconPitchAlignment = NSExpression(forConstantValue: "viewport")
+            sym.iconRotationAlignment = NSExpression(forConstantValue: "map")    // runways, as on nav-sym
             sym.text = NSExpression(forKeyPath: "ident")
             sym.textFontNames = NSExpression(forConstantValue: ["Arial Bold"])   // the only bundled fontstack
             sym.textFontSize = NSExpression(forConstantValue: 9.5)
@@ -1709,7 +1740,8 @@ struct MapLibreChartView: UIViewRepresentable {
             let latD = b.ne.latitude - b.sw.latitude
             let lonD = b.ne.longitude - b.sw.longitude
             let midLat = (b.ne.latitude + b.sw.latitude) * 0.5
-            let scale = max(latD, lonD * cos(midLat * .pi / 180))
+            let span = Coordinator.visibleSpan(mapView)
+            let scale = max(span.lat, span.lon * cos(midLat * .pi / 180))
             assert(scale > 0, "refreshOverlays: non-positive scale")
             assert(overlayGen >= 0, "refreshOverlays: generation underflow")
             let m = 0.15
@@ -1736,14 +1768,14 @@ struct MapLibreChartView: UIViewRepresentable {
             let wantAir = showAirspace && scale < 14, wantLbl = showAirspace && scale < 7
             let wantAwy = showAirways && scale < 9 && !smart, wantNear = showNearby && scale < 5.5
             let showFixes = wantNear && wantFixes && !smart
-            let zoom = mapView.zoomLevel
+            let zoom = mapView.zoomLevel, turned = mapView.direction
             overlayGen += 1
             let gen = overlayGen
             Task { @MainActor in
                 let f = await Task.detached(priority: .userInitiated) {
                     () -> (asp: [MLNPolygonFeature], lbl: [MLNPointFeature], awy: (lines: [MLNPolylineFeature], names: [MLNPointFeature]), nav: [MLNPointFeature]) in
                     let a = Coordinator.airspaceFeatures(bb, want: wantAir, labels: wantLbl)
-                    return (a.polys, a.labels, Coordinator.airwayFeatures(bb, want: wantAwy, zoom: zoom),
+                    return (a.polys, a.labels, Coordinator.airwayFeatures(bb, want: wantAwy, zoom: zoom, turned: turned),
                             Coordinator.navFeatures(bb, near: wantNear, fixes: showFixes,
                                                     airportsOnly: smart))
                 }.value
@@ -1819,7 +1851,7 @@ struct MapLibreChartView: UIViewRepresentable {
 
         /// One polyline per already-split airway run, and the places to print its name in the box. nonisolated.
         /// Bounded by Airways.inRegion's own caps and by `maxAirwayNames`.
-        static func airwayFeatures(_ bb: BBox, want: Bool, zoom: Double) -> (lines: [MLNPolylineFeature], names: [MLNPointFeature]) {
+        static func airwayFeatures(_ bb: BBox, want: Bool, zoom: Double, turned: Double = 0) -> (lines: [MLNPolylineFeature], names: [MLNPointFeature]) {
             assert(bb.minLat <= bb.maxLat, "airwayFeatures: degenerate box")
             guard want, zoom.isFinite else { return ([], []) }
             // This zoom level and its neighbours, so a pinch has names before the map settles and asks again. No more: each
@@ -1831,7 +1863,7 @@ struct MapLibreChartView: UIViewRepresentable {
                 let f = MLNPolylineFeature(coordinates: &c, count: UInt(c.count))
                 f.attributes = ["ident": seg.ident, "area": seg.area]      // for the future tap card
                 out.append(f)
-                for n in GlobeOverlay.names(along: c, in: bb, levels: (level - 1)...(level + 1)) where names.count < maxAirwayNames {
+                for n in GlobeOverlay.names(along: c, in: bb, levels: (level - 1)...(level + 1), turned: turned) where names.count < maxAirwayNames {
                     let p = MLNPointFeature()
                     p.coordinate = n.at
                     p.attributes = ["ident": seg.ident, "rot": n.angle, "zmin": n.zmin, "zmax": n.zmax]
@@ -2158,8 +2190,10 @@ struct MapLibreChartView: UIViewRepresentable {
             let ne = MKMapPoint(b.ne), sw = MKMapPoint(b.sw)
             let rect = MKMapRect(x: min(ne.x, sw.x), y: min(ne.y, sw.y),
                                  width: abs(ne.x - sw.x), height: abs(ne.y - sw.y))
+            let span = Coordinator.visibleSpan(mapView), wide = max(span.lat, abs(span.lon))
+            let turned = abs(mapView.direction.remainder(dividingBy: 360)) > 0.5
             Task { @MainActor in
-                await store.ensureVisible(rect, layer: layer)      // the selected FAA base (sectional/IFR-low/high)
+                await store.ensureVisible(rect, span: turned ? wide : nil, layer: layer)      // the selected FAA base (sectional/IFR-low/high)
                 syncFAASource(on: mapView)                          // surface whatever is now mounted
             }
         }
@@ -3216,7 +3250,7 @@ struct MapLibreChartView: UIViewRepresentable {
         /// (called on every region tick so the corner gear rides the plate through pans/zooms).
         func emitPlateAnchors(_ map: MLNMapView) {
             guard let c = plateCornersCoord else { return }
-            onPlateAnchors((map.drawnPoint(for: c.tl, onGlobe: globeProjection), map.drawnPoint(for: c.tr, onGlobe: globeProjection)))
+            onPlateAnchors((map.convert(c.tl, toPointTo: map), map.convert(c.tr, toPointTo: map)))
         }
 
         // MARK: layer / overlay-toggle / focus application (tab-parity inputs)
@@ -3296,11 +3330,10 @@ struct MapLibreChartView: UIViewRepresentable {
         /// feature hit-tests + rank hop back to MAIN under a per-tap generation guard.
         private func probe(at pt: CGPoint, in mv: MLNMapView, radius: CGFloat, userPoint: Bool) {
             assert(radius > 0, "probe: non-positive radius")
-            let ll = mv.drawnCoordinate(at: pt, onGlobe: globeProjection)
+            let ll = mv.convert(pt, toCoordinateFrom: mv)
             let here = Coord(lat: ll.latitude, lon: ll.longitude)
             // Box ~2.5× the tap radius (matches beginProbe) for the nav scan + airspace containment.
-            let off = mv.drawnCoordinate(at: CGPoint(x: pt.x + radius * 2.5, y: pt.y + radius * 2.5), onGlobe: globeProjection)
-            let dLat = max(abs(ll.latitude - off.latitude), 0.002), dLon = max(abs(ll.longitude - off.longitude), 0.002)
+            let (dLat, dLon) = GlobeOverlay.span(at: pt, reach: radius * 2.5) { mv.convert($0, toCoordinateFrom: mv) }
             let box = BBox(minLat: ll.latitude - dLat, minLon: ll.longitude - dLon,
                            maxLat: ll.latitude + dLat, maxLon: ll.longitude + dLon)
             let wantAir = showAirspace
@@ -3323,7 +3356,7 @@ struct MapLibreChartView: UIViewRepresentable {
         @MainActor private func finishProbe(pt: CGPoint, ll: CLLocationCoordinate2D, here: Coord, radius: CGFloat,
                                             userPoint: Bool, nearby: [NavPoint], airspaces: [Airspace], in mv: MLNMapView) {
             let rect = CGRect(x: pt.x - radius, y: pt.y - radius, width: radius * 2, height: radius * 2)
-            func dist(_ c: CLLocationCoordinate2D) -> Double { let s = mv.drawnPoint(for: c, onGlobe: globeProjection); return Double(hypot(s.x - pt.x, s.y - pt.y)) }
+            func dist(_ c: CLLocationCoordinate2D) -> Double { let s = mv.convert(c, toPointTo: mv); return Double(hypot(s.x - pt.x, s.y - pt.y)) }
             func dist(_ c: Coord) -> Double { dist(CLLocationCoordinate2D(latitude: c.lat, longitude: c.lon)) }
             var cands: [(object: IdentifiedObject, distance: Double)] = []
             var seen = Set<String>()

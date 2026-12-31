@@ -38,6 +38,56 @@ final class MapControlsUITests: XCTestCase {
         snap(app, "02-after-zoom")
     }
 
+    // 1b. The north lock: locked at first, so two fingers cannot turn the chart. Unlocked, they can, a tap still finds what
+    //     is under it, and the turn outlasts a look at another tab. Locked again, the chart goes back to north up.
+    func testNorthLockAndATapOnATurnedChart() {
+        let app = XCUIApplication()
+        // Framed on Boston. A launch argument for the lock would hide what the button saves, so it is set with the button.
+        app.launchArguments += ["-atc.onboardingDismissed", "YES", "--start-tab", "map", "--chart-layer", "vfr", "--reset-widgets",
+                                "--hold-ownship", "42.3629", "-71.0064", "3500", "270", "110"]
+        app.launch()
+        let lock = app.buttons["map-north-lock"], map = app.windows.firstMatch
+        func turn() -> Int? { (lock.value as? String).flatMap { v in v == "North up" ? 0 : Int(v.filter(\.isNumber)) } }
+        XCTAssertTrue(lock.waitForExistence(timeout: 25), "no north lock beside the zoom buttons")
+        sleep(6)
+        if lock.label.contains("unlocked") { lock.tap(); sleep(2) }
+        map.rotate(.pi / 3, withVelocity: 1.5); sleep(3)
+        XCTAssertEqual(turn(), 0, "a locked chart was turned: \(String(describing: lock.value))")
+        snap(app, "10-locked")
+
+        lock.tap()
+        XCTAssertTrue(lock.label.contains("unlocked"), "the button did not unlock: \(lock.label)")
+        map.rotate(.pi / 3, withVelocity: 1.5); sleep(4)
+        let turned = turn() ?? 0
+        XCTAssertGreaterThan(min(turned, 360 - turned), 15, "an unlocked chart did not turn: \(String(describing: lock.value))")
+        for _ in 0..<2 { app.buttons["map-zoom-in"].tap(); sleep(1) }
+        sleep(5)
+        snap(app, "11-turned")
+
+        // Another tab and back.
+        app.buttons["tab-plates"].tap(); sleep(2); app.buttons["tab-map"].tap()
+        XCTAssertTrue(lock.waitForExistence(timeout: 20)); sleep(6)
+        XCTAssertEqual(Double(turn() ?? 0), Double(turned), accuracy: 2, "the turn was lost behind another tab")
+        snap(app, "12-turned-after-another-tab")
+
+        // Boston is in the middle still, and 20 points off it is well within a fingertip.
+        map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 14, dy: 14)).tap()
+        let boston = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'BOS'")).firstMatch
+        XCTAssertTrue(boston.waitForExistence(timeout: 10), "a tap on a turned chart missed the airport under it")
+        snap(app, "13-tapped")
+        app.terminate()
+
+        app.launch()                                            // the choice is remembered; locking turns the chart back
+        XCTAssertTrue(lock.waitForExistence(timeout: 25)); sleep(6)
+        XCTAssertTrue(lock.label.contains("unlocked"), "the choice was forgotten")
+        map.rotate(.pi / 3, withVelocity: 1.5); sleep(2)
+        XCTAssertNotEqual(turn(), 0)
+        lock.tap(); app.buttons["map-zoom-in"].tap(); sleep(4)  // a zoom right after the lock used to stop the turn back
+        XCTAssertTrue(lock.label.contains("locked north-up"))
+        XCTAssertEqual(turn(), 0, "locked, but still turned: \(String(describing: lock.value))")
+        snap(app, "14-locked-again")
+    }
+
     // 2. The layers menu is a two-column panel: Column A = base maps (selectable rows), Column B = overlay +
     //    control toggles (incl. the zoom-controls switch). Verify both columns render and the toggle flips.
     func testLayersMenuTwoColumnPanel() throws {

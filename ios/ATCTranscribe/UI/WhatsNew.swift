@@ -36,6 +36,18 @@ enum WhatsNew {
     /// need not be contiguous" is for.
     static let releaseNotes: [ReleaseNote] = [
         ReleaseNote(
+            build: 122, version: "1.0.1", headline: "A new map engine, and the map turns again",
+            highlights: [
+                WhatsNewHighlight(
+                    icon: "location.north",
+                    title: "The map can turn again",
+                    detail: "The button that locks the map north up is back beside the zoom buttons. It is locked unless you had unlocked it before. Tap it to unlock, then turn the map with two fingers. The chart, the aircraft, traffic, runways and routes turn together, and the arrow on the button always points north."),
+                WhatsNewHighlight(
+                    icon: "hand.tap",
+                    title: "Taps land where you touch",
+                    detail: "Zoomed out, a tap on an airway or the outline of a storm could miss it, and a long press could give a place beside your finger. Both now use the place you see under your finger."),
+            ]),
+        ReleaseNote(
             build: 121, version: "1.0.1", headline: "Important: approach minimums corrected",
             highlights: [
                 WhatsNewHighlight(
@@ -69,7 +81,7 @@ enum WhatsNew {
                 WhatsNewHighlight(
                     icon: "map",
                     title: "A faster map, with current overview charts",
-                    detail: "The map opens much sooner. The zoomed-out charts built into the app are from the December 24 cycle, and the map says when one has expired. Changing your route no longer clears the chart you are looking at. The main map now stays north up: the button that let it turn is gone for now, because a turned chart could be drawn wrongly. You can still turn the Route map with two fingers. When you are zoomed out, holds, storm arrows, the marks for gaps in glide range and airway names now sit in their right places. Temporary flight restrictions, airspace, airways and your route are no longer cut off toward the edges of the screen, which was worst in Alaska."),
+                    detail: "The map opens much sooner. The zoomed-out charts built into the app are from the December 24 cycle, and the map says when one has expired. Changing your route no longer clears the chart you are looking at. In this build the main map stayed north up, because a turned chart could be drawn wrongly. When you are zoomed out, holds, storm arrows, the marks for gaps in glide range and airway names now sit in their right places. Temporary flight restrictions, airspace, airways and your route are no longer cut off toward the edges of the screen, which was worst in Alaska."),
                 WhatsNewHighlight(
                     icon: "book.closed",
                     title: "Safer logbook and notes",

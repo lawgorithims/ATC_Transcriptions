@@ -18,13 +18,13 @@ bundle + updates this file).
 
 | | |
 |---|---|
-| Fork repo (local) | `~/CommSight/maplibre-native` |
+| Fork repo (local) | `~/CommSight/maplibre-zoomfix` |
 | Fork remote (backup) | `git@github.com:lawgorithims/maplibre-native.git` (private) |
-| Fork branch | `globe/main` |
-| Fork commit | `e7843bbec2e5` |
+| Fork branch | `globe/zoom-blend-hit-test` (a straight continuation of `globe/main`; not pushed to the backup yet) |
+| Fork commit | `8eca32e3cca8` |
 | Upstream base | `4ec05558c849954b551c55300b31a48616d4da35` (maplibre/maplibre-native) |
-| Delta vs upstream | 44 commits, 93 files |
-| Recorded | 2026-07-22 |
+| Delta vs upstream | 62 commits, 111 files |
+| Recorded | 2026-12-30, first in app build 122 (builds up to 121: `c4f21a7b669a`) |
 
 ## ⚠️ Release-integrity risks (open)
 
@@ -41,6 +41,25 @@ bundle + updates this file).
    must be re-staged (`sync_fork.sh`) on any machine that rebuilds the renderer.
 
 ## Rebuild
+
+Since build 122 the engine is built with CMake, which needs no downloads. The scripts are in `ios/Tools/map-engine`:
+
+```
+cd ios/Tools/map-engine && tar xzf gen/out.tar.gz -C gen      # style sources that a Bazel target would generate
+./cfg.sh /tmp/engine-dev iphoneos        && ninja -C /tmp/engine-dev ios-sdk-static
+./cfg.sh /tmp/engine-sim iphonesimulator && ninja -C /tmp/engine-sim ios-sdk-static
+./framework.sh /tmp/engine-dev iphoneos        <old ios-arm64/MapLibre.framework>     /tmp/out-dev
+./framework.sh /tmp/engine-sim iphonesimulator <old simulator/MapLibre.framework>     /tmp/out-sim
+xcodebuild -create-xcframework -framework /tmp/out-dev/MapLibre.framework -framework /tmp/out-sim/MapLibre.framework \
+  -output ios/Vendor/MapLibre.xcframework
+```
+
+`framework.sh` takes headers, strings and pictures from the old framework. Copy `/tmp/out-dev/MapLibre.framework.dSYM` to
+`ios/Vendor` as well, put both UUIDs into `ios/Tools/map-engine.txt`, and make the bundle in `ios/Vendor-src` again. The ship
+script refuses an archive with any other engine. The simulator part is Apple silicon only. `sync_fork.sh` is for the older
+Bazel build from `globe/main`; do not use it for this one.
+
+The Bazel build, used up to build 121:
 
 ```
 cd ~/CommSight/maplibre-native

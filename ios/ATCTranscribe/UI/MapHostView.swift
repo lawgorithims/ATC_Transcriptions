@@ -92,6 +92,7 @@ struct MapHostView: View {
     /// Screen-point of the search-result highlight (streamed from the active engine, like the plate anchors),
     /// so the SwiftUI pulsing marker rides the map. nil when there's no highlight or it's off-screen-computed.
     @State private var searchPoint: CGPoint?
+    @State private var mapTurn = MapTurn()        // read by the north arrow alone, so a turn does not redraw this whole view
     /// Show the manual zoom / center-on-aircraft control bar on the map (toggled in the layers menu).
     @AppStorage("atc.map.zoomControls") private var showZoomControls = true
     /// The measuring rulers. Observed here so laying one down redraws the overlay; the gestures that
@@ -537,6 +538,7 @@ struct MapHostView: View {
             },
             onSearchPoint: { p in Task { @MainActor in if searchPoint != p { searchPoint = p } } },
             mapCommand: model.mapCommand,
+            onDirection: { d in Task { @MainActor in mapTurn.degrees = d } },
             onRenderStalled: {
                 // The MapLibre map produced no frames (MLNMapView blank-until-scene-refresh). Remount it
                 // first — the stall is usually transient — and only fall back to the classic map once the
@@ -720,6 +722,19 @@ struct MapHostView: View {
             Divider().frame(width: 28).overlay(model.palette.border)
             sideButton("minus", id: "map-zoom-out", label: "Zoom out") { model.sendMapCommand(.zoomOut) }
             Divider().frame(width: 28).overlay(model.palette.border)
+            // North lock. LOCKED (the default) pins the chart north-up and disables the two-finger rotate
+            // gesture outright, so the orientation can't be nudged in turbulence; unlocked restores free
+            // rotation of the globe. Tinted when locked — the one control here with an on/off state. Its arrow
+            // turns with the map: it is the one thing on the screen that always says where north is.
+            sideButton(model.northLocked ? "location.north.fill" : "location.north",
+                       id: "map-north-lock",
+                       label: model.northLocked ? "Chart locked north-up — tap to allow rotation"
+                                                : "Chart rotation unlocked — tap to lock north-up",
+                       active: model.northLocked, turn: mapTurn) {
+                model.northLocked.toggle()
+            }
+            .modifier(SpokenTurn(turn: mapTurn))
+            Divider().frame(width: 28).overlay(model.palette.border)
             sideButton("scope", id: "map-center-ownship", label: "Center on aircraft") { model.sendMapCommand(.centerOwnship) }
         }
         .background(model.palette.overlay, in: RoundedRectangle(cornerRadius: DS.Radius.r4))   // flat translucent bar
@@ -728,12 +743,14 @@ struct MapHostView: View {
         .offset(y: 80)                                    // bias below center → lower-right, clear of the corners
     }
 
-    private func sideButton(_ icon: String, id: String, label: String,
+    /// `active` tints the glyph for a control that has an ON state (the north lock); the plain
+    /// zoom/center buttons are momentary and leave it false.
+    private func sideButton(_ icon: String, id: String, label: String, active: Bool = false, turn: MapTurn? = nil,
                             _ action: @escaping () -> Void) -> some View {
         Button { Haptics.impact(.light); action() } label: {
-            Image(systemName: icon)
+            Group { if let turn { NorthArrow(turn: turn, icon: icon) } else { Image(systemName: icon) } }
                 .font(.system(size: 19, weight: .bold))
-                .foregroundStyle(model.palette.text)  // OPAQUE over the bar
+                .foregroundStyle(active ? model.palette.accent : model.palette.text)  // OPAQUE over the bar
                 .frame(width: 46, height: 46)
                 .contentShape(Rectangle())
         }
@@ -1027,4 +1044,25 @@ struct MapChrome: View {
                 .allowsHitTesting(false)          // read-only: never take a tap from the map
         }
     }
+}
+
+/// Which way the main map is turned: 90 with east up.
+final class MapTurn: ObservableObject {
+    @Published var degrees = 0.0
+}
+
+/// The map's direction for VoiceOver.
+private struct SpokenTurn: ViewModifier {
+    @ObservedObject var turn: MapTurn
+    func body(content: Content) -> some View {
+        let d = Int(turn.degrees.rounded()) % 360
+        content.accessibilityValue(d == 0 ? "North up" : "Turned, \(d) degrees up")
+    }
+}
+
+/// An arrow that points to north on the map.
+private struct NorthArrow: View {
+    @ObservedObject var turn: MapTurn
+    let icon: String
+    var body: some View { Image(systemName: icon).rotationEffect(.degrees(-turn.degrees)) }
 }

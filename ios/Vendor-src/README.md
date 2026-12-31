@@ -2,7 +2,7 @@
 
 `ios/Vendor/MapLibre.xcframework` is a locally-built fork of MapLibre Native, and
 `useMapLibreMap` defaults **true** — so that binary is the shipping map engine. The fork
-lives in a working copy at `~/CommSight/maplibre-native` (branch `globe/main`) that is
+lives in a working copy at `~/CommSight/maplibre-zoomfix` (branch `globe/zoom-blend-hit-test`) that is
 **not pushed anywhere**, and `Vendor/*` is gitignored, so nothing else in this repo records
 the renderer's source.
 
@@ -12,8 +12,8 @@ of public upstream, so the renderer can be fully reconstructed from this repo pl
 | | |
 |---|---|
 | Upstream base | `4ec05558c849954b551c55300b31a48616d4da35` (maplibre/maplibre-native) |
-| Fork tip | `e0e46cc3254013fc896404fc7c96c38eaf0de0a0` (`globe/main`) |
-| Contents | 43 commits, 92 files |
+| Fork tip | `8eca32e3cca86798349d383cb7dcff9c8b95e1f7` (`globe/zoom-blend-hit-test`) |
+| Contents | 62 commits, 111 files |
 
 ## Restore
 
@@ -21,7 +21,7 @@ of public upstream, so the renderer can be fully reconstructed from this repo pl
 git clone https://github.com/maplibre/maplibre-native.git
 cd maplibre-native
 git fetch ../path/to/globe-fork-delta.bundle 'refs/heads/*:refs/heads/*'
-git checkout globe/main            # verify: git rev-parse HEAD == the fork tip above
+git checkout globe/zoom-blend-hit-test            # verify: git rev-parse HEAD == the fork tip above
 ```
 
 Then rebuild the xcframework per `ios/docs/FORK.md`.
@@ -31,9 +31,9 @@ Then rebuild the xcframework per `ios/docs/FORK.md`.
 Regenerate on every renderer rebuild, and update the tip SHA here and in `FORK.md`:
 
 ```bash
-cd ~/CommSight/maplibre-native
+cd ~/CommSight/maplibre-zoomfix
 git bundle create <repo>/ios/Vendor-src/globe-fork-delta.bundle \
-  4ec05558c849954b551c55300b31a48616d4da35..globe/main
+  4ec05558c849954b551c55300b31a48616d4da35..globe/zoom-blend-hit-test
 ```
 
 **This is a stopgap, not a substitute for a real remote.** Create

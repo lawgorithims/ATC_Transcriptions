@@ -552,6 +552,8 @@ struct SavedMapCamera: Equatable {
     let savedAt: Date
     /// The MapLibre zoom level, or nil when the classic map saved this. See `restorePose`.
     let zoom: Double?
+    /// Which way was up: 0 with north up.
+    var direction = 0.0
 
     init(rect: MKMapRect, now: Date) {
         let region = MKCoordinateRegion(rect)
@@ -565,7 +567,7 @@ struct SavedMapCamera: Equatable {
 
     /// The MapLibre camera: its own center and zoom, with the visible rect kept only for its spans.
     /// On the globe the rect's midpoint is not where the map is centered.
-    init(center: CLLocationCoordinate2D, zoom: Double, visible rect: MKMapRect, now: Date) {
+    init(center: CLLocationCoordinate2D, zoom: Double, visible rect: MKMapRect, direction: Double = 0, now: Date) {
         let span = MKCoordinateRegion(rect).span
         centerLat = center.latitude
         centerLon = center.longitude
@@ -573,6 +575,7 @@ struct SavedMapCamera: Equatable {
         lonDelta = span.longitudeDelta
         savedAt = now
         self.zoom = zoom
+        self.direction = direction.isFinite ? direction : 0
     }
 
     var region: MKCoordinateRegion {
@@ -817,7 +820,7 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
         // The list has arrived since the map gave up on it: ask again for what is on screen.
         if phase == .failed(Self.noIndex) {
             phase = .empty
-            if let rect = lastVisibleRect { Task { await ensureVisible(rect, layer: layer) } }
+            if let rect = lastVisibleRect { Task { await ensureVisible(rect, span: lastSpan, layer: layer) } }
         }
         var changed = false, dropped = false
         let close = lastVisibleRect.map { isClose($0) } ?? false
@@ -886,17 +889,20 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
 
     /// The last region the map reported, whatever layer it was asked for under (see setLayer).
     private var lastVisibleRect: MKMapRect?
+    /// How wide that view is, in degrees, when the rect does not say: the box around a turned view is wider than the view.
+    private var lastSpan: Double?
 
     /// Free-pan: ensure the packs under the visible region are loaded (gated by zoom/scope so panning
     /// around at a wide zoom doesn't mass-download), and evict packs that have drifted away.
-    func ensureVisible(_ rect: MKMapRect, layer visibleLayer: ChartLayer) async {
-        lastVisibleRect = rect
+    func ensureVisible(_ rect: MKMapRect, span: Double? = nil, layer visibleLayer: ChartLayer) async {
+        lastVisibleRect = rect; lastSpan = span
         guard visibleLayer == layer, layer.isRaster, await ensureCatalog(), visibleLayer == layer else { return }
         await load(rects: [rect], gated: true)
     }
 
     /// Zoomed in far enough that free-pan may load packs.
     private func isClose(_ rect: MKMapRect) -> Bool {
+        if let lastSpan, let last = lastVisibleRect, MKMapRectEqualToRect(rect, last) { return lastSpan <= autoLoadSpanLimit }
         let span = MKCoordinateRegion(rect).span
         return span.latitudeDelta <= autoLoadSpanLimit && span.longitudeDelta <= autoLoadSpanLimit
     }
@@ -1608,9 +1614,7 @@ struct ChartMapView: UIViewRepresentable {
             let here = Coord(lat: ll.latitude, lon: ll.longitude)
             // Search box: the degree-span of ~2.5× the radius around the point, floored so a zoomed-in
             // view still has a non-degenerate box.
-            let off = mv.convert(CGPoint(x: pt.x + radius * 2.5, y: pt.y + radius * 2.5), toCoordinateFrom: mv)
-            let dLat = max(abs(ll.latitude - off.latitude), 0.002)
-            let dLon = max(abs(ll.longitude - off.longitude), 0.002)
+            let (dLat, dLon) = GlobeOverlay.span(at: pt, reach: radius * 2.5) { mv.convert($0, toCoordinateFrom: mv) }
             let box = BBox(minLat: ll.latitude - dLat, minLon: ll.longitude - dLon,
                            maxLat: ll.latitude + dLat, maxLon: ll.longitude + dLon)
             probeGen &+= 1

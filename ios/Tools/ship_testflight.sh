@@ -127,6 +127,12 @@ ARC_RC=$?
 # which is worse than none, so a mismatch warns and ships without rather than shipping a lie.
 MAPLIBRE_DSYM="${MAPLIBRE_DSYM:-Vendor/MapLibre.framework.dSYM}"
 APP_ML="$ARCHIVE/Products/Applications/$SCHEME.app/Frameworks/MapLibre.framework/MapLibre"
+# The framework is not in git, and the app builds against any version of it. This one line of git says which engine this
+# code was written for: with another, the turned map and taps would be wrong and nothing else would notice.
+WANT_ML="$(awk '$1 == "device" {print $2}' Tools/map-engine.txt)"
+HAVE_ML="$(dwarfdump --uuid "$APP_ML" 2>/dev/null | awk '{print $2}' | sort -u | tr '\n' ' ')"
+[ -n "$WANT_ML" ] && [ "${HAVE_ML% }" = "$WANT_ML" ] || die "this is not the map engine this code needs \
+(archive has '${HAVE_ML% }', Tools/map-engine.txt says '$WANT_ML'). See ios/docs/FORK.md."
 if [ -d "$MAPLIBRE_DSYM" ] && [ -f "$APP_ML" ]; then
   BIN_UUID="$(dwarfdump --uuid "$APP_ML" 2>/dev/null | awk '{print $2}' | sort -u | tr '\n' ' ')"
   SYM_UUID="$(dwarfdump --uuid "$MAPLIBRE_DSYM" 2>/dev/null | awk '{print $2}' | sort -u | tr '\n' ' ')"

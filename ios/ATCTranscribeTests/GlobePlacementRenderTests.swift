@@ -2,7 +2,7 @@ import XCTest
 import MapLibre
 @testable import ATCTranscribe
 
-/// Draws the real map on the globe, north up, and measures where each overlay's ink lands.
+/// Draws the real map on the globe, north up and turned, and measures where each overlay's ink lands.
 ///
 /// The engine draws some layer types at the flat-map place while the chart under them is on the globe. A layer is
 /// measured by drawing the map with it and without it: every pixel that changed is its ink. The right place comes
@@ -14,6 +14,7 @@ final class GlobePlacementRenderTests: XCTestCase {
 
     private static let upright = CGSize(width: 1024, height: 1366)       // iPad 13
     private static var size = upright
+    private static var turned = 0.0                                      // the map's direction
     private var center = CLLocationCoordinate2D(latitude: 41.6, longitude: -77.4)
     private var window: UIWindow?
     private var coordinator: MapLibreChartView.Coordinator?
@@ -21,13 +22,20 @@ final class GlobePlacementRenderTests: XCTestCase {
     override func tearDown() async throws {
         coordinator?.teardown(); coordinator = nil
         window?.isHidden = true; window = nil
-        Self.size = Self.upright
+        Self.size = Self.upright; Self.turned = 0
     }
 
     // MARK: the right place
 
-    /// Where the engine draws a place: north up, level. `mix(flat, globe)` in clip space, as `projectTilePos` does.
-    nonisolated static func truth(_ c: CLLocationCoordinate2D, center: CLLocationCoordinate2D, zoom: Double, size: CGSize) -> CGPoint {
+    /// Where a place belongs on a level map: with the map's direction at 50, north points 50 degrees left of up.
+    private static func truth(_ c: CLLocationCoordinate2D, center: CLLocationCoordinate2D, zoom: Double, size: CGSize) -> CGPoint {
+        let p = northUp(c, center: center, zoom: zoom, size: size), a = turned * .pi / 180
+        let x = Double(p.x) - Double(size.width) / 2, y = Double(p.y) - Double(size.height) / 2
+        return CGPoint(x: Double(size.width) / 2 + x * cos(a) + y * sin(a), y: Double(size.height) / 2 - x * sin(a) + y * cos(a))
+    }
+
+    /// The same with north up. `mix(flat, globe)` in clip space, as `projectTilePos` does.
+    nonisolated static func northUp(_ c: CLLocationCoordinate2D, center: CLLocationCoordinate2D, zoom: Double, size: CGSize) -> CGPoint {
         let world = 512 * pow(2, zoom), rad = Double.pi / 180, d = 1.5 * Double(size.height)
         func my(_ lat: Double) -> Double { 0.5 - log(tan(.pi / 4 + lat * rad / 2)) / (2 * .pi) }
         let fx = (c.longitude - center.longitude) / 360 * world, fy = (my(c.latitude) - my(center.latitude)) * world
@@ -39,14 +47,14 @@ final class GlobePlacementRenderTests: XCTestCase {
                        y: Double(size.height) / 2 + d * (fy * (1 - t) + gy * t) / w)
     }
 
-    /// The place drawn at an offset from the middle of the screen (Newton on `truth`; near enough to place a test shape).
+    /// The place drawn at an offset from the middle of the screen (Newton on `northUp`; near enough to place a test shape).
     private func place(_ dx: Double, _ dy: Double, zoom: Double) -> CLLocationCoordinate2D {
         var c = center
-        let world = 512 * pow(2, zoom)
+        let world = 512 * pow(2, zoom), a = Self.turned * .pi / 180, x = dx * cos(a) - dy * sin(a), y = dx * sin(a) + dy * cos(a)
         for _ in 0..<30 {
-            let p = Self.truth(c, center: center, zoom: zoom, size: Self.size)
-            c.longitude += (Double(Self.size.width) / 2 + dx - Double(p.x)) / world * 360
-            c.latitude -= (Double(Self.size.height) / 2 + dy - Double(p.y)) / world * 360 * cos(c.latitude * .pi / 180)
+            let p = Self.northUp(c, center: center, zoom: zoom, size: Self.size)
+            c.longitude += (Double(Self.size.width) / 2 + x - Double(p.x)) / world * 360
+            c.latitude -= (Double(Self.size.height) / 2 + y - Double(p.y)) / world * 360 * cos(c.latitude * .pi / 180)
         }
         return c
     }
@@ -234,6 +242,7 @@ final class GlobePlacementRenderTests: XCTestCase {
         let env = ProcessInfo.processInfo.environment, shots = env["GLOBE_SHOTS"]
         let zooms = env["GLOBE_ZOOMS"].map { $0.split(separator: ",").compactMap { Double($0) } }
             ?? (shots == nil ? [8.3] : [4.4, 6, 6.7, 8, 8.5, 10, 10.55, 11.4, 11.5, 12.5])
+        let views = zooms.map { ($0, 0.0) } + (shots == nil ? [(8.3, 50), (11.5, 200)] : [(4.4, 50), (6, 200), (8, 50), (8.5, 315), (10, 110), (11.4, 50), (11.5, 200), (12.5, 50)])
         let map = try await startMap(), c = try XCTUnwrap(coordinator)
         XCTAssertEqual(GlobeOverlay.flatDrawn(try XCTUnwrap(map.style).layers), [], "these are drawn at the flat-map place")
         for l in try XCTUnwrap(map.style).layers where l is MLNLineStyleLayer || l is MLNFillStyleLayer {
@@ -241,38 +250,39 @@ final class GlobePlacementRenderTests: XCTestCase {
             XCTAssertFalse(["airways-labels", "airspace-labels", "nav", "wxtrend", "storm-labels", "tfr-labels", "traffic", "ownship", "route-wpt"].contains(id),
                            "\(l.identifier) would be cut off: its source has no margin")
         }
-        for z in zooms {
+        for (z, turn) in views {
+            Self.turned = turn; c.northLocked = turn == 0
             // Deep in, the middle is a VOR, so that there are airways on the screen.
             center = z > 12 ? .init(latitude: 41.695, longitude: -77.42) : .init(latitude: 41.6, longitude: -77.4)
             let s = scene(zoom: z)
             apply(s, to: c)                                                 // may frame the route: the camera goes after it
-            map.setCenter(center, zoomLevel: z, animated: false)
+            map.setCenter(center, zoomLevel: z, animated: false); map.setDirection(turn, animated: false)
             try await pause(4)
             try await settle()
-            XCTAssertEqual(map.zoomLevel, z, accuracy: 0.001)
+            XCTAssertEqual(map.zoomLevel, z, accuracy: 0.001); XCTAssertEqual(map.direction, turn, accuracy: 0.001)
             // What the app hangs over the map (rulers, search marker, plate corners, wind) and what a touch means.
             for p in [CGPoint(x: 60, y: 60), CGPoint(x: 960, y: 1300), CGPoint(x: 512, y: 200)] {
-                let there = map.drawnCoordinate(at: p, onGlobe: true), drawn = Self.truth(there, center: center, zoom: z, size: Self.size)
-                let back = map.drawnPoint(for: there, onGlobe: true), plain = map.convert(there, toPointTo: map)
-                print(String(format: "GLOBE z%.1f touch at %.0f,%.0f: off %.1f, there and back %.1f, the engine's own answer off %.1f", z, p.x, p.y,
-                             hypot(drawn.x - p.x, drawn.y - p.y), hypot(back.x - p.x, back.y - p.y), hypot(plain.x - drawn.x, plain.y - drawn.y)))
-                XCTAssertLessThan(hypot(drawn.x - p.x, drawn.y - p.y), 1.5, "a touch at zoom \(z) means another place")
+                let there = map.convert(p, toCoordinateFrom: map), drawn = Self.truth(there, center: center, zoom: z, size: Self.size)
+                let back = map.convert(there, toPointTo: map)
+                print(String(format: "GLOBE z%.1f turned %.0f touch at %.0f,%.0f: off %.1f, there and back %.1f", z, turn, p.x, p.y,
+                             hypot(drawn.x - p.x, drawn.y - p.y), hypot(back.x - p.x, back.y - p.y)))
+                XCTAssertLessThan(hypot(drawn.x - p.x, drawn.y - p.y), 1.5, "a touch at zoom \(z) turned \(turn) means another place")
                 XCTAssertLessThan(hypot(back.x - p.x, back.y - p.y), 0.5)
             }
-            if let shots { try picture().image.pngData()?.write(to: URL(fileURLWithPath: "\(shots)/z\(z).png")) }
+            if let shots { try picture().image.pngData()?.write(to: URL(fileURLWithPath: "\(shots)/z\(z)-\(Int(turn)).png")) }
 
             func check(_ name: String, _ ids: [String], _ lines: [[CLLocationCoordinate2D]], astray: Double, covered: Double) async throws {
                 let line = lines.flatMap { screenLine($0, zoom: z) }
                 var f = fit(try await ink(of: ids, map: map), to: line)
                 // A busy Mac draws late, and names still loading blink. What is in the wrong place stays there.
                 for _ in 0..<6 where f.astray > astray || f.covered < covered {
-                    print(String(format: "GLOBE z%.1f %@ again: ink %d astray %.1f covered %.0f%%", z, name, f.ink, f.astray, f.covered * 100))
+                    print(String(format: "GLOBE z%.1f turned %.0f %@ again: ink %d astray %.1f covered %.0f%%", z, turn, name, f.ink, f.astray, f.covered * 100))
                     try await pause(2)
                     f = fit(try await ink(of: ids, map: map), to: line)
                 }
-                print(String(format: "GLOBE z%.1f %@ ink %d astray %.1f covered %.0f%%", z, name, f.ink, f.astray, f.covered * 100))
-                XCTAssertLessThanOrEqual(f.astray, astray, "\(name) at zoom \(z) is drawn away from its place")
-                XCTAssertGreaterThanOrEqual(f.covered, covered, "\(name) at zoom \(z) has parts missing")
+                print(String(format: "GLOBE z%.1f turned %.0f %@ ink %d astray %.1f covered %.0f%%", z, turn, name, f.ink, f.astray, f.covered * 100))
+                XCTAssertLessThanOrEqual(f.astray, astray, "\(name) at zoom \(z) turned \(turn) is drawn away from its place")
+                XCTAssertGreaterThanOrEqual(f.covered, covered, "\(name) at zoom \(z) turned \(turn) has parts missing")
             }
             func cl(_ p: [Coord]) -> [CLLocationCoordinate2D] { p.map { .init(latitude: $0.lat, longitude: $0.lon) } }
             let ring = cl(s.tfrs[0].polygon)
@@ -290,7 +300,7 @@ final class GlobePlacementRenderTests: XCTestCase {
             let airways = Airways.inRegion(BBox(minLat: b.sw.latitude - la, minLon: b.sw.longitude - lo,
                                                 maxLat: b.ne.latitude + la, maxLon: b.ne.longitude + lo)).map { cl($0.points) }
             guard z > 7 else { continue }                                   // this screen is too wide for airways at 6
-            XCTAssertFalse(airways.isEmpty, "no airways to check at zoom \(z)")
+            XCTAssertFalse(airways.isEmpty, "no airways to check at zoom \(z) turned \(turn)")
             let symbols = map.style?.layers.compactMap { $0 as? MLNSymbolStyleLayer }.filter(\.isVisible) ?? []
             symbols.forEach { $0.isVisible = false }                        // they cover parts of the lines
             try await pause(0.7)
@@ -299,6 +309,62 @@ final class GlobePlacementRenderTests: XCTestCase {
             try await pause(1.5)
             try await check("airway names", ["airways-label"], airways, astray: 14, covered: 0)
         }
+    }
+
+    /// Runways are part of an airport's symbol, so the symbol turns with the map.
+    func testAirportSymbolsTurnWithTheMap() async throws {
+        let map = try await startMap(); _ = coordinator
+        for id in ["nav-sym", "route-wpt-sym"] {
+            let l = try XCTUnwrap(map.style?.layer(withIdentifier: id) as? MLNSymbolStyleLayer, id)
+            XCTAssertEqual("\(try XCTUnwrap(l.iconRotationAlignment.constantValue, id))", "map", id)
+        }
+    }
+
+    /// The lock can be tapped while two fingers are still turning the map. The map has to go on telling where it is: that is
+    /// what loads charts and airspace.
+    func testLockingInTheMiddleOfATurnDoesNotStopTheMapFromReporting() async throws {
+        let map = try await startMap(), c = try XCTUnwrap(coordinator)
+        c.northLocked = false
+        apply(Scene(), to: c)
+        XCTAssertTrue(map.isRotateEnabled)
+        map.setCenter(center, zoomLevel: 8, animated: false); map.setDirection(40, animated: false)
+        try await pause(1)
+        map.perform(Selector(("notifyGestureDidBegin"))); map.setValue(true, forKey: "rotating")     // what the first move of two fingers does
+        c.northLocked = true
+        c.applyLatest()
+        try await pause(1.5)
+        XCTAssertEqual(map.direction, 0, accuracy: 0.5, "locked, but still turned")
+        // Something stops the turn back to north part way: it is finished once the map is at rest.
+        map.setDirection(25, animated: false)
+        try await pause(2)
+        XCTAssertEqual(map.direction, 0, accuracy: 0.5, "locked, but left turned")
+        var told: SavedMapCamera?
+        c.onVisibleRegion = { told = $1 }
+        map.setCenter(.init(latitude: 42.4, longitude: -76), zoomLevel: 8, animated: false)
+        try await pause(1.5)
+        XCTAssertEqual(try XCTUnwrap(told, "the map no longer reports where it is").centerLat, 42.4, accuracy: 0.01)
+    }
+
+    /// Turned at the same zoom, the map shows as much as before, so what is drawn and loaded must not change; and the
+    /// direction is kept for when the map is made again.
+    func testATurnDoesNotCountAsZoomingOut() async throws {
+        let map = try await startMap(), c = try XCTUnwrap(coordinator)
+        c.northLocked = false
+        apply(Scene(), to: c)
+        for z in [7.0, 9, 11.5] {
+            map.setCenter(center, zoomLevel: z, animated: false); map.setDirection(0, animated: false)
+            let up = MapLibreChartView.Coordinator.visibleSpan(map)
+            for d in [45.0, 90, 200] {
+                map.setDirection(d, animated: false)
+                let s = MapLibreChartView.Coordinator.visibleSpan(map)
+                XCTAssertEqual(s.lat / up.lat, 1, accuracy: 0.1, "zoom \(z) turned \(d)"); XCTAssertEqual(s.lon / up.lon, 1, accuracy: 0.1, "zoom \(z) turned \(d)")
+            }
+        }
+        var told: SavedMapCamera?
+        c.onVisibleRegion = { told = $1 }
+        map.setDirection(75, animated: false)
+        try await pause(1.5)
+        XCTAssertEqual(try XCTUnwrap(told).direction, 75, accuracy: 0.01)
     }
 
     /// A TFR as big as the screen, in Alaska: every part of it is drawn, and no edge that it does not have. The flat place is

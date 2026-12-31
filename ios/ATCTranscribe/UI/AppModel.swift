@@ -1062,12 +1062,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// The globe map is always north-up. The pilot could unlock this until build 121; the control is gone
-    /// because the map engine draws a rotated globe turned the wrong way below zoom 12, and works out taps
-    /// wrongly above it, while the aircraft arrows turn correctly. An arrow could then point 90 degrees or
-    /// more off the chart under it. A pilot's stored choice ("atc.map.northLock") is not read and is left
-    /// alone, so it can come back with a corrected engine.
-    let northLocked = true
+    /// Lock the chart north-up. When true the two-finger rotate gesture is DISABLED on the map and the
+    /// camera is snapped back to a 0° bearing — an accidental twist in turbulence can't leave the pilot
+    /// flying a rotated chart. Default ON (north-up is the chart convention); the map's compass button
+    /// unlocks it for those who want to spin the globe. Persisted.
+    @Published var northLocked = (UserDefaults.standard.object(forKey: "atc.map.northLock") as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(northLocked, forKey: "atc.map.northLock") }
+    }
 
     /// Live precipitation-radar overlay (RainViewer, internet). Persisted, default off; the RainViewerService
     /// fetches the latest frame while it's on + foregrounded + not thermally throttled.

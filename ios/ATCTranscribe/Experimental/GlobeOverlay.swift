@@ -4,8 +4,9 @@ import UIKit
 
 /// Drawing overlays so that they land on the globe.
 ///
-/// The map engine puts solid lines, fills, pictures and symbols placed at a POINT on the globe. Everything else it
-/// still draws at the flat-map place, which at zoom 11 and below is 1/cos(latitude) further from the middle of the
+/// The engine up to build 121 put only solid lines, fills, pictures and symbols placed at a POINT on the globe. Build 122's
+/// engine puts everything there, so what follows is no longer needed, but it does no harm and works with either. The old
+/// one drew everything else at the flat-map place, which at zoom 11 and below is 1/cos(latitude) further from the middle of the
 /// screen: dashed, patterned and gradient lines, circles, text or icons placed along a line, symbols that lie flat on
 /// the map, and the thin edge it adds to a fill. So this app uses none of those: a dashed line is cut into short solid
 /// pieces here, and an airway's name is a point with an angle. `flatDrawn` lists offenders for the tests.
@@ -260,7 +261,8 @@ enum GlobeOverlay {
     /// Where to print a line's name: at its middle and every `nameSpacing` points either way, turned along the line and never
     /// upside down. The places depend only on the line and the zoom level, so panning does not move them, and
     /// zooming in one level keeps them and adds one between each two (except across 11 to 12, where the scale changes).
-    static func names(along line: [CLLocationCoordinate2D], in box: BBox, levels: ClosedRange<Int>) -> [Name] {
+    /// `turned` is the map's direction: which way is upside down depends on it.
+    static func names(along line: [CLLocationCoordinate2D], in box: BBox, levels: ClosedRange<Int>, turned: Double = 0) -> [Name] {
         let t = Track(line)
         guard t.pts.count >= 2 else { return [] }
         var out: [Name] = []
@@ -274,7 +276,7 @@ enum GlobeOverlay {
                 guard c.latitude >= box.minLat, c.latitude <= box.maxLat, c.longitude >= box.minLon, c.longitude <= box.maxLon else { continue }
                 let a = t.point(at: max(s - half, 0)), b = t.point(at: min(s + half, t.length))
                 out.append(Name(zmin: level == levels.lowerBound ? 0 : level, zmax: level == levels.upperBound ? 99 : level + 1,
-                                at: c, angle: upright(atan2(Double(b.y - a.y), Double(b.x - a.x)) * 180 / .pi)))
+                                at: c, angle: upright(atan2(Double(b.y - a.y), Double(b.x - a.x)) * 180 / .pi - turned) + turned))
             }
         }
         return out
@@ -287,38 +289,19 @@ enum GlobeOverlay {
         return a
     }
 
-    // MARK: zoom 11 to 12
+    // MARK: taps
 
-    /// Between zoom 11 and 12 the engine draws a mix of the globe and the flat map, but its conversions between a place and
-    /// a screen point use the globe alone, up to 58 pt off at latitude 39. This is the point that is drawn. It holds for a
-    /// level map with north up; the engine's own answer is used for any other.
-    static func drawn(globe: CGPoint, flat: CGPoint, zoom: Double) -> CGPoint {
-        let t = min(max(12 - zoom, 0), 1)
-        return CGPoint(x: Double(flat.x) * (1 - t) + Double(globe.x) * t, y: Double(flat.y) * (1 - t) + Double(globe.y) * t)
-    }
-
-    /// The flat map's point for a place, `middle` being where `center` is on the screen.
-    static func flat(_ c: CLLocationCoordinate2D, center: CLLocationCoordinate2D, middle: CGPoint, zoom: Double) -> CGPoint {
-        let world = 512 * pow(2, zoom)
-        func y(_ lat: Double) -> Double { asinh(tan(min(max(lat, -85), 85) * .pi / 180)) / (2 * .pi) }
-        let dx = (c.longitude - center.longitude).remainder(dividingBy: 360) / 360
-        return CGPoint(x: Double(middle.x) + dx * world, y: Double(middle.y) - (y(c.latitude) - y(center.latitude)) * world)
-    }
-
-    /// The place drawn at `point`: `project` is tried and corrected until it lands there.
-    static func place(at point: CGPoint, start: CLLocationCoordinate2D, zoom: Double,
-                      project: (CLLocationCoordinate2D) -> CGPoint) -> CLLocationCoordinate2D {
-        var c = start
-        let t = min(max(12 - zoom, 0), 1)
-        let world = 512 * pow(2, zoom) * ((1 - t) + t * pow(max(cos(start.latitude * .pi / 180), 0.05), t))
-        for _ in 0..<12 {
-            guard c.latitude.isFinite, c.longitude.isFinite, abs(c.latitude) < 85 else { return start }
-            let p = project(c), dx = Double(point.x - p.x), dy = Double(point.y - p.y)
-            if hypot(dx, dy) < 0.01 { break }
-            c.longitude += dx / world * 360
-            c.latitude -= dy / world * 360 * cos(c.latitude * .pi / 180)
+    /// How far a search around a tap reaches, in degrees each way: `reach` points on the screen, however the map is turned.
+    /// One corner is not enough. With the map turned 45 degrees it lies straight north or east of the tap.
+    static func span(at p: CGPoint, reach: CGFloat, place: (CGPoint) -> CLLocationCoordinate2D) -> (lat: Double, lon: Double) {
+        let mid = place(p)
+        var lat = 0.002, lon = 0.002
+        for side in [reach, -reach] {
+            let c = place(CGPoint(x: p.x + reach, y: p.y + side))
+            guard c.latitude.isFinite, c.longitude.isFinite else { continue }        // beside the globe
+            lat = max(lat, abs(c.latitude - mid.latitude)); lon = max(lon, abs((c.longitude - mid.longitude).remainder(dividingBy: 360)))
         }
-        return c
+        return (lat, lon)
     }
 
     // MARK: check
@@ -383,25 +366,5 @@ extension MLNStyle {
             }
             src.shape = mine.isEmpty ? nil : MLNShapeCollectionFeature(shapes: mine)
         }
-    }
-}
-
-extension MLNMapView {
-    private var mixesGlobeAndFlat: Bool { zoomLevel > 11 && zoomLevel < 12 && abs(direction.remainder(dividingBy: 360)) < 0.5 && camera.pitch < 0.5 }
-
-    /// `convert(_:toPointTo:)`, right between zoom 11 and 12 on the globe too.
-    func drawnPoint(for c: CLLocationCoordinate2D, onGlobe: Bool, in view: UIView? = nil) -> CGPoint {
-        let globe = convert(c, toPointTo: view ?? self)
-        guard onGlobe, mixesGlobeAndFlat else { return globe }
-        let mid = centerCoordinate
-        return GlobeOverlay.drawn(globe: globe, flat: GlobeOverlay.flat(c, center: mid, middle: convert(mid, toPointTo: view ?? self), zoom: zoomLevel),
-                                  zoom: zoomLevel)
-    }
-
-    /// `convert(_:toCoordinateFrom:)`, right between zoom 11 and 12 on the globe too.
-    func drawnCoordinate(at p: CGPoint, onGlobe: Bool) -> CLLocationCoordinate2D {
-        let start = convert(p, toCoordinateFrom: self)
-        guard onGlobe, mixesGlobeAndFlat else { return start }
-        return GlobeOverlay.place(at: p, start: start, zoom: zoomLevel) { drawnPoint(for: $0, onGlobe: true) }
     }
 }
