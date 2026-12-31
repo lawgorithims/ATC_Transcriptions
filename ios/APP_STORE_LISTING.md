@@ -5,6 +5,18 @@ build and what still blocks it; this file is only what goes in the App Store Con
 
 Every character count below was measured against Apple's limit, not estimated.
 
+> ⚠️ **2026-12-31: an Obelisk account is now required.** This pack was written when the account was
+> optional, and the reviewer was told so. Four places were rewritten for the requirement and have
+> to be pasted into App Store Connect again before the first build that carries it is submitted:
+> the description (§2), the review notes and Sign-In Information (§5), and the demo-account step
+> (§8). §4's answers do not change, only the reason given for them. What the app does, and what it
+> deliberately does not do, is in `HANDOFF_ACCOUNT_REQUIRED.md`.
+>
+> Three things this file cannot do for you, each explained where it comes up: read the live
+> guideline text (§5), bring the Location purpose string into line with the review notes (§5), and
+> re-read the website's privacy policy and landing copy, which were written for an optional
+> account (§8).
+
 ---
 
 ## 0. The rename — already done, correctly
@@ -89,12 +101,29 @@ Cycle 2611 is aboard. Offline FAA charts, coded approaches, georeferenced plates
 Under the 4,000-character limit. Written from what the build actually does — nothing here describes
 a feature that is compiled out.
 
+**The second paragraph is the replacement for "There is no account to create before you can fly",**
+which was true of 1.0 and is false from the build that requires an account. It gives the one reason
+there is: the pilot's plan is held on the account. It gives no other, because no other has been
+confirmed as true of this build. Its last sentence says what the sign-in screen does in an
+aircraft, in a shorter form of what the review notes say (§5); when one changes, check the other. It does not say the
+app "opens without asking" with no connection, because that is not what happens: the sign-in
+screen appears, and the pilot taps Continue. The three cases it names are the ones a pilot will
+recognise, not the whole list: the button is also offered for an hour after the aircraft was last
+moving and when signing in does not go through. The review notes give all of it, and
+`HANDOFF_ACCOUNT_REQUIRED.md` §1 is the exact statement.
+
 ```
 Obelisk is an electronic flight bag that works with no signal.
 
-Charts, procedures, plates and planning all run on your device. There is no account to create
-before you can fly, nothing about your flying leaves the iPad, and the moving map keeps working
-when the cell service does not.
+Charts, procedures, plates and planning all run on your device. Nothing about your flying leaves
+the iPad, and the moving map keeps working when the cell service does not.
+
+Obelisk needs an Obelisk account, because your plan is held on it. Nothing is sold in this version,
+and every feature is unlocked. You sign in once on each device. After that Obelisk does not ask
+again, with or without a connection, unless you sign out or delete the account yourself. Obelisk is
+used in flight, so on a device that has not signed in yet the sign-in screen offers "Continue
+without signing in" whenever it cannot reach the account server, cannot confirm that the device is
+stopped, or the aircraft is moving.
 
 OFFLINE CHARTS
 • FAA VFR sectionals and IFR low and high enroute charts, full CONUS
@@ -194,9 +223,20 @@ is a rejection. Audited against the shipping code on 2026-11-11; what was checke
 
 ### Why each answer is what it is
 
-- **Email, name and user id are collected ONLY if the pilot signs in.** An account is optional and
-  the app is fully usable without one; an app that is never signed into makes no request to our
-  servers at all. Linked by definition — recognising the pilot next time is the point.
+- **Email, name and user id are collected when the pilot signs in or creates an account.** From the
+  build that requires an account, the app asks every pilot to do that, because their plan is held
+  on the account. So expect nearly every install to send the three, where under the optional
+  account most never did. **The answers above do not change**: the same three data types, linked,
+  App Functionality, no tracking. Linked by definition — recognising the pilot next time is the
+  point. A pilot who taps "Continue without signing in" (offered when the app cannot reach the
+  account server, cannot confirm the device is stopped, the aircraft is moving or was within the
+  hour, or signing in did not go through) sends none of them.
+  ⚠️ **This bullet used to say that an app that is never signed into makes no request to our
+  servers at all. Do not repeat that to a reviewer; it stopped being true before the account became
+  required.** The daily update check (`AppUpdateChecker`) and now the sign-in screen's check that
+  the account server is answering (`AccountAPI.hostAnswers`) both send
+  `GET https://obeliskaerospace.com/api/version`. Neither sends a token, an account, a device id or
+  a position (each says so in its own comment), so neither adds anything to the answers above.
 - **Precise location is collected but NOT linked.** With the online traffic layer switched on, the
   app asks `api.adsb.lol` for traffic around a point, and that point is ownship's position:
   `https://api.adsb.lol/v2/point/{lat}/{lon}/{radius}`. A third-party request, so it is declared.
@@ -266,8 +306,13 @@ were removed.
 
 ## 5. App Review notes
 
-Paste into **App Review Information → Notes**. Written to pre-empt the three questions this app
-will actually draw.
+Paste into **App Review Information → Notes**. Written to pre-empt the questions this app will
+actually draw. The first of them is now the sign-in screen, so that comes straight after what the
+app is.
+
+⚠️ **These notes replace the 1.0 notes, which said "SIGNING IN IS OPTIONAL — PLEASE TRY IT BOTH
+WAYS".** Submitting a build that requires an account with the old notes still in App Store Connect
+tells the reviewer the opposite of what the binary does.
 
 ```
 WHAT THIS APP IS
@@ -275,15 +320,39 @@ Obelisk is an electronic flight bag for general-aviation pilots. Charts, instrum
 approach plates, airport data and flight planning run on the device and work with no network
 connection.
 
-SIGNING IN IS OPTIONAL — PLEASE TRY IT BOTH WAYS
-No account is needed to use any feature. Launch the app and everything is available immediately.
-An account exists only so a subscription can follow a pilot to another device; it unlocks nothing
-in this build.
+AN OBELISK ACCOUNT IS REQUIRED
+Obelisk asks every pilot to sign in or create an Obelisk account, because the pilot's plan is held
+on that account. Nothing is sold in this build, and every feature is unlocked for every account.
 
-If you would like to exercise the account screens, they are at Settings -> Account. Sign-up is
-open: Sign in with Apple, or email + password, creates an account immediately with no invite code
-and no email verification step. Account deletion is in-app at
-Settings -> Account -> Delete account, and it cancels any billing before it removes the record.
+A device that has not signed in opens on the sign-in screen. Sign-up is open on that screen: Sign
+in with Apple, or email and password, creates an account immediately with no invite code and no
+email verification step. A demo account is in Sign-In Information.
+
+Once a device has signed in, the sign-in screen does not come back, even with no connection or
+after the session has ended. It returns only after the pilot's own Sign out or Delete account, and
+then the next time the app opens.
+
+WHY THE SIGN-IN SCREEN CAN OFFER "CONTINUE WITHOUT SIGNING IN"
+Obelisk is used in flight, often with no connection, and a pilot must not be locked out of the
+charts in the air. So the sign-in screen offers "Continue without signing in" when the app cannot
+reach the account server, when it cannot confirm that the device is stopped, when the aircraft is
+moving or has moved in the last hour, or when signing in does not go through (an attempt the
+server did not answer, or three attempts refused). At 30 knots or more the screen takes itself
+away. A pilot who continues is asked again the next time the app opens, and can sign in at any
+time at Settings (the gear on the Map tab) -> Account.
+
+You may see that button during review. A device indoors, or one with no GPS, often cannot confirm
+that it is stopped, and the button then appears after a short wait. On a device that has a
+connection and a GPS position showing that it is stopped, the button does not appear and signing
+in is needed to continue.
+
+ACCOUNT DELETION
+Account deletion is in the app at Settings (the gear on the Map tab) -> Account -> Delete account,
+and it cancels any billing before it removes the record. Afterwards the app keeps running, and the
+sign-in screen returns the next time it opens. Sign out and Delete account are unavailable while
+the device is moving, and the page says so. If you test deletion, please use a separate account so
+that the demo account stays available: sign out at Settings -> Account, and create one on the form
+shown there.
 
 NO PURCHASES IN THIS BUILD
 There is no in-app purchase, no paywall, no price shown anywhere, and no link to any external
@@ -300,41 +369,107 @@ this, and it warns the pilot with an unmissable banner whenever any bundled data
 its FAA cycle rather than presenting stale data as current.
 
 LOCATION
-Location is used to show the aircraft's position on the chart and to compute glide range, all
-on-device. It is sent off the device only when the optional online traffic layer is enabled, to
-request traffic near that point, with no identifier attached.
+Location is used to show the aircraft's position on the chart, to compute glide range, and to tell
+whether the device is stopped before the app insists on signing in, all on-device. It is sent off
+the device only when the optional online traffic layer is enabled, to request traffic near that
+point, with no identifier attached.
 ```
 
-### Sign-In Information: leave it unchecked, and provide no demo account
+### ⚠️ The LOCATION paragraph now says more than the purpose string does
+
+The notes above tell Apple that Location is also used "to tell whether the device is stopped before
+the app insists on signing in". That is true of the binary. **The purpose string iOS shows with the
+Location question does not say it.** `NSLocationWhenInUseUsageDescription` in `ios/project.yml`
+still reads: "Obelisk shows your aircraft's position on the chart map using your device's GPS."
+
+So the review notes describe a use that the purpose string leaves out, and a reviewer can hold the
+two side by side: on a first launch the Location question comes up over the sign-in screen itself.
+**Update the string in `project.yml` before the build is archived** (it is compiled in), so that it names both uses in plain
+words, for example: "Obelisk shows your aircraft's position on the chart map using your device's
+GPS, and uses it on this device to tell whether the aircraft is stopped." The wording is the
+owner's. The change that made the account required did not edit `project.yml`, on purpose, so this
+is still to do. One test reads that key (`TranscriptionGateTests`), and it only objects to a
+string that mentions transcribing. Apple's guidelines have a sentence about what purpose strings
+must cover; read it on the live page with the rest (below) and do not take its number from here.
+
+### Sign-In Information: tick "Sign-in required", and supply a demo account
 
 App Store Connect's **App Review Information → Sign-In Information** has a *"Sign-in required"*
-checkbox. **Leave it off.** Apple asks for demo credentials when a reviewer cannot reach features
-without them, and nothing here is behind a login:
+checkbox. **Tick it, and fill in a demo account's user name and password.** This reverses what this
+section said for 1.0, when the account was optional, the box stayed off and no demo account
+existed. From the build that requires an account, a reviewer on a stationary device with a
+connection is stopped at the sign-in screen, and a reviewer stopped at a login with no credentials
+is a rejection before any feature has been seen.
 
-- `EntitlementStore.resolve()` returns `.proPerformance` unconditionally in this build — the
-  account does not feed it at all, by the decision recorded in §3 of `APP_STORE_SUBMISSION.md`.
-- The only use of `isSignedIn` outside the account screens themselves is `SettingsSheet.swift:38`,
-  choosing which SF Symbol to draw on the row. Verified by grep over `ATCTranscribe/`.
-- Sign-up is open and instant (`app/api/auth/native/signup/route.ts` — validate, insert, return a
-  session; no invite code, no verification mail), so a reviewer who wants to see the signed-in
-  screens or test the deletion path can make an account faster than they could type given ones.
+The demo account:
 
-Checking the box would also be the wrong signal: it tells review this app needs a login, which is
-an invitation to examine it against 5.1.1(i) — the guideline the optional account was designed
-around in the first place.
+- **Create it on the live site as an ordinary email-and-password account, and type it straight
+  into the two App Store Connect fields.**
+  ⚠️ **NEVER write its address or its password in this repository, a commit message, an issue or a
+  script. This repository is public.**
+- **It needs no plan.** `EntitlementStore.resolve()` returns `.proPerformance` unconditionally in
+  this build and does not read the account at all, by the decision recorded in §3 of
+  `APP_STORE_SUBMISSION.md`. Any account sees every feature.
+- **Sign in with it on a device running the build you are about to submit, before you submit.**
+  That checks that the site is up and that the login route accepts the account. ⚠️ **It does not
+  check `/api/version`.** If that route is broken the sign-in still succeeds; the only effect is
+  that the sign-in screen offers Continue to everybody, and the requirement is silently off. So
+  run the `curl` commands in `HANDOFF_ACCOUNT_REQUIRED.md` §5, step 0, as well. The two together
+  are the check of the reviewer's path.
+- **Check that it still exists before every submission and every resubmission.** In-app deletion
+  works on it like on any other account, and the notes above point the reviewer at that path. They
+  ask for a separate account to be used for it, made at Settings → Account after signing out
+  (once a device has signed in, the opening sign-in screen is gone, so that is where the form
+  is). Do not rely on the reviewer doing that.
+- **Sign-up stays open on the sign-in screen** (`app/api/auth/native/signup/route.ts` — validate,
+  insert, return a session; no invite code, no verification mail), so a reviewer can also make an
+  account of their own. Keep it open for as long as an account is required: with sign-up closed,
+  the demo account is the only way past a wall that Apple's reviewer is standing at.
 
-What actually prevents trouble here is the notes above, which say the account is optional and
-name the exact path to in-app deletion. Apple has rejected apps under 5.1.1(v) because a reviewer
-could not *find* account deletion; a demo account does not fix that and a sentence does.
+**Forced registration is what a reviewer will look at first, so say why, and say only what is
+true.** The one reason is that the pilot's plan is held on the account. Give no other: no other has
+been confirmed as true of this build, in which nothing is sold and every feature is unlocked, and
+a reason the binary does not bear out is worse than a short one that it does.
 
-If you decide to provide one anyway, create it on the live site and put it in the ASC fields —
-never in this repo, which is public.
+⚠️ **READ THE LIVE APP REVIEW GUIDELINES ON ACCOUNTS BEFORE YOU SUBMIT, AND READ THE WHOLE OF THE
+DATA-COLLECTION SECTION, NOT ONE CLAUSE.** Earlier revisions of this file cited one subsection
+number as forbidding forced registration for features that do not need it, and described the
+optional account as designed around it. That number was written from memory and never checked
+against Apple's own text, and the same is true of every subsection number in this file and in
+`APP_STORE_SUBMISSION.md`. **Treat none of them as fact.** Subsections are renumbered and reworded,
+and this file is not where to find out what they say today.
+
+A review of this change on 2026-12-31 did open the live page, and reported two things that the
+owner should confirm for themselves and not take from here:
+
+- the rule about signing in was not under the subsection the older text cites, but under a
+  different one, headed for account sign-in, which also carries the in-app deletion requirement.
+  As reported, it turns on whether the app has significant account-based features;
+- **more than one clause applies.** A second one, about apps asking for basic contact
+  information such as a name and an email address, was reported as worded more directly against
+  making that a condition of using the app. An owner who reads only the sign-in clause will not
+  see the sentence a reviewer is most likely to quote.
+
+Read the section through with both in mind, and anything else in it that touches an account, an
+email address or a purpose string. The notes above tell the reviewer that nothing is sold and that
+every feature is unlocked for every account, so the question a reviewer will ask is what the
+account is for. The one true answer is that the pilot's plan is held on it. Whether that satisfies
+the live wording, in a build that sells nothing, is the owner's judgment to make with the text
+open. This file cannot settle it and does not try to. What it can do is make sure the reviewer is
+told exactly what the binary does, which is what the notes above are for. What the build has going
+for it is that "Continue without signing in" exists, and the notes say when.
+
+In-app account deletion is required of an app that lets people create an account, which is why the
+notes name the exact path: a reviewer who cannot *find* deletion is not helped by a demo account,
+and is helped by a sentence.
 
 **Why the notes name Apple and email but not Google.** Google sign-in needs `GOOGLE_CLIENT_ID` and
 `GOOGLE_CLIENT_SECRET` on the server; without them the app degrades politely to "that sign-in
 option isn't available right now". Promising a reviewer a button that answers that way is a worse
 outcome than not mentioning it. Confirm those two are set in production and you can add Google
-back to the paragraph.
+back to the paragraph. **This matters more than it did:** the Google button is now on the first
+screen a reviewer sees, so check what it answers in production before submitting, whether or not
+the notes mention it.
 
 ---
 
@@ -384,6 +519,11 @@ fake GPS position.
 **What to put in "What's New in This Version":** for a first release Apple ignores it, but the app
 has its own release-notes history in `UI/WhatsNew.swift` if you want to draw on it.
 
+> ⚠️ **This table is the 1.0 submission and is stale.** 1.0 is live, and builds now ship on a later
+> version (`RELEASING.md` §4). For the build that requires an account, the version, the build
+> number and the "What's New in This Version" text are in `HANDOFF_ACCOUNT_REQUIRED.md` §8. The
+> build number is not written there either, on purpose: it is read from App Store Connect.
+
 ---
 
 ## 8. Order of operations
@@ -392,10 +532,20 @@ has its own release-notes history in `UI/WhatsNew.swift` if you want to draw on 
 2. ~~Enable Sign In with Apple on the App ID~~ — done, `APPLE_ID_AUTH` present.
 3. ~~Confirm the ASC agreements~~ — done, the API returns 200.
 4. ~~Deploy the website~~ — done; the site and all seven native auth routes are live.
-5. ~~Create the App Review demo account~~ — **not needed.** No feature requires a login, so
-   Sign-In Information stays unchecked; see §5. An earlier revision of this file called it the
-   last prerequisite, which was wrong.
+5. **Create the App Review demo account** — **needed again, from the build that requires an
+   account.** It was struck out for 1.0, when no feature required a login and Sign-In Information
+   stayed unchecked. Now the box is ticked and the account goes in the two fields beside it; see
+   §5. Create it on the live site and never commit it.
 6. Set the **Subtitle** in App Information if it is not set yet (§1).
-7. Archive and upload the next build via `Tools/ship_testflight.sh` — **ask ASC for the build
-   number first**; it already holds 111.
-8. Fill in §1–§5 above, upload screenshots, submit.
+7. **Update the Location purpose string** in `project.yml` so that it covers what the review notes
+   say (§5). It is compiled into the build, so it comes before the archive.
+8. Archive and upload the next build via `Tools/ship_testflight.sh` — **ask ASC for the build
+   number first**, never the local `build/` directory.
+9. **Re-read the live website before submitting, with the required account in mind.** The privacy
+   policy at the Privacy Policy URL (§3), the landing page and the sign-up page were all written
+   when the account was optional. Look for "optional", "no account needed", "nothing is sent
+   unless you sign in" and anything like them. The website is not in this repository and nobody
+   checked those pages for this change. The policy is linked from App Store Connect and from the
+   sign-in screen, which is now the first screen a reviewer sees, so a page that says the account
+   is optional is one tap from a screen that says it is required.
+10. Fill in §1–§5 above, upload screenshots, submit.

@@ -9,6 +9,12 @@
 > in the shipped code and unavoidable. **Prices, the perpetual-licence strategy, market research and
 > the tax posture are deliberately NOT in this repo** — see §9.
 
+> ⚠️ **2026-12-31: an Obelisk account is now REQUIRED.** This handoff predates accounts altogether,
+> and it says "no launch paywall". The account requirement is a launch surface, so §7 now says how
+> it sits with invariants 1, 2 and 5. Nothing in M1 changed: `EntitlementStore.resolve()` still
+> grants everything, and the account still does not feed it. `HANDOFF_ACCOUNT_REQUIRED.md` is the
+> handoff for the requirement itself.
+
 ---
 
 ## 0. The one thing to know
@@ -184,6 +190,52 @@ Honest list of what was never checked by a compiler:
    incident: a cover with no interactive dismiss and a flag nothing clears = *"bricked, with no way
    out but a reinstall."* Lock at point of use; no launch paywall.
 6. **`--entitlement` stays `#if DEBUG`.** In release it is a free unlock for anyone with a debugger.
+
+### The required account, against these invariants (added 2026-12-31)
+
+An Obelisk account is required from the build described in `HANDOFF_ACCOUNT_REQUIRED.md`. The one
+reason given for it is that the pilot's plan is held on the account. **It is not a paywall and it
+is not an entitlement.** Nothing is sold in that build, every feature stays unlocked, and neither
+`EntitlementStore` nor `Entitlements` was touched. It is still a screen that can stand between a
+pilot and the map at launch, which is what three of the invariants above are about, so here is how
+it relates to each. The policy is `Core/Account/AccountGate.swift`, and its header gives the rules.
+
+- **Invariant 1, the never-gate list.** `Capability.isAlwaysFree` is unchanged and no capability
+  reads the account. But be clear about what that does and does not cover. On a device that has
+  not registered, the sign-in screen sits in front of the whole app, the always-free surfaces
+  included, for as long as it is up. What keeps that from being "billing has eaten a safety
+  surface" is that the screen can always be passed when it cannot fairly be met: it offers
+  "Continue without signing in" when the app cannot reach the account server, cannot confirm the
+  device is stopped, the aircraft is moving or has moved in the last hour, or signing in did not
+  go through, and it takes itself away at 30 knots. It withholds that button only while it holds
+  both proofs at once, that the server answered and that the aircraft is parked, and only when
+  nothing says the aircraft is in use: not moving, not seen moving in the last hour, and no flight
+  on the books. On a device that has registered, the screen never appears again, so nothing
+  stands in front of those surfaces at all.
+- **Invariant 2, fail open.** The same direction, held harder. Nothing the network says can put
+  the sign-in screen up: a 401, an aged-out session, a dead server or a changed password ends a
+  *session*, and Settings then says to sign in again. That holds for a 401 in answer to Delete
+  account as well: the session ends, the device stays registered, and the deletion is reported as
+  not done. Whether the screen is up at launch is read from a local record that the device has
+  registered (`RegistrationLatch`), and a store that does not answer is never read as "not
+  registered". The screen is decided once, at launch, and after that it can only come down.
+  ⚠️ **That polarity is the opposite of invariant 4, on purpose.** There, a missing record must not
+  read as paid. Here, a missing answer must not read as a stranger. The registration record is
+  kept in `UserDefaults` and the Keychain both, which invariant 4 forbids for *entitlement* state.
+  It is not entitlement state: a forged or restored `registered` skips a sign-in screen and
+  unlocks nothing. Do not copy either rule across to the other when M3 joins accounts to
+  entitlements.
+- **Invariant 5, never a `fullScreenCover`, no launch paywall.** The sign-in screen is a view laid
+  over `RootTabView` inside the app's own hierarchy. It is not a `fullScreenCover`, not a sheet and
+  not a root swap, so the map, the stores and the scene-phase handlers underneath keep running.
+  Its way out is a local button, and no flag that holds it up can be cleared only by a network
+  success, which were the two halves of the incident invariant 5 records. It does appear at launch,
+  and "no launch paywall" stands exactly as written for the paywall: when M3 lands, purchases still
+  lock at the point of use. The account requirement is not a precedent for a launch paywall.
+- **Invariant 6, debug arguments.** The arguments that force the sign-in screen up or down for
+  tests (`--account-gate`, `--account-gate-reach`, `--account-gate-motion`) are `#if DEBUG` and
+  parsed from the command line, for the reason `--entitlement` is. `--maplibre`, which swaps the
+  whole root and would skip the screen, became Debug-only in the same change.
 
 ---
 

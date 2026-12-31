@@ -31,12 +31,25 @@ evaluates the realistic path to that (MapLibre Native, rather than a from-scratc
 
 ## How to run it
 
-Nothing changes unless you opt in:
+Nothing changes unless you opt in, and **only a Debug build can opt in**:
 
-- **Simulator / Xcode:** add the `--maplibre` launch argument to the run scheme, OR
-- set the `atc.experimentalMapLibreGlobe` UserDefault to `true`.
+- **Simulator / Xcode, Debug configuration:** add the `--maplibre` launch argument to the run scheme.
 
-The prototype takes over the whole screen with an "EXPERIMENTAL" banner + an ✕ to exit (which clears the flag).
+The prototype takes over the whole screen with an "EXPERIMENTAL" banner. **The ✕ on it no longer exits.** It
+clears the `atc.experimentalMapLibreGlobe` UserDefault, which nothing reads any more (see below), and the
+launch argument that put the prototype up is fixed for the life of the process. To leave, relaunch without
+`--maplibre`.
+
+> ⚠️ **`--maplibre` IS DEBUG-ONLY NOW. A Release build ignores it.** The argument swaps the app's whole root
+> for the prototype screen, so nothing attached to the real root runs: not the account sign-in screen, and
+> not the wiring that tells the account store whether the aircraft is moving. While the account was optional
+> that cost nothing. Now that an Obelisk account is required, a launch argument that a shipped build obeys
+> and that skips the sign-in screen is a way round the requirement, so `showMapLibrePrototype` returns
+> false outside `#if DEBUG`. Same rule as `--entitlement` and `--account-gate`.
+>
+> The `atc.experimentalMapLibreGlobe` UserDefault no longer opens the prototype in any build. It was retired
+> earlier, so that a value left over from a test could not take over the whole app (see the comment on
+> `showMapLibrePrototype` in `ATCTranscribeApp.swift`).
 
 ## What this spike does NOT do yet (the real migration work, if we proceed)
 

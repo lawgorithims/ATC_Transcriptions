@@ -28,11 +28,13 @@ Keywords  [94 / 100]
 aviation,sectional,VFR,IFR,approach,plate,METAR,TAF,ADS-B,pilot,chart,airport,glide,TFR,navlog
 
 
-Description  [2421 / 4000]
+Description  [2897 / 4000]
 --------------------------
 Obelisk is an electronic flight bag that works with no signal.
 
-Charts, procedures, plates and planning all run on your device. There is no account to create before you can fly, nothing about your flying leaves the iPad, and the moving map keeps working when the cell service does not.
+Charts, procedures, plates and planning all run on your device. Nothing about your flying leaves the iPad, and the moving map keeps working when the cell service does not.
+
+Obelisk needs an Obelisk account, because your plan is held on it. Nothing is sold in this version, and every feature is unlocked. You sign in once on each device. After that Obelisk does not ask again, with or without a connection, unless you sign out or delete the account yourself. Obelisk is used in flight, so on a device that has not signed in yet the sign-in screen offers "Continue without signing in" whenever it cannot reach the account server, cannot confirm that the device is stopped, or the aircraft is moving.
 
 OFFLINE CHARTS
 • FAA VFR sectionals and IFR low and high enroute charts, full CONUS
@@ -101,31 +103,44 @@ APP REVIEW INFORMATION -> NOTES
 WHAT THIS APP IS
 Obelisk is an electronic flight bag for general-aviation pilots. Charts, instrument procedures, approach plates, airport data and flight planning run on the device and work with no network connection.
 
-SIGNING IN IS OPTIONAL — PLEASE TRY IT BOTH WAYS
-No account is needed to use any feature. Launch the app and everything is available immediately. An account exists only so a subscription can follow a pilot to another device; it unlocks nothing in this build.
+AN OBELISK ACCOUNT IS REQUIRED
+Obelisk asks every pilot to sign in or create an Obelisk account, because the pilot's plan is held on that account. Nothing is sold in this build, and every feature is unlocked for every account.
 
-If you would like to exercise the account screens, they are at Settings -> Account. Sign-up is open: Sign in with Apple, or email + password, creates an account immediately with no invite code and no email verification step. Account deletion is in-app at Settings -> Account -> Delete account, and it cancels any billing before it removes the record.
+A device that has not signed in opens on the sign-in screen. Sign-up is open on that screen: Sign in with Apple, or email and password, creates an account immediately with no invite code and no email verification step. A demo account is in Sign-In Information.
+
+Once a device has signed in, the sign-in screen does not come back, even with no connection or after the session has ended. It returns only after the pilot's own Sign out or Delete account, and then the next time the app opens.
+
+WHY THE SIGN-IN SCREEN CAN OFFER "CONTINUE WITHOUT SIGNING IN"
+Obelisk is used in flight, often with no connection, and a pilot must not be locked out of the charts in the air. So the sign-in screen offers "Continue without signing in" when the app cannot reach the account server, when it cannot confirm that the device is stopped, when the aircraft is moving or has moved in the last hour, or when signing in does not go through (an attempt the server did not answer, or three attempts refused). At 30 knots or more the screen takes itself away. A pilot who continues is asked again the next time the app opens, and can sign in at any time at Settings (the gear on the Map tab) -> Account.
+
+You may see that button during review. A device indoors, or one with no GPS, often cannot confirm that it is stopped, and the button then appears after a short wait. On a device that has a connection and a GPS position showing that it is stopped, the button does not appear and signing in is needed to continue.
+
+ACCOUNT DELETION
+Account deletion is in the app at Settings (the gear on the Map tab) -> Account -> Delete account, and it cancels any billing before it removes the record. Afterwards the app keeps running, and the sign-in screen returns the next time it opens. Sign out and Delete account are unavailable while the device is moving, and the page says so. If you test deletion, please use a separate account so that the demo account stays available: sign out at Settings -> Account, and create one on the form shown there.
 
 NO PURCHASES IN THIS BUILD
 There is no in-app purchase, no paywall, no price shown anywhere, and no link to any external purchase mechanism. Every feature is available to every user.
 
 DATA SOURCES AND ATTRIBUTION
-Aeronautical data is United States FAA public-domain data (CIFP, NASR, d-TPP, TFRs). Weather is NOAA/NWS. Hazard and climate layers use NASA EONET and NASA POWER; NASA does not endorse Obelisk. Live traffic is from airplanes.live. Each source is attributed in the app where it is displayed.
+Aeronautical data is United States FAA public-domain data (CIFP, NASR, d-TPP, TFRs). Weather is NOAA/NWS. Hazard and climate layers use NASA EONET and NASA POWER; NASA does not endorse Obelisk. Live traffic is from adsb.lol. Each source is attributed in the app where it is displayed.
 
 SAFETY POSITIONING
 Obelisk is an aid to situational awareness and is not certified for navigation. The app states this, and it warns the pilot with an unmissable banner whenever any bundled dataset falls out of its FAA cycle rather than presenting stale data as current.
 
 LOCATION
-Location is used to show the aircraft's position on the chart and to compute glide range, all on-device. It is sent off the device only when the optional online traffic layer is enabled, to request traffic near that point, with no identifier attached.
+Location is used to show the aircraft's position on the chart, to compute glide range, and to tell whether the device is stopped before the app insists on signing in, all on-device. It is sent off the device only when the optional online traffic layer is enabled, to request traffic near that point, with no identifier attached.
 
 
 ======================================================================================
 
 SIGN-IN INFORMATION
 -------------------
-Leave 'Sign-in required' UNCHECKED, and provide no demo account.
-No feature in the app is behind a login: EntitlementStore.resolve() grants every
-capability unconditionally and never reads the account. See APP_STORE_LISTING.md §5.
+TICK 'Sign-in required', and fill in the demo account's user name and password.
+An Obelisk account is required: a device that has not signed in opens on the sign-in
+screen. Create the demo account on the live site and type it into App Store Connect.
+It is not in this file or anywhere in the repository, which is public, and must never
+be. It needs no plan: every feature is unlocked for every account in this build.
+See APP_STORE_LISTING.md §5.
 
 ======================================================================================
 

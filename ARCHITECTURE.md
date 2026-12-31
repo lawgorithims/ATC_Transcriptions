@@ -530,7 +530,7 @@ flowchart LR
 root `@StateObject`s — `AppModel`, `ModelDownloadManager`, `NotesStore`, `MetarStore`,
 `ForecastStore`, `TafStore`, `BatteryDiagnostics` — and injects them into the environment.
 There is no `AppDelegate`. `.onOpenURL` imports a Garmin `.fpl` (ForeFlight's "Open in
-Obelisk"). A `--maplibre` launch arg swaps in the standalone MapLibre debug harness.
+Obelisk"). A `--maplibre` launch arg (Debug builds only) swaps in the standalone MapLibre debug harness.
 
 **The 5-tab shell.** `enum RootTab { transcript, map, plates, airports, notes }`.
 `RootTabView` stacks all five tab views in one `ZStack` and switches between them purely
@@ -1003,7 +1003,7 @@ store) and passes them identically to whichever engine is active; both route tap
 > Web-Mercator only**, so the globe is impossible (confirmed flat even zoomed out). The
 > shipped MapLibre map is flat, with a bundled offline land base. Its entire justification now
 > rests on the battery win. The throwaway globe spike (`MapLibrePrototypeView`, online OSM,
-> `projection: globe`) survives only behind the `--maplibre` launch arg and is DO-NOT-MERGE.
+> `projection: globe`) survives only behind the `--maplibre` launch arg (Debug builds only) and is DO-NOT-MERGE.
 
 **Offline chart tiles.** The source of truth is offline `.mbtiles` (SQLite, WebP tiles,
 built by the `charts/` pipeline — §8 — and cached from Hugging Face). `MBTilesReader` opens
