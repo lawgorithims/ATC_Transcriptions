@@ -1,0 +1,101 @@
+# Does the iOS app compile, do a few unit tests pass, and what does the Map tab look like?
+#
+# This file lives ONLY on the scratch branch it names below and runs only for pushes to it. The app
+# needs two vendored frameworks that are git-ignored, so a clean clone does not build; this job puts
+# stand-ins in their place (see ci/README.md) and reports what the compiler says.
+#
+# IT UPLOADS NO ARTIFACTS AND USES NO CACHES. Artifact storage is what put this account over its
+# allowance once (see cycle-watch.yml). Everything the job has to say goes to the log, in lines that
+# start with `@@`, and screenshots go to the log as base64 between marker lines. ci/results.sh reads
+# them back.
+name: flight3d-ci
+
+on:
+  push:
+    branches: [claude/flight-3d-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flight3d-ci
+  cancel-in-progress: true
+
+env:
+  # Upstream MapLibre Native for iOS, in place of the app's own fork of it.
+  MAPLIBRE_URL: https://github.com/maplibre/maplibre-native/releases/download/ios-v6.27.0/MapLibre.dynamic.xcframework.zip
+  MAPLIBRE_SHA256: 57c610ca85c47a82deb24317e33dc72bb481024d99505cd5f8bd552048676c6b
+  # The newest installed Xcode whose version starts with this. Empty = whatever the runner selects.
+  XCODE_PREFERENCE: "26."
+  # Simulators to look for, best first, as regular expressions on the device name.
+  SIM_PREFERENCE: '^iPad Pro 13-inch \(M\d+\)$|^iPad Pro 13-inch|^iPad Pro 11-inch|^iPad Air 13-inch|^iPad|^iPhone \d+ Pro$|^iPhone'
+  # Longest side of a screenshot in the log, in pixels, and its JPEG quality.
+  SHOT_MAX_PX: "900"
+  SHOT_JPEG_QUALITY: "70"
+
+jobs:
+  ios:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2          # HEAD and its parents: enough to say which files this push changed
+
+      - name: Toolchain, simulator, xcodegen
+        run: bash ci/scripts/toolchain.sh
+
+      - name: Stand-in frameworks, CI-only sources, project
+        run: bash ci/scripts/prepare.sh
+
+      - name: Resolve Swift packages
+        timeout-minutes: 15
+        run: bash ci/scripts/xcb.sh PKG -resolvePackageDependencies
+
+      # 1. The app target, Swift and Metal sources alike.
+      - name: Build the app for the simulator
+        id: app
+        continue-on-error: true
+        timeout-minutes: 40
+        run: bash ci/scripts/xcb.sh APP build
+
+      # 2. The test targets, then the tests named in ci/only-testing.txt.
+      - name: Build the tests
+        id: testbuild
+        if: steps.app.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 25
+        run: bash ci/scripts/xcb.sh TESTS build-for-testing
+
+      - name: Run the chosen unit tests
+        id: tests
+        if: steps.testbuild.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 12
+        run: bash ci/scripts/run_tests.sh
+
+      # 3. Launch the app as ci/screenshots.txt says and print what the screen shows.
+      - name: Screenshots
+        id: shots
+        if: steps.app.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bash ci/scripts/screenshots.sh
+
+      # The job is red when the app or the tests do not build, or a chosen test fails. A screenshot
+      # that could not be taken is reported here and does not change the colour.
+      - name: Verdict
+        if: always()
+        env:
+          APP: ${{ steps.app.outcome }}
+          TESTBUILD: ${{ steps.testbuild.outcome }}
+          TESTS: ${{ steps.tests.outcome }}
+          SHOTS: ${{ steps.shots.outcome }}
+        run: |
+          echo "@@VERDICT app-build=${APP:-not-run} tests-build=${TESTBUILD:-not-run} tests-run=${TESTS:-not-run} screenshots=${SHOTS:-not-run} commit=${GITHUB_SHA} runner=${{ matrix.os }}"
+          [ "$APP" = success ] && [ "$TESTBUILD" = success ] && [ "$TESTS" = success ]

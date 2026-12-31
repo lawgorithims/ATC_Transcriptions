@@ -1,0 +1,92 @@
+#!/bin/bash
+# Launch the built app in the simulator as ci/screenshots.txt says and print each screen to the log.
+#
+# No artifact is uploaded. A screenshot is scaled down, made a JPEG, and written as base64 between
+#
+#     =====BEGIN-SHOT <name>=====
+#     =====END-SHOT <name>=====
+#
+# with a `@@SHOT` line before it that carries its size and SHA-256. ci/results.sh reads them back.
+set -uo pipefail
+
+bundle_id=com.flycommsight.atctranscribe
+app="$CI_DD/Build/Products/Debug-iphonesimulator/ATCTranscribe.app"
+out="$RUNNER_TEMP/shots"
+mkdir -p "$out"
+failures=0
+
+[ -d "$app" ] || { echo "@@SHOT no built app at ${app#"$RUNNER_TEMP"/}"; exit 1; }
+
+# Says whether Metal exists on the machine itself; the simulator draws through it.
+cat > "$out/host-metal.swift" << 'SWIFT'
+import Metal
+if let device = MTLCreateSystemDefaultDevice() {
+    print("device=\(device.name) unified-memory=\(device.hasUnifiedMemory) low-power=\(device.isLowPower)")
+} else {
+    print("device=nil")
+}
+SWIFT
+echo "@@METAL host: $(xcrun --sdk macosx swift "$out/host-metal.swift" 2>&1 | tail -1)"
+
+echo "== boot $SIM_NAME ($SIM_OS)"
+xcrun simctl bootstatus "$SIM_UDID" -b > "$out/boot.log" 2>&1 || { tail -5 "$out/boot.log"; echo "@@SHOT the simulator did not boot"; exit 1; }
+xcrun simctl uninstall "$SIM_UDID" "$bundle_id" > /dev/null 2>&1 || true
+xcrun simctl install "$SIM_UDID" "$app" || { echo "@@SHOT the app could not be installed"; exit 1; }
+# Otherwise the location question covers the map.
+xcrun simctl privacy "$SIM_UDID" grant location "$bundle_id" || echo "@@SHOT could not grant location beforehand"
+
+# The list is read on descriptor 3, so nothing started in the loop can swallow the rest of it.
+while IFS='|' read -r -u 3 name wait_s arguments || [ -n "${name:-}" ]; do
+  name="$(printf '%s' "${name%%#*}" | tr -d '[:space:]')"
+  [ -n "$name" ] || continue
+  wait_s="$(printf '%s' "${wait_s:-45}" | tr -d '[:space:]')"
+  # shellcheck disable=SC2206   # the arguments are meant to be split on spaces
+  args=(${arguments:-})
+
+  echo "== $name: launch, wait ${wait_s}s"
+  xcrun simctl terminate "$SIM_UDID" "$bundle_id" > /dev/null 2>&1 || true
+  rm -f ~/Library/Logs/DiagnosticReports/ATCTranscribe-*.ips 2> /dev/null || true
+  if ! xcrun simctl launch --stdout="$out/$name.stdout" --stderr="$out/$name.stderr" \
+        "$SIM_UDID" "$bundle_id" ${args[@]+"${args[@]}"} > "$out/$name.launch" 2>&1; then
+    echo "@@SHOT name=$name launch failed: $(tail -1 "$out/$name.launch")"
+    failures=$((failures + 1))
+    continue
+  fi
+  pid="$(sed -n 's/.*: \([0-9][0-9]*\)$/\1/p' "$out/$name.launch" | tail -1)"
+  sleep "$wait_s"
+
+  alive=no
+  if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then alive=yes; fi
+
+  png="$out/$name.png"; jpg="$out/$name.jpg"
+  if xcrun simctl io "$SIM_UDID" screenshot --type=png "$png" > /dev/null 2>&1 \
+     && sips -Z "$SHOT_MAX_PX" -s format jpeg -s formatOptions "$SHOT_JPEG_QUALITY" "$png" --out "$jpg" > /dev/null 2>&1; then
+    full="$(sips -g pixelWidth -g pixelHeight "$png" | awk '/pixel/ {printf "%s%s", sep, $2; sep="x"}')"
+    small="$(sips -g pixelWidth -g pixelHeight "$jpg" | awk '/pixel/ {printf "%s%s", sep, $2; sep="x"}')"
+    echo "@@SHOT name=$name app-alive=$alive pid=${pid:-?} screen=$full jpeg=$small bytes=$(stat -f %z "$jpg") sha256=$(shasum -a 256 "$jpg" | cut -d' ' -f1)"
+    echo "=====BEGIN-SHOT $name====="
+    base64 -b 120 -i "$jpg"
+    echo "=====END-SHOT $name====="
+  else
+    echo "@@SHOT name=$name app-alive=$alive no screenshot could be taken"
+    failures=$((failures + 1))
+  fi
+
+  if [ "$alive" = no ]; then
+    failures=$((failures + 1))
+    sleep 8                                   # a crash report takes a moment to be written
+    python3 ci/scripts/crash_summary.py "$name" ~/Library/Logs/DiagnosticReports || true
+  fi
+  for stream in stdout stderr; do
+    if [ -s "$out/$name.$stream" ]; then
+      echo "::group::$name: the app's $stream, last 25 lines of $(wc -l < "$out/$name.$stream" | tr -d ' ')"
+      tail -25 "$out/$name.$stream" | cut -c1-400
+      echo "::endgroup::"
+    fi
+  done
+  xcrun simctl terminate "$SIM_UDID" "$bundle_id" > /dev/null 2>&1 || true
+done 3< ci/screenshots.txt
+
+xcrun simctl shutdown "$SIM_UDID" > /dev/null 2>&1 || true
+echo "@@SHOT done failures=$failures"
+[ "$failures" -eq 0 ]

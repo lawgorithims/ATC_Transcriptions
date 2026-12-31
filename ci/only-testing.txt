@@ -1,0 +1,10 @@
+# The unit tests the CI job runs, one per line, in the form xcodebuild's -only-testing takes:
+#
+#     ATCTranscribeTests/SomeTestClass
+#     ATCTranscribeTests/SomeTestClass/testOneMethod
+#
+# Keep it to tests that need nothing but the code: no network, no downloaded charts, no models.
+# The whole unit suite is hundreds of classes and is not what this job is for.
+ATCTranscribeTests/TrafficAltitudeTests
+ATCTranscribeTests/OwnshipMotionTests
+ATCTranscribeTests/DemoTrafficTests
