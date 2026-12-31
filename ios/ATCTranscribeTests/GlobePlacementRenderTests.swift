@@ -20,9 +20,12 @@ final class GlobePlacementRenderTests: XCTestCase {
     private var window: UIWindow?
     private var coordinator: MapLibreChartView.Coordinator?
 
+    override func setUp() async throws { QuietQueue.begin() }
+
     override func tearDown() async throws {
+        QuietQueue.end()
         coordinator?.teardown(); coordinator = nil
-        window?.isHidden = true; window = nil
+        window?.isHidden = true; window?.rootViewController = nil; window = nil      // or the map stays, and slows the next test
         Self.size = Self.upright; Self.turned = 0
     }
 
@@ -376,6 +379,18 @@ final class GlobePlacementRenderTests: XCTestCase {
         try await pause(0.3)
     }
 
+    /// A map that has been replaced is let go, also while a chart it asked for is still on its way.
+    func testAReplacedMapIsLetGo() async throws {
+        weak var old: MLNMapView?
+        old = try await startMap()
+        old?.setCenter(center, zoomLevel: 8, animated: false)
+        try await pause(1)                                                        // past the wait before it asks for charts
+        coordinator?.teardown(); coordinator = nil
+        window?.isHidden = true; window?.rootViewController = nil; window = nil
+        for _ in 0..<50 where old != nil { try await pause(0.1) }
+        XCTAssertNil(old, "the old map is still in memory")
+    }
+
     /// A tilted map shows far more than its middle says, turned or not.
     func testATiltedMapIsMeasuredByItsCorners() async throws {
         let map = try await startMap()
@@ -423,7 +438,7 @@ final class GlobePlacementRenderTests: XCTestCase {
             cases += [5, 6.55, 6.65, 7, 11, 11.45, 11.55].map { ("fairbanks", fairbanks, wide, $0) }
         }
         for (name, mid, size, z) in cases {
-            coordinator?.teardown(); window?.isHidden = true
+            coordinator?.teardown(); window?.isHidden = true; window?.rootViewController = nil
             Self.size = size; center = mid
             let map = try await startMap(), c = try XCTUnwrap(coordinator)
             let x = Double(size.width) / 2 - 12, y = Double(size.height) / 2 - 12

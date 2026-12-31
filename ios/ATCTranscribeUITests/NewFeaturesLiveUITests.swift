@@ -155,18 +155,22 @@ final class NewFeaturesLiveUITests: XCTestCase {
     /// Real plates and today's weather, so either answer can be right. It is checked against the METAR the app shows.
     /// Limits are the snowflake figures on the cycle 2613 plates; update them if the FAA changes them.
     func testColdTemperatureBanner() {
-        checkColdTemperature(airport: "PACX", plate: "10154R2.PDF", limitC: -18, reporting: "PABT", step: 1)
-        checkColdTemperature(airport: "KBZN", plate: "00059IYLY12.PDF", limitC: -21, reporting: "KBZN", step: 3)
+        checkColdTemperature(airport: "PACX", plate: "10154R2.PDF", limitC: -18, standIn: "PABT", step: 1)
+        checkColdTemperature(airport: "KBZN", plate: "00059IYLY12.PDF", limitC: -21, standIn: "KBZN", step: 3)
     }
 
-    private func checkColdTemperature(airport: String, plate: String, limitC: Int, reporting: String, step: Int) {
+    private func checkColdTemperature(airport: String, plate: String, limitC: Int, standIn: String, step: Int) {
         // Asked of the weather service directly, so the app is checked against something other than itself.
         var raw = ""
         let answered = expectation(description: "METAR")
-        URLSession.shared.dataTask(with: URL(string: "https://aviationweather.gov/api/data/metar?ids=\(reporting)&format=raw")!) { d, _, _ in
+        URLSession.shared.dataTask(with: URL(string: "https://aviationweather.gov/api/data/metar?ids=\(airport),\(standIn)&format=raw")!) { d, _, _ in
             raw = d.flatMap { String(data: $0, encoding: .utf8) } ?? ""; answered.fulfill()
         }.resume()
         wait(for: [answered], timeout: 60)
+        // The field's own report comes first, as in the app. Some of these fields report only now and then.
+        let lines = raw.split(separator: "\n").map(String.init)
+        let reporting = lines.contains { $0.contains(" \(airport) ") && Self.temperatureC($0) != nil } ? airport : standIn
+        raw = lines.first { $0.contains(" \(reporting) ") } ?? ""
         let reported = Self.temperatureC(raw)
         print("COLD \(reporting): \(raw) -> \(reported.map(String.init) ?? "none")")
 

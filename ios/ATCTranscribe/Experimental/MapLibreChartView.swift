@@ -2200,9 +2200,11 @@ struct MapLibreChartView: UIViewRepresentable {
             let rect = MKMapRect(x: min(ne.x, sw.x), y: min(ne.y, sw.y),
                                  width: abs(ne.x - sw.x), height: abs(ne.y - sw.y))
             let span = Coordinator.turnedSpan(mapView).map { max($0.lat, abs($0.lon)) }
-            Task { @MainActor in
+            // Weak: a chart can take minutes on a poor link, and must not keep a map that has been replaced in memory.
+            Task { @MainActor [weak self, weak mapView, store, layer] in
                 await store.ensureVisible(rect, span: span, layer: layer)      // the selected FAA base (sectional/IFR-low/high)
-                syncFAASource(on: mapView)                          // surface whatever is now mounted
+                guard let self, let mapView else { return }
+                self.syncFAASource(on: mapView)                     // surface whatever is now mounted
             }
         }
 

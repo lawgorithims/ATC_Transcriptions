@@ -126,6 +126,7 @@ final class StormWarningModelTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
+        QuietQueue.begin()
         FlightPlan.clear()
         fixAt = Date().addingTimeInterval(-10)               // here: every test case is made before the first one runs
         AppModel.hazardCacheDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -133,6 +134,7 @@ final class StormWarningModelTests: XCTestCase {
     }
 
     override func tearDown() {
+        QuietQueue.end()
         AppModel.hazardCacheDirectory = nil
         for (k, v) in saved {
             if let v { UserDefaults.standard.set(v, forKey: k) } else { UserDefaults.standard.removeObject(forKey: k) }
