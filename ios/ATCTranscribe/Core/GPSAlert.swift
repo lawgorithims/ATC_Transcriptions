@@ -155,8 +155,8 @@ struct GPSAlertPolicy: Equatable, Sendable {
     }
 
     /// The app was away for minutes, or there is no position left to lose. It cannot know what happened since, so
-    /// the flight has to be seen again.
-    mutating func forgetFlight() {
+    /// the flight has to be seen again. `keepsFalse`: an open warning of a false position stays while the doubt does.
+    mutating func forgetFlight(keepsFalse: Bool = false) {
         wasFlying = false
         flyingForS = 0
         notFlyingForS = 0
@@ -164,7 +164,7 @@ struct GPSAlertPolicy: Equatable, Sendable {
         lostForS = 0
         goodForS = 0
         lateForS = 0
-        current = nil
+        if !(keepsFalse && current == .falsePosition) { current = nil }
         lastAt = nil
     }
 

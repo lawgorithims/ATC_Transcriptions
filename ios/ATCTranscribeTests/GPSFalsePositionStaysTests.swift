@@ -177,7 +177,7 @@ final class GPSFalsePositionStaysTests: XCTestCase {
 
     /// Jamming and then a false position: the signal is lost, or coarse, just before the step.
     func testAFalsePositionAfterALostSignalIsTold() {
-        for gap in [6, 40, 120] {
+        for gap in [6, 40, 100] {
             let m = AppModel()
             fly(m, 0..<200)
             read(m, (200 + gap)..<(400 + gap)) { _ in self.airport }
@@ -190,6 +190,59 @@ final class GPSFalsePositionStaysTests: XCTestCase {
         read(coarse, 200..<201) { s in var r = self.cruise(s); r.accuracy = 60; return r }
         read(coarse, 201..<400) { _ in self.airport }
         XCTAssertEqual(coarse.gpsBanner, .alert(.falsePosition))
+    }
+
+    private func lookAway(_ m: AppModel, from: Int, to: Int) {
+        m.gpsClock = { self.t0.addingTimeInterval(Double(from)) }
+        m.handleScenePhase(.background)
+        m.gpsClock = { self.t0.addingTimeInterval(Double(to)) }
+        m.handleScenePhase(.active)
+    }
+
+    /// A jet's cruise between two slow ends, asleep or without a signal, is no step. Nobody saw how fast it flew.
+    func testAFastLegNobodySawIsNotAFalsePosition() {
+        for asleep in [true, false] {
+            for seconds in [900, 5_400] {
+                let m = AppModel(), end = 200 + seconds, far = Double(seconds) * 220
+                read(m, 0..<200) { s in .init(north: Double(s) * 80, speed: 80) }
+                if asleep { lookAway(m, from: 200, to: end) } else { read(m, 200..<end) { _ in nil } }
+                read(m, end..<(end + 200)) { s in .init(north: far + Double(s - end) * 75, speed: 75) }
+                XCTAssertEqual(word(m), "Good", "asleep \(asleep), \(seconds) s")
+                XCTAssertFalse(m.isGPSDisplaced)
+                XCTAssertNil(m.gpsBanner)
+            }
+        }
+    }
+
+    /// Two minutes in another app do not take back the warning.
+    func testTheWarningIsStillThereAfterALookElsewhere() {
+        let m = AppModel()
+        fly(m, 0..<200)
+        fly(m, 200..<300, east: 3_700)
+        XCTAssertEqual(m.gpsBanner, .alert(.falsePosition))
+        lookAway(m, from: 300, to: 430)
+        fly(m, 430..<500, east: 3_700)
+        XCTAssertEqual(m.gpsBanner, .alert(.falsePosition))
+        fly(m, 500..<830)
+        XCTAssertNil(m.gpsBanner)
+        XCTAssertEqual(word(m), "Good")
+    }
+
+    /// The signal flickers, is right for half a minute, and then leaps.
+    func testAFalsePositionSoonAfterAFlickerIsTold() {
+        let m = AppModel()
+        fly(m, 0..<200)
+        fly(m, 206..<236)
+        read(m, 236..<300) { _ in self.airport }
+        XCTAssertEqual(m.gpsBanner, .alert(.falsePosition))
+    }
+
+    /// The false track freezes for a moment and goes on. It has not come back.
+    func testAFreezeOnTheFalseTrackIsNotAReturn() {
+        let m = AppModel()
+        fly(m, 0..<200)
+        read(m, 200..<1_100) { s in .init(north: Double((400..<410).contains(s) ? 400 : s) * 60, east: 20_000) }
+        XCTAssertEqual(word(m), "GPS doubtful")
     }
 
     /// Ahead of the aircraft, it is easily taken for the aircraft itself, a little later.

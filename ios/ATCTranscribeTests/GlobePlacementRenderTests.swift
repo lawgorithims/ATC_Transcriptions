@@ -376,20 +376,28 @@ final class GlobePlacementRenderTests: XCTestCase {
             XCTAssertEqual(on.count, 1, "zoom \(z) is drawn by \(on.map(\.identifier))")
         }
         XCTAssertLessThan(try XCTUnwrap(map.style).layers.count, 230, "near the limit the raster theme asserts")
-        // A chart that sharpens after the zoom is not a TFR that went out.
-        for chart in map.style?.layers ?? [] where chart is MLNRasterStyleLayer { chart.isVisible = false }
+        // A chart that sharpens after the zoom is not a TFR that went out. The charts come in late, so this is asked each time.
+        func charts() -> [MLNStyleLayer] { (map.style?.layers ?? []).filter { $0 is MLNRasterStyleLayer && $0.isVisible } }
         for edge in GlobeOverlay.bands.map(\.from) where edge > 5 { for (from, to) in [(edge - 0.05, edge + 0.05), (edge + 0.05, edge - 0.05)] {
             var s = Scene()
             let ring = [place(-300, -300, zoom: edge), place(300, -300, zoom: edge), place(300, 300, zoom: edge), place(-300, 300, zoom: edge)]
             s.tfrs = [TFR(id: "T\(edge)", type: .hazards, title: "test", polygon: ring.map(coord), floorFt: 0, ceilingFt: 8000)]
             apply(s, to: c)
-            map.setCenter(center, zoomLevel: from, animated: false)
-            try await pause(3); try await settle()
-            map.setCenter(center, zoomLevel: to, animated: false)
-            try await pause(0.05)
-            let first = try picture()
-            try await settle()
-            let rest = try picture()
+            var first = try picture(), rest = first, inTheWay = ["not measured"]
+            for _ in 0..<5 where !inTheWay.isEmpty {                       // the first zooms bring charts in; then it is done again
+                map.setCenter(center, zoomLevel: from, animated: false)
+                try await pause(3); try await settle()
+                for chart in charts() { chart.isVisible = false }
+                try await pause(0.7)
+                map.setCenter(center, zoomLevel: to, animated: false)
+                try await pause(0.05)
+                first = try picture()
+                inTheWay = charts().map(\.identifier)
+                try await settle()
+                rest = try picture()
+                inTheWay += charts().map(\.identifier)
+            }
+            XCTAssertEqual(inTheWay, [], "a chart is in the picture, so the numbers below mean nothing")
             for id in GlobeOverlay.names("tfr-fill") { map.style?.layer(withIdentifier: id)?.isVisible = false }
             try await pause(0.7)
             let bare = try picture()

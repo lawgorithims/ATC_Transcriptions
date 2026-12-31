@@ -22,11 +22,14 @@ struct GPSDoubt: Equatable, Sendable {
     static let flyingMps = 43.0
     /// The aircraft may have sped up since it was last seen.
     static let leastTopMps = 130.0
+    /// No aircraft this app is used in averages more, over seconds, and over a time long enough to be a jet's cruise.
+    static let fastMps = 200.0, jetMps = 330.0
     static let maxPlaces = 4
     static let placeM = 500.0
 
     /// How far the position stepped, north and east in metres.
     let north: Double, east: Double
+    let isUnsure: Bool
     /// The last fix before the step.
     let anchor: DeviceFix
     /// The last good fix on the false track.
@@ -38,11 +41,13 @@ struct GPSDoubt: Equatable, Sendable {
     private(set) var heldS: Double?
     /// Where it was when that began.
     private var heldFrom: Coord
+    private var neededS = GPSDoubt.holdsForS
     /// The false place it stands at now.
     private var standsAt: Coord?
 
-    /// `from`: where the aircraft should be. `places`: false ones known from before.
-    init(from: Coord, anchor: DeviceFix, at fix: DeviceFix, places: [Coord] = []) {
+    /// `from`: where the aircraft should be. `places`: false ones known from before. `isUnsure`: the place it came
+    /// from may have been the false one, so the new one has only to hold.
+    init(from: Coord, anchor: DeviceFix, at fix: DeviceFix, places: [Coord] = [], isUnsure: Bool = false) {
         north = (fix.coord.lat - from.lat) * 111_320
         east = (fix.coord.lon - from.lon) * 111_320 * cos(from.lat * .pi / 180)
         self.anchor = anchor
@@ -50,7 +55,8 @@ struct GPSDoubt: Equatable, Sendable {
         falseTrack = fix
         latest = fix
         heldFrom = fix.coord
-        notePlace(fix)
+        self.isUnsure = isUnsure
+        if isUnsure { heldS = 0 } else { notePlace(fix) }
     }
 
     static func isAtRest(_ f: DeviceFix) -> Bool { (f.groundSpeedMps ?? 0) < restMps }
@@ -69,18 +75,21 @@ struct GPSDoubt: Equatable, Sendable {
         if heldS == nil {
             noteOnFalseTrack(fix, dt: dt, leapt: leapt)
         } else if leapt || (dt > Self.gapS && !isOnTheWay(from: latest, to: fix, dt: dt)) {
-            heldS = isFalseAgain(fix) ? nil : 0                // it does not take over what the last place has earned
+            heldS = isFalseAgain(fix, leapt: leapt) ? nil : 0                // it does not take over what the last place has earned
             heldFrom = fix.coord
+            neededS = Self.holdsForS
         }
         latest = fix
         guard let held = heldS else {
-            falseTrack = fix
+            // A frozen receiver says it moves and does not: it is still where the last real move left it.
+            let moved = GPSPath.metres(falseTrack.coord, fix.coord), dt = fix.timestamp.timeIntervalSince(falseTrack.timestamp)
+            if Self.isAtRest(fix) || moved >= 0.2 * (fix.groundSpeedMps ?? 0) * dt { falseTrack = fix }
             return false
         }
         heldS = held + min(dt, Self.gapS)
         // Judged by where it is, not by one reading of a speed.
         let stands = !Self.isAtRest(anchor) && GPSPath.metres(heldFrom, fix.coord) < Self.placeM
-        return held + min(dt, Self.gapS) >= (stands ? Self.holdsAtRestS : Self.holdsForS)
+        return held + min(dt, Self.gapS) >= (stands ? Self.holdsAtRestS : neededS)
     }
 
     /// Here a leap is asked of the last fix alone: a wrong yes only starts the five minutes.
@@ -93,6 +102,8 @@ struct GPSDoubt: Equatable, Sendable {
         if left || ((leapt || dt > Self.gapS) && !isStillFalse(fix)) {
             heldS = 0
             heldFrom = fix.coord
+            // Never seen flying before the step, it may as well have taken off with the same error.
+            neededS = left && Self.isAtRest(anchor) ? Self.holdsAtRestS : Self.holdsForS
             standsAt = nil
         } else if leapt {
             notePlace(fix)
@@ -106,9 +117,13 @@ struct GPSDoubt: Equatable, Sendable {
     }
 
     /// Off the way back again: to where the false position was, or by the same step as before.
-    private func isFalseAgain(_ fix: DeviceFix) -> Bool {
-        Self.isKnown(fix, among: places) || isOutOfReach(fix) || isStep(north, east, to: fix)
-            || GPSPath.metres(falseTrack.coord, fix.coord) <= max(Self.placeM, min(0.25 * stepM, 10_000))
+    private func isFalseAgain(_ fix: DeviceFix, leapt: Bool) -> Bool {
+        if Self.isKnown(fix, among: places) || isOutOfReach(fix) || (leapt && isStep(north, east, to: fix)) { return true }
+        // Without a leap it may be the aircraft itself, passing the place where the false one stood.
+        if leapt, GPSPath.metres(falseTrack.coord, fix.coord) <= max(Self.placeM, min(0.25 * stepM, 10_000)) { return true }
+        let dt = fix.timestamp.timeIntervalSince(falseTrack.timestamp)
+        return !Self.isAtRest(falseTrack) && dt <= Self.trackS
+            && isOnTheWay(from: falseTrack, to: fix, dt: dt, atMost: max(Self.placeM, 0.25 * stepM))
     }
 
     private func isStillFalse(_ fix: DeviceFix) -> Bool {
@@ -120,17 +135,25 @@ struct GPSDoubt: Equatable, Sendable {
         return isOnTheWay(from: falseTrack, to: fix, dt: dt, atMost: max(Self.placeM, 0.5 * stepM))
     }
 
-    static func isOutOfReach(_ fix: DeviceFix, from anchor: DeviceFix) -> Bool {
-        let top = max(leastTopMps, 1.5 * max(anchor.groundSpeedMps ?? 0, fix.groundSpeedMps ?? 0))
-        return GPSPath.metres(anchor.coord, fix.coord) > top * fix.timestamp.timeIntervalSince(anchor.timestamp) + 1_000
+    /// `mps`: a speed heard later, when `fix` itself had none.
+    static func isOutOfReach(_ fix: DeviceFix, from anchor: DeviceFix, mps: Double? = nil) -> Bool {
+        let heard = [anchor.groundSpeedMps, fix.groundSpeedMps, mps].compactMap { $0 }.max()
+        let top = heard.map { max(fastMps, 1.5 * $0) } ?? jetMps
+        let dt = max(0, fix.timestamp.timeIntervalSince(anchor.timestamp))
+        let reach = top * min(dt, trackS) + max(top, jetMps) * max(0, dt - trackS)
+        return GPSPath.metres(anchor.coord, fix.coord) > reach + 1_000
     }
     private func isOutOfReach(_ fix: DeviceFix) -> Bool { Self.isOutOfReach(fix, from: anchor) }
 
-    /// The last two fixes are this far apart, in metres north and east.
+    /// It is this far, north and east in metres, from where the last fix was heading.
     private func isStep(_ north: Double, _ east: Double, to fix: DeviceFix) -> Bool {
-        let n = (fix.coord.lat - latest.coord.lat) * 111_320 - north
-        let e = (fix.coord.lon - latest.coord.lon) * 111_320 * cos(latest.coord.lat * .pi / 180) - east
-        return (n * n + e * e).squareRoot() <= min(GPSPath.nearM + 0.1 * stepM, 0.5 * stepM)
+        let dt = fix.timestamp.timeIntervalSince(latest.timestamp), mps = latest.groundSpeedMps ?? 0
+        guard dt <= Self.trackS else { return false }
+        let was = GPSPath(from: latest.coord, before: GPSVelocity(mps: mps, courseDeg: latest.courseDeg ?? 0, at: latest.timestamp), for: dt).nearest(to: fix)
+        let n = (fix.coord.lat - was.lat) * 111_320 - north
+        let e = (fix.coord.lon - was.lon) * 111_320 * cos(was.lat * .pi / 180) - east
+        let drift = dt > Self.gapS ? GPSPath.driftShare * mps * dt : 0
+        return (n * n + e * e).squareRoot() <= min(GPSPath.nearM + 0.1 * stepM + drift, 0.5 * stepM)
     }
 
     private mutating func notePlace(_ fix: DeviceFix) {

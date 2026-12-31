@@ -6002,7 +6002,7 @@ final class AppModel: ObservableObject {
         if away >= Self.gpsSilenceEndsAwayS {
             endGPSFlight()
         } else if away >= Self.gpsFlightEndsAwayS || away < 0 {
-            gpsAlertPolicy.forgetFlight()
+            gpsAlertPolicy.forgetFlight(keepsFalse: true)
         } else {
             gpsAlertPolicy.resume(now: gpsClock())
         }
