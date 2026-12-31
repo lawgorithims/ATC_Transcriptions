@@ -6,7 +6,7 @@
 #
 # IT UPLOADS NO ARTIFACTS AND USES NO CACHES. Artifact storage is what put this account over its
 # allowance once (see cycle-watch.yml). Everything the job has to say goes to the log, in lines that
-# start with `@@`, and screenshots go to the log as base64 between marker lines. ci/results.sh reads
+# start with `@@`, and screenshots go to the log as base64 between marker lines. ci/results.py reads
 # them back.
 name: flight3d-ci
 
@@ -72,7 +72,7 @@ jobs:
         id: shots
         if: steps.app.outcome == 'success'
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: bash ci/scripts/screenshots.sh
 
       # 3. Every unit test is compiled, then the ones named in ci/only-testing.txt are run.

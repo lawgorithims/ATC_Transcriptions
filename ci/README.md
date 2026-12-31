@@ -52,7 +52,10 @@ The job uploads no artifacts and uses no caches. Everything it has to say is in 
 - screenshots, as JPEG in base64 between `=====BEGIN-SHOT <name>=====` and `=====END-SHOT <name>=====`.
 
 `python3 ci/results.py [run-id] [folder]` waits for the run, prints the `@@` lines and writes the
-screenshots to files. By hand:
+screenshots to files. With no run-id (or `""`) it takes the run of the commit checked out where it is
+started, so that a run which has not appeared yet is not mistaken for the one before it. It waits
+nine minutes at most (`CI_WAIT_MINUTES`) and exits with 3 if the run is still going: start it again.
+By hand:
 
     gh run view <run-id> --log | cut -f3- | sed -E 's/^[^ ]*Z //' | grep '^@@'
 

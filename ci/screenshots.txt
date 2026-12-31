@@ -5,12 +5,16 @@
 # resolution (the screen is 2064 x 2752 pixels, counted from the top left), for what the scaled-down
 # whole screen blurs.
 #
-# The app is installed fresh, started with these arguments, left alone for the given time, and the
-# screen is then printed to the job log as a JPEG in base64. ci/results.py turns it back into a file.
+# The app is installed once, on a simulator that has not had it before. For each line it is started
+# with the line's arguments and left alone for the given time; the screen is then printed to the job
+# log as a JPEG in base64. ci/results.py turns it back into a file.
 # `-atc.onboardingDismissed YES` is what the UI tests pass to get past the first-run screens.
 # Each line adds about two minutes to the job. The simulator is an iPad in portrait. The app is not
 # reinstalled between lines, so what one launch saves (the map's last position, say) is there for
 # the next; say what you need in the arguments.
+
+# A new screen is one more line: the launch argument that opens it, and time enough for it to draw.
+#   my-screen | 60 | -atc.onboardingDismissed YES --reset-widgets --start-tab map --hold-ownship 42.5 -77.0 39000 270 300 --my-argument
 
 # The Map tab with a held position and seeded traffic.
 map-baseline | 45 | -atc.onboardingDismissed YES --reset-widgets --start-tab map --demo-traffic --hold-ownship 42.5 -77.0 39000 270 300

@@ -6,7 +6,7 @@
 #     =====BEGIN-SHOT <name>=====
 #     =====END-SHOT <name>=====
 #
-# with a `@@SHOT` line before it that carries its size and SHA-256. ci/results.sh reads them back.
+# with a `@@SHOT` line before it that carries its size and SHA-256. ci/results.py reads them back.
 set -uo pipefail
 
 bundle_id=com.flycommsight.atctranscribe

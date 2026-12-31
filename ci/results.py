@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Read a run of the flight3d-ci job back from its log.
 
-    python3 ci/results.py                    the newest run on the branch
+    python3 ci/results.py                    the run of the commit checked out here
     python3 ci/results.py <run-id>           that run
     python3 ci/results.py <run-id> <folder>  where the log and the screenshots go
-                                             (default: $TMPDIR/flight3d-ci/<run-id>)
+                                             (default: $TMPDIR/flight3d-ci/<run-id>;
+                                             "" as the run-id means the commit checked out here)
 
 It waits for the run to finish (CI_WAIT_MINUTES, default 9; 0 = do not wait), prints every line
 the job marked with `@@`, and writes each screenshot the job printed as <folder>/<name>.jpg after
@@ -35,13 +36,28 @@ def gh(*args):
     return done.stdout
 
 
+def run_for_head():
+    """The run of the commit that is checked out here. A run appears some seconds after its push, so
+    the newest run on the branch can still be the one before; this asks for the commit by name."""
+    head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    runs = []
+    for _ in range(9):
+        runs = json.loads(gh("run", "list", "--branch", BRANCH, "--limit", "10", "--json", "databaseId,headSha"))
+        mine = [r for r in runs if r["headSha"] == head]
+        if mine:
+            return str(mine[0]["databaseId"])
+        time.sleep(10)
+    if not runs:
+        sys.exit(f"no run on {BRANCH} yet")
+    print(f"no run for the commit checked out here ({head[:9]}): is it pushed? Showing the newest run instead.",
+          file=sys.stderr)
+    return str(runs[0]["databaseId"])
+
+
 def main():
     run = sys.argv[1] if len(sys.argv) > 1 else ""
     if not run:
-        runs = json.loads(gh("run", "list", "--branch", BRANCH, "--limit", "1", "--json", "databaseId"))
-        if not runs:
-            sys.exit(f"no run on {BRANCH} yet")
-        run = str(runs[0]["databaseId"])
+        run = run_for_head()
     folder = sys.argv[2] if len(sys.argv) > 2 else os.path.join(tempfile.gettempdir(), "flight3d-ci", run)
     os.makedirs(folder, exist_ok=True)
 
