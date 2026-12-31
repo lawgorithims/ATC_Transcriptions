@@ -1128,8 +1128,8 @@ squelch calibration); `GPSReadoutCard` (the merged Stratux/device GPS widget);
 
 ### 6.9 Aircraft/traffic, hazards & downloads
 
-**Files:** `Aircraft/{StratuxService, StratuxModels, ADSBService, Aircraft, AirportCoordinates,
-NavDatabase}.swift`, `Models/{AircraftProfile, TripStats}.swift`, `Hazards/*`, `Download/*`.
+**Files:** `Aircraft/{StratuxService, StratuxModels, ADSBService, Aircraft, TrafficAltitude,
+TrafficDetails, AircraftTypeNames, AirportCoordinates, NavDatabase}.swift`, `Models/{AircraftProfile, TripStats}.swift`, `Hazards/*`, `Download/*`.
 
 Shared design: **actor-isolated network services with a single edge-triggered `sync(...)`
 entry point** (redundant calls are no-ops — no start/stop race) and **server-anchored
@@ -1154,6 +1154,13 @@ corrector consumes the traffic block only within a 12 s absolute expiry re-check
 transmission. Traffic feeds the corrector's callsign candidates but is **denied as a validator
 edit target** (so the fixer can't overwrite a spoken callsign with the raw code form on an
 unauthenticated feed). Ownship GPS is Stratux-preferred / device-fallback at every consumer.
+
+**Relative altitude** (`TrafficAltitude`, setting `atc.trafficAltitudeTags`, off by default) — the
+signed hundreds of feet beside each aircraft, and the same difference in words on its card
+(`TrafficDetails`). An aircraft broadcasts *pressure* altitude, and the GPS bar shows height above
+*sea level*. At the same height those can differ by hundreds of feet, so they are never subtracted. GPS
+height above the ellipsoid is compared with the same (`alt_geom`, or a Stratux target's `Alt` +
+`GnssDiffFromBaroAlt`), else pressure altitude with a Stratux's own. Otherwise there is no number.
 
 **Hazards** — three awareness layers, all offline-first (disk-cached snapshots surface on a
 cold/offline start) and **never-clear-on-failure** (a 200-with-garbage or all-details-failed

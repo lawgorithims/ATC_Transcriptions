@@ -1398,7 +1398,7 @@ struct ChartMapView: UIViewRepresentable {
             Task { @MainActor in m.mapFrameRect = nil }
         }
 
-        c.syncDynamic(mv, aircraft: model.aircraft, ownship: ownship, ownshipCourse: ownshipCourse,
+        c.syncDynamic(mv, aircraft: model.aircraft, tags: model.trafficAltitudeTags, ownship: ownship, ownshipCourse: ownshipCourse,
                       accuracyM: ownshipAccuracyM, integrity: ownshipIntegrity,
                       isOld: ownshipOldAge != nil)
         c.syncHazards(mv, events: model.showHazards ? model.hazardEvents : [])
@@ -1659,7 +1659,8 @@ struct ChartMapView: UIViewRepresentable {
             }
             for a in trafficByKey.values {                                      // live traffic (L10)
                 let c = Coord(lat: a.coordinate.latitude, lon: a.coordinate.longitude)
-                cands.append((IdentifiedObject(kind: .traffic, ident: a.title ?? "Traffic", coord: c, onRoute: false, traffic: nil),
+                cands.append((IdentifiedObject(kind: .traffic, ident: a.title ?? "Traffic", coord: c, onRoute: false,
+                                               traffic: a.aircraft),
                               screenDist(c)))
             }
             for h in hazardAnnByKey.values {                                    // NASA EONET hazard markers
@@ -1763,7 +1764,7 @@ struct ChartMapView: UIViewRepresentable {
             guard abs(heading - turnedForHeading) > 0.1 else { return }
             turnedForHeading = heading
             for a in trafficByKey.values {                         // bounded: 128 aircraft at most
-                mv.view(for: a)?.transform = Self.symbolTransform(track: a.track, heading: heading)
+                (mv.view(for: a) as? TrafficMarkerView)?.turn(Self.symbolTransform(track: a.track, heading: heading))
             }
             if let o = ownshipAnn {
                 mv.view(for: o)?.transform = Self.symbolTransform(track: o.course, heading: heading)
@@ -2157,9 +2158,11 @@ struct ChartMapView: UIViewRepresentable {
                 v.configure(a)
                 return v
             case let t as TrafficAnnotation:
-                let v = mv.dequeueReusableAnnotationView(withIdentifier: "tfc") ?? MKAnnotationView(annotation: annotation, reuseIdentifier: "tfc")
-                v.annotation = annotation; v.image = Self.traffic
-                v.transform = Self.symbolTransform(track: t.track, heading: mv.camera.heading)
+                let v = mv.dequeueReusableAnnotationView(withIdentifier: "tfc") as? TrafficMarkerView
+                    ?? TrafficMarkerView(annotation: annotation, reuseIdentifier: "tfc")
+                v.annotation = annotation
+                v.turn(Self.symbolTransform(track: t.track, heading: mv.camera.heading))
+                v.show(tag: t.tag)
                 return v
             case let h as HazardAnnotation:
                 let v = mv.dequeueReusableAnnotationView(withIdentifier: "haz") as? MKMarkerAnnotationView
@@ -2185,7 +2188,7 @@ struct ChartMapView: UIViewRepresentable {
         /// refreshed title/heading, departed aircraft are removed, and new ones added. The old code
         /// removed + re-added EVERY annotation whenever any aircraft moved, so the whole field blinked
         /// each ADS-B tick. Incoming is bounded (rule 2) and de-duped by hex.
-        func syncDynamic(_ mv: MKMapView, aircraft: [Aircraft], ownship: Coord?, ownshipCourse: Double? = nil,
+        func syncDynamic(_ mv: MKMapView, aircraft: [Aircraft], tags: [String: String] = [:], ownship: Coord?, ownshipCourse: Double? = nil,
                          accuracyM: Double? = nil, integrity: GPSIntegrityState = .unknown,
                          isOld: Bool = false) {
             var incoming: [String: Aircraft] = [:]
@@ -2203,18 +2206,24 @@ struct ChartMapView: UIViewRepresentable {
                 let nc = c.clCoordinate                            // @objc dynamic → animated glide + a MapKit re-layout
                 if a.coordinate.latitude != nc.latitude || a.coordinate.longitude != nc.longitude { a.coordinate = nc }
                 if a.title != ac.label { a.title = ac.label }
+                a.aircraft = ac
+                let newTag = tags[hex] ?? ""
+                if a.tag != newTag {
+                    a.tag = newTag
+                    (mv.view(for: a) as? TrafficMarkerView)?.show(tag: newTag)
+                }
                 let newTrack = ac.trackDeg ?? 0
                 if a.track != newTrack {
                     a.track = newTrack
                     // On-screen view: rotate now. Off-screen: viewFor applies a fresh transform on reuse.
-                    if let v = mv.view(for: a) {
-                        v.transform = Self.symbolTransform(track: newTrack, heading: mv.camera.heading)
-                    }
+                    (mv.view(for: a) as? TrafficMarkerView)?
+                        .turn(Self.symbolTransform(track: newTrack, heading: mv.camera.heading))
                 }
             }
             for hex in plan.add {                                  // new arrivals
                 guard let ac = incoming[hex], let c = ac.coordinate else { continue }
                 let a = TrafficAnnotation(); a.coordinate = c.clCoordinate; a.title = ac.label; a.track = ac.trackDeg ?? 0
+                a.aircraft = ac; a.tag = tags[hex] ?? ""
                 trafficByKey[hex] = a; mv.addAnnotation(a)
             }
             if let ownship {                                       // ownship: move in place, or add once
@@ -2370,6 +2379,43 @@ final class TrafficAnnotation: NSObject, MKAnnotation {
     @objc dynamic var coordinate = CLLocationCoordinate2D()
     var title: String?
     var track: Double = 0
+    var aircraft: Aircraft?                  // what the card opens with
+    var tag = ""                             // relative altitude, "" for none
+}
+
+/// One aircraft: the chevron, turned to its track, and its relative altitude, always upright. The view itself is
+/// never turned, or the number would turn with it.
+final class TrafficMarkerView: MKAnnotationView {
+    private let symbol = UIImageView(image: ChartMapView.Coordinator.traffic)
+    private let number = UILabel()
+
+    override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        // The bounds are the chevron's alone. They are what MapKit declutters against, and a number must not
+        // push an airport off the chart.
+        frame = CGRect(origin: .zero, size: symbol.bounds.size)
+        addSubview(symbol)
+        number.font = .monospacedDigitSystemFont(ofSize: 11, weight: .bold)
+        number.textColor = .black
+        number.textAlignment = .center
+        number.backgroundColor = UIColor.white.withAlphaComponent(0.8)
+        number.layer.cornerRadius = 3
+        number.layer.masksToBounds = true
+        number.isHidden = true
+        addSubview(number)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func turn(_ t: CGAffineTransform) { symbol.transform = t }
+
+    /// Above the chevron for traffic above you or level with you, below it for traffic below.
+    func show(tag: String) {
+        number.text = tag
+        number.isHidden = tag.isEmpty
+        let w = ceil(number.intrinsicContentSize.width) + 5, h: CGFloat = 13
+        number.frame = CGRect(x: (bounds.width - w) / 2, y: TrafficAltitude.isBelow(tag) ? bounds.height + 1 : -h - 1,
+                              width: w, height: h)
+    }
 }
 
 /// Pure set-diff for the live-traffic reconcile (L10) — which hex keys to add / remove / update

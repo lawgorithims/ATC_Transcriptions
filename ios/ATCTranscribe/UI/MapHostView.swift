@@ -507,6 +507,7 @@ struct MapHostView: View {
             ownshipOldAge: model.gpsLastKnownAge,
             ownshipSpeedKt: ownshipSpeedKt,
             traffic: model.aircraft,
+            trafficTags: model.trafficAltitudeTags,
             wxTrend: wxPins,
             tfrs: model.tfrs,
             showTFRs: model.showTFRs,

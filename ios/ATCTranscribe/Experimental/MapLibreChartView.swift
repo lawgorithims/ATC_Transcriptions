@@ -38,6 +38,8 @@ struct MapLibreChartView: UIViewRepresentable {
     /// symbol simply sits on its last fix, which is the right answer for a parked airplane.
     var ownshipSpeedKt: Double? = nil
     var traffic: [Aircraft] = []
+    /// The relative-altitude number for each aircraft, by `Aircraft.hex`. Empty while the setting is off.
+    var trafficTags: [String: String] = [:]
     /// Stations whose weather is deteriorating fast (chart markers). See `WxTrendPin`.
     var wxTrend: [WxTrendPin] = []
     var tfrs: [TFR] = []
@@ -158,6 +160,7 @@ struct MapLibreChartView: UIViewRepresentable {
         c.inStormCells = stormCells
         c.inStormThreatIDs = stormThreatIDs
         c.inStormAt = stormAt
+        c.inTrafficTags = trafficTags
         c.cacheInputs(layer: layer, routeCoords: routeCoords, breadcrumbCoords: breadcrumbCoords,
                       radarTemplate: radarTemplate, holds: holds, ownship: ownship, ownshipCourse: ownshipCourse,
                       ownshipAccuracyM: ownshipAccuracyM, ownshipIntegrity: ownshipIntegrity,
@@ -314,6 +317,7 @@ struct MapLibreChartView: UIViewRepresentable {
         private var inOwnship: CLLocationCoordinate2D?
         private var inOwnCourse: Double?
         private var inTraffic: [Aircraft] = []
+        var inTrafficTags: [String: String] = [:]
         private var inHolds: [ApproachHold] = []
         private var inWxTrend: [WxTrendPin] = []
         private var appliedCategoryVersion = 0
@@ -1026,7 +1030,7 @@ struct MapLibreChartView: UIViewRepresentable {
         /// cache that restored our runtime layers (leaving dangling ids). "faa" is intentionally excluded — it
         /// lives in the base style JSON and is re-managed by ensureVisiblePacks. Bounded loops, >=2 asserts.
         private func clearManagedStyle(_ style: MLNStyle) {
-            let layers = ["plate-raster", "ownship-sym", "accuracy-fill", "accuracy-line", "traffic-sym", "wxtrend-sym",
+            let layers = ["plate-raster", "ownship-sym", "accuracy-fill", "accuracy-line", "traffic-alt", "traffic-sym", "wxtrend-sym",
                           "route-wpt-spd", "route-wpt-alt", "route-wpt-sym",
                           "hold-label", "hold-line", "route-line", "route-glide-gap-line", "track-line",
                           "wxradar-layer", "lz-glide-line", "lz-layer", "avoid-layer",
@@ -1430,6 +1434,7 @@ struct MapLibreChartView: UIViewRepresentable {
             traffic.iconAllowsOverlap = NSExpression(forConstantValue: true)   // traffic must never collide away
             traffic.iconIgnoresPlacement = NSExpression(forConstantValue: true)
             style.addLayer(traffic)
+            style.addLayer(Self.trafficAltitudeLayer(trafficSrc))
             let ownSrc = GlobeOverlay.pointSource("ownship"); style.addSource(ownSrc)
             let own = MLNSymbolStyleLayer(identifier: "ownship-sym", source: ownSrc)
             own.iconImageName = NSExpression(forKeyPath: "img")      // per-integrity symbol
@@ -1457,6 +1462,28 @@ struct MapLibreChartView: UIViewRepresentable {
             own.textAllowsOverlap = NSExpression(forConstantValue: true)
             own.textIgnoresPlacement = NSExpression(forConstantValue: true)
             style.addLayer(own)
+        }
+
+        /// The relative altitude of each aircraft ("+5", "-70"), upright beside its symbol, on the side it is on.
+        ///
+        /// ⚠️ A LAYER OF ITS OWN. MapLibre fades a symbol in again whenever its text changes. On the traffic
+        /// layer itself, every change of the number would blink the airplane.
+        private static func trafficAltitudeLayer(_ src: MLNShapeSource) -> MLNSymbolStyleLayer {
+            let alt = MLNSymbolStyleLayer(identifier: "traffic-alt", source: src)
+            alt.text = NSExpression(forKeyPath: "tag")
+            alt.textFontNames = NSExpression(forConstantValue: ["Arial Bold"])   // the only bundled fontstack
+            alt.textFontSize = NSExpression(forConstantValue: 12)
+            alt.textColor = NSExpression(forConstantValue: UIColor.black)
+            alt.textHaloColor = NSExpression(forConstantValue: UIColor.white)
+            alt.textHaloWidth = NSExpression(forConstantValue: 2)
+            alt.textOffset = NSExpression(format: "TERNARY(below == YES, %@, %@)",
+                                          NSValue(cgVector: CGVector(dx: 0, dy: 1.5)),
+                                          NSValue(cgVector: CGVector(dx: 0, dy: -1.5)))
+            alt.textRotationAlignment = NSExpression(forConstantValue: "viewport")
+            alt.textPitchAlignment = NSExpression(forConstantValue: "viewport")  // on the globe, as the symbol is
+            alt.textAllowsOverlap = NSExpression(forConstantValue: true)
+            alt.textIgnoresPlacement = NSExpression(forConstantValue: true)
+            return alt
         }
 
         /// The route-waypoint layer ids, top-of-stack order irrelevant (they share one source).
@@ -2949,9 +2976,11 @@ struct MapLibreChartView: UIViewRepresentable {
                 guard let c = ac.coordinate, !ac.hex.isEmpty, seen.insert(ac.hex).inserted else { continue }
                 let f = MLNPointFeature()
                 f.coordinate = CLLocationCoordinate2D(latitude: c.lat, longitude: c.lon)
-                f.attributes = ["rot": (ac.trackDeg ?? 0) - 90, "hex": ac.hex, "label": ac.label ?? "Traffic"]
+                let tag = inTrafficTags[ac.hex] ?? ""
+                f.attributes = ["rot": (ac.trackDeg ?? 0) - 90, "hex": ac.hex, "label": ac.label ?? "Traffic",
+                                "tag": tag, "below": TrafficAltitude.isBelow(tag)]
                 out.append(f)
-                sigs.append("\(ac.hex):\(Self.qJit(c.lat)),\(Self.qJit(c.lon)),\(Self.qDeg(ac.trackDeg ?? 0))")
+                sigs.append("\(ac.hex):\(Self.qJit(c.lat)),\(Self.qJit(c.lon)),\(Self.qDeg(ac.trackDeg ?? 0)),\(tag)")
             }
             assert(out.count <= 128, "updateTraffic: field bound exceeded")
             assert(seen.count == out.count, "updateTraffic: dedup/emit mismatch")
@@ -3381,8 +3410,10 @@ struct MapLibreChartView: UIViewRepresentable {
             for f in mv.visibleFeatures(in: rect, styleLayerIdentifiers: ["traffic-sym"]) {
                 guard let label = f.attributes["label"] as? String else { continue }
                 let c = (f as? MLNPointFeature)?.coordinate ?? ll
+                let hex = f.attributes["hex"] as? String
                 cands.append((IdentifiedObject(kind: .traffic, ident: label,
-                                               coord: Coord(lat: c.latitude, lon: c.longitude), onRoute: false), dist(c)))
+                                               coord: Coord(lat: c.latitude, lon: c.longitude), onRoute: false,
+                                               traffic: lastTraffic.first { $0.hex == hex }), dist(c)))
             }
             for f in mv.visibleFeatures(in: rect, styleLayerIdentifiers: Set(GlobeOverlay.names("airways-line"))) {
                 guard let id = f.attributes["ident"] as? String else { continue }
@@ -3456,7 +3487,8 @@ struct MapLibreChartScreen: View {
         return ZStack(alignment: .topLeading) {
             MapLibreChartView(store: store, routeCoords: routeCoords,
                               ownship: ownship, ownshipCourse: ownshipCourse,
-                              traffic: model.aircraft, tfrs: model.tfrs, showTFRs: model.showTFRs,
+                              traffic: model.aircraft, trafficTags: model.trafficAltitudeTags,
+                              tfrs: model.tfrs, showTFRs: model.showTFRs,
                               plateOverlay: model.plateOverlay,
                               routeIdents: Set(legs.map { $0.ident }),
                               routeLegs: legs,
