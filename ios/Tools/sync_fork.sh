@@ -6,6 +6,10 @@ FORK="${FORK:-$HOME/CommSight/maplibre-native}"
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"          # ios/
 UPSTREAM=4ec05558c849954b551c55300b31a48616d4da35
 cd "$FORK" || { echo "fork not found: $FORK"; exit 1; }
+# Since build 122 the engine comes from another branch and a CMake build (docs/FORK.md). Bundling globe/main without it
+# would replace the only copy of the shipping engine's source with an older one.
+NEED="$(awk '$1 == "commit" {print $2}' "$APP_DIR/Tools/map-engine.txt")"
+git merge-base --is-ancestor "$NEED" globe/main 2>/dev/null || { echo "globe/main here does not contain the shipping engine $NEED: see docs/FORK.md"; exit 1; }
 git remote get-url backup >/dev/null 2>&1 || git remote add backup git@github.com:lawgorithims/maplibre-native.git
 echo "== push globe/main -> backup =="
 git push backup globe/main:globe/main

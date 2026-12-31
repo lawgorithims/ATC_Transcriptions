@@ -1,5 +1,6 @@
 import XCTest
 import MapLibre
+import SwiftUI
 @testable import ATCTranscribe
 
 /// Draws the real map on the globe, north up and turned, and measures where each overlay's ink lands.
@@ -343,6 +344,47 @@ final class GlobePlacementRenderTests: XCTestCase {
         map.setCenter(.init(latitude: 42.4, longitude: -76), zoomLevel: 8, animated: false)
         try await pause(1.5)
         XCTAssertEqual(try XCTUnwrap(told, "the map no longer reports where it is").centerLat, 42.4, accuracy: 0.01)
+    }
+
+    /// Tapped right after the lock, a zoom still happens although the screen is being redrawn, and the map still ends north up.
+    func testAZoomRightAfterLockingIsNotLost() async throws {
+        let map = try await startMap(), c = try XCTUnwrap(coordinator)
+        c.northLocked = false
+        apply(Scene(), to: c)
+        map.setCenter(center, zoomLevel: 8, animated: false); map.setDirection(60, animated: false)
+        try await pause(1)
+        c.northLocked = true; c.applyLatest()
+        try await pause(0.1)
+        c.inMapCommand = MapCommandRequest(token: 77, kind: .zoomIn)
+        for _ in 0..<12 { c.applyLatest(); try await pause(0.05) }
+        try await pause(2)
+        XCTAssertGreaterThan(map.zoomLevel, 8.4, "the zoom was cut off")
+        XCTAssertEqual(map.direction, 0, accuracy: 0.5, "locked, but left turned")
+    }
+
+    /// The map is made again behind every tab. A north arrow left from before would point the wrong way.
+    func testANewMapSaysWhichWayIsUp() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        var said: [Double] = []
+        let w = UIWindow(windowScene: scene); w.frame = CGRect(origin: .zero, size: Self.size); w.windowLevel = .alert + 1
+        w.rootViewController = UIHostingController(rootView: MapLibreChartView(store: ChartStore(library: ChartLibrary.shared), routeCoords: [],
+                                                                               onDirection: { said.append($0) }, globeProjection: true))
+        w.isHidden = false; window = w
+        for _ in 0..<50 where said.isEmpty { try await pause(0.1) }
+        XCTAssertEqual(said.first, 0)
+        w.rootViewController = nil
+        try await pause(0.3)
+    }
+
+    /// A tilted map shows far more than its middle says, turned or not.
+    func testATiltedMapIsMeasuredByItsCorners() async throws {
+        let map = try await startMap()
+        map.setCenter(center, zoomLevel: 7, animated: false)
+        let camera = map.camera; camera.pitch = 55; camera.heading = 45
+        map.setCamera(camera, animated: false)
+        let b = map.visibleCoordinateBounds, s = MapLibreChartView.Coordinator.visibleSpan(map)
+        XCTAssertGreaterThan(map.camera.pitch, 50)
+        XCTAssertEqual(s.lat, b.ne.latitude - b.sw.latitude, accuracy: 0.001)
     }
 
     /// Turned at the same zoom, the map shows as much as before, so what is drawn and loaded must not change; and the

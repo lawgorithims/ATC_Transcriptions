@@ -7,14 +7,14 @@
 
 ## Backed up at
 
-**Private GitHub repo `git@github.com:lawgorithims/maplibre-native.git`, branch `globe/main`** — the full fork
-history (302 MB packed). This is the authoritative backup of the shipping renderer's source. Clone it and
-rebuild per below. The 367 KB `ios/Vendor-src/globe-fork-delta.bundle` in this repo is a redundant offline copy.
+The shipping engine's source is branch `globe/zoom-blend-hit-test`, commit as below. It is backed up as the bundle
+`ios/Vendor-src/globe-fork-delta.bundle` in this repo (how to restore it: the README beside it).
 
-Keep it current with `ios/Tools/sync_fork.sh` after every renderer rebuild (pushes `globe/main` + refreshes the
-bundle + updates this file).
+**Private GitHub repo `git@github.com:lawgorithims/maplibre-native.git`, branch `globe/main`** holds the fork's history up to
+the engine of build 121. The commits after that have not been pushed there. Once they are part of `globe/main`,
+`ios/Tools/sync_fork.sh` can be used again; until then it stops by itself.
 
-## Pinned state (update on every renderer rebuild — sync_fork.sh does this)
+## Pinned state (update on every engine build)
 
 | | |
 |---|---|
@@ -42,22 +42,26 @@ bundle + updates this file).
 
 ## Rebuild
 
-Since build 122 the engine is built with CMake, which needs no downloads. The scripts are in `ios/Tools/map-engine`:
+Since build 122 the engine is built with CMake. It needs `cmake`, `ninja` and `ccache`, and the fork with its submodules:
+after restoring it (`ios/Vendor-src/README.md`), run `git submodule update --init --recursive` in it once, which does
+download. Set `FORK` to where it is; the default is `~/CommSight/maplibre-zoomfix`. From the root of this repo:
 
 ```
-cd ios/Tools/map-engine && tar xzf gen/out.tar.gz -C gen      # style sources that a Bazel target would generate
+export APP=$PWD
+cd $APP/ios/Tools/map-engine && tar xzf gen/out.tar.gz -C gen      # style sources that a Bazel target would generate
 ./cfg.sh /tmp/engine-dev iphoneos        && ninja -C /tmp/engine-dev ios-sdk-static
 ./cfg.sh /tmp/engine-sim iphonesimulator && ninja -C /tmp/engine-sim ios-sdk-static
 ./framework.sh /tmp/engine-dev iphoneos        <old ios-arm64/MapLibre.framework>     /tmp/out-dev
 ./framework.sh /tmp/engine-sim iphonesimulator <old simulator/MapLibre.framework>     /tmp/out-sim
 xcodebuild -create-xcframework -framework /tmp/out-dev/MapLibre.framework -framework /tmp/out-sim/MapLibre.framework \
-  -output ios/Vendor/MapLibre.xcframework
+  -output $APP/ios/Vendor/MapLibre.xcframework          # move the old one away first
 ```
 
-`framework.sh` takes headers, strings and pictures from the old framework. Copy `/tmp/out-dev/MapLibre.framework.dSYM` to
+`framework.sh` takes headers, strings and pictures from an older framework of this fork. With none at hand, the one in
+MapLibre's own iOS release (maplibre-gl-native-distribution, 6.27.0) has the same files, but not the globe switch in its
+headers: take those from the fork's `platform/ios` and `platform/darwin`. This last way has not been tried. Copy `/tmp/out-dev/MapLibre.framework.dSYM` to
 `ios/Vendor` as well, put both UUIDs into `ios/Tools/map-engine.txt`, and make the bundle in `ios/Vendor-src` again. The ship
-script refuses an archive with any other engine. The simulator part is Apple silicon only. `sync_fork.sh` is for the older
-Bazel build from `globe/main`; do not use it for this one.
+script refuses any other engine. The simulator part is Apple silicon only.
 
 The Bazel build, used up to build 121:
 

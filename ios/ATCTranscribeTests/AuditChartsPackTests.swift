@@ -195,6 +195,24 @@ final class AuditChartsPackTests: XCTestCase {
         XCTAssertEqual(store.phase, .paused, "switched off by the pilot is not a failure")
     }
 
+    /// The box around a turned view is too wide to load for; the view itself is not. That must still be known when a connection
+    /// comes back and the map has not moved.
+    func testATurnedViewIsAskedForAgainWhenTheConnectionReturns() async throws {
+        library.adoptServer(try list(day(-10).name), live: true)
+        let box = ChartGeo.rect(around: Coord(lat: 40, lon: -107.5), radiusNM: 255)          // 8.5 degrees high
+        let store = ChartStore(library: library)
+        await store.setLayer(.sectional, routeRects: [])
+        await store.ensureVisible(box, layer: .sectional)
+        XCTAssertEqual(host.asked, [], "zoomed out this far, nothing is fetched")
+        host.fail(URLError(.notConnectedToInternet))
+        await store.ensureVisible(box, span: 6, layer: .sectional)
+        XCTAssertEqual(host.asked, ["West_SEC"])
+        guard case .failed = store.phase else { return XCTFail("\(store.phase)") }
+        host.fail(nil); host.open("West_SEC")
+        library.connectionReturned()
+        await until("the chart under the turned view") { store.readers.count == 1 }
+    }
+
     // MARK: map-6: whose stop it was
 
     func testAPauseIsNotRememberedAsAStop() async throws {

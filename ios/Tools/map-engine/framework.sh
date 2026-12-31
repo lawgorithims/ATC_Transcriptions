@@ -7,10 +7,11 @@ T=arm64-apple-ios15.0; [[ $2 == iphonesimulator ]] && T=$T-simulator
 mkdir -p $4/lto; cp -R $O $4/; 
 S=$D/ios-sdk-static.framework/ios-sdk-static
 nm -arch arm64 -gU $O/MapLibre | awk '{print $3}' | sort -u > $4/orig.syms
+rm $OUT/MapLibre                              # so that a failed link cannot leave the old engine here under the new name
 LIBS=($D/libmbgl-core.a $D/libmbgl-freetype.a $D/libmbgl-harfbuzz.a $D/libmbgl-vendor-calloutview.a $D/libmbgl-vendor-csscolorparser.a $D/libmbgl-vendor-icu.a $D/libmbgl-vendor-parsedate.a $D/vendor/maplibre-tile-spec/cpp/libfastpfor-lib.a $D/vendor/maplibre-tile-spec/cpp/libmlt-cpp.a)
 FW=(MobileCoreServices Security WebKit CoreGraphics CoreLocation QuartzCore CoreImage MetalKit CoreText ImageIO SystemConfiguration Metal UIKit Foundation)
 xcrun clang++ -dynamiclib -target $T -isysroot $SDK -o $OUT/MapLibre -install_name @rpath/MapLibre.framework/MapLibre \
-  -Wl,-object_path_lto,$4/lto -Wl,-force_load,$S $LIBS -Wl,-dead_strip -Wl,-rpath,@executable_path/Frameworks ${FW/#/-Wl,-framework,} -lz -lsqlite3 ${=EXTRA} 2>&1 | grep -v "warning" || true
+  -Wl,-object_path_lto,$4/lto -Wl,-force_load,$S $LIBS -Wl,-dead_strip -Wl,-rpath,@executable_path/Frameworks ${FW/#/-Wl,-framework,} -lz -lsqlite3 ${=EXTRA} > $4/link.log 2>&1 || { cat $4/link.log; echo "THE LINK FAILED"; exit 1; }
 # The C++ core is only compiled at link time (thin LTO), into $4/lto: without it the dSYM has no C++ files.
 dsymutil $OUT/MapLibre -o $4/MapLibre.framework.dSYM
 rm -rf $4/lto

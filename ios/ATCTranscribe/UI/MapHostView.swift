@@ -157,7 +157,7 @@ struct MapHostView: View {
     /// the store only held airports someone had opened a card for, or that sat on the route. Bounded to 40
     /// fields, TTL-deduped inside MetarStore, and skipped when zoomed out past the scale where the airport
     /// symbology draws at all — so panning the chart doesn't turn into a network fire hose.
-    private func ensureVisibleWeather(_ rect: MKMapRect) { ensureVisibleWeather(MKCoordinateRegion(rect)) }
+    private func ensureVisibleWeather(_ rect: MKMapRect, height: Double? = nil) { ensureVisibleWeather(MKCoordinateRegion(rect), height: height) }
 
     /// Aim the precipitation-radar prefetch at what is ON SCREEN. Called from the same debounced
     /// visible-region settle as the METAR seeding, so panning to look at weather ahead warms THAT
@@ -180,9 +180,10 @@ struct MapHostView: View {
                                                     lonSpan: region.span.longitudeDelta))
     }
 
-    private func ensureVisibleWeather(_ region: MKCoordinateRegion) {
+    /// `height`: how many degrees the view is high, when it is turned and the region is the box around it.
+    private func ensureVisibleWeather(_ region: MKCoordinateRegion, height: Double? = nil) {
         let latD = region.span.latitudeDelta, lonD = region.span.longitudeDelta
-        guard latD > 0, lonD > 0, latD < 5.5 else { return }        // matches the nav layer's own zoom gate
+        guard latD > 0, lonD > 0, (height ?? latD) < 5.5 else { return }        // matches the nav layer's own zoom gate
         let c = region.center
         let bb = BBox(minLat: c.latitude - latD / 2, minLon: c.longitude - lonD / 2,
                       maxLat: c.latitude + latD / 2, maxLon: c.longitude + lonD / 2)
@@ -427,6 +428,7 @@ struct MapHostView: View {
                 .accessibilityIdentifier("map-engine-maplibre")
         } else {
             chartMapView.accessibilityIdentifier("map-engine-classic")
+                .onAppear { mapTurn.degrees = 0 }                 // this map does not say how it is turned
         }
         #else
         chartMapView
@@ -550,7 +552,7 @@ struct MapHostView: View {
                 // classic-map fallback lands on the same view (M7 camera contract — parity with ChartMapView).
                 model.lastMapCamera = camera
                 model.recenterADSBForMap()   // GPS-less: poll traffic around what's on screen
-                ensureVisibleWeather(rect)   // conditions for the fields on screen → category rings + trend markers
+                ensureVisibleWeather(rect, height: camera.latDelta)   // conditions for the fields on screen → category rings + trend markers
                 aimRadarPrefetch(MKCoordinateRegion(rect))   // warm the radar the pilot is looking at
                 // …and the winds. This line was on the CLASSIC engine's identical callback but not here —
                 // on the shipping engine the wind service therefore only ever learned the viewport twice,

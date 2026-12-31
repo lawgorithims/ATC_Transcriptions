@@ -567,12 +567,13 @@ struct SavedMapCamera: Equatable {
 
     /// The MapLibre camera: its own center and zoom, with the visible rect kept only for its spans.
     /// On the globe the rect's midpoint is not where the map is centered.
-    init(center: CLLocationCoordinate2D, zoom: Double, visible rect: MKMapRect, direction: Double = 0, now: Date) {
-        let span = MKCoordinateRegion(rect).span
+    init(center: CLLocationCoordinate2D, zoom: Double, visible rect: MKMapRect, span shown: (lat: Double, lon: Double)? = nil,
+         direction: Double = 0, now: Date) {
+        let box = MKCoordinateRegion(rect).span
         centerLat = center.latitude
         centerLon = center.longitude
-        latDelta = span.latitudeDelta
-        lonDelta = span.longitudeDelta
+        latDelta = shown?.lat ?? box.latitudeDelta               // the box around a turned view is wider than the view
+        lonDelta = shown?.lon ?? box.longitudeDelta
         savedAt = now
         self.zoom = zoom
         self.direction = direction.isFinite ? direction : 0
@@ -810,7 +811,7 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
     /// A connection is back. The map may not have moved since a chart under it failed, so nothing else would ask.
     private func askAgain() {
         guard case .failed = phase, let rect = lastVisibleRect else { return }
-        Task { await ensureVisible(rect, layer: layer) }
+        Task { await ensureVisible(rect, span: lastSpan, layer: layer) }
     }
 
     /// A pack landed, or the cycle changed: swap any mounted pack for the file that should be read now, and mount
@@ -839,7 +840,7 @@ private func inflated(_ r: MKMapRect, by f: Double) -> MKMapRect {
         guard changed || dropped else { return }
         publish()
         if inFlight.isEmpty { settle(idle: .empty) }
-        if dropped, let rect = lastVisibleRect { Task { await ensureVisible(rect, layer: layer) } }
+        if dropped, let rect = lastVisibleRect { Task { await ensureVisible(rect, span: lastSpan, layer: layer) } }
     }
 
     /// Sorted, because `loaded` is a Dictionary and its order changes on every mutation. The tile

@@ -117,6 +117,7 @@ struct MapLibreChartView: UIViewRepresentable {
         container.backgroundColor = .clear
         context.coordinator.onRenderStalled = onRenderStalled   // set BEFORE mount (watchdog is armed in createMap)
         context.coordinator.onVisibleRegion = onVisibleRegion
+        context.coordinator.onDirection = onDirection           // the new map starts north up, and says so at once
         context.coordinator.renderMeter = renderMeter
         context.coordinator.globeProjection = globeProjection   // read once at style install (createMap)
         context.coordinator.inTheme = theme                     // style JSON is written with this palette
@@ -360,6 +361,7 @@ struct MapLibreChartView: UIViewRepresentable {
         var onSearchPoint: (CGPoint?) -> Void = { _ in }
         var onDirection: (Double) -> Void = { _ in }
         private var sentDirection: Double?
+        private var lockSeen: Bool?
 
         /// In steps of a degree, and always the exact last one of north.
         private func emitDirection(_ map: MLNMapView) {
@@ -911,7 +913,7 @@ struct MapLibreChartView: UIViewRepresentable {
                 guard let self, let mapView else { return }
                 // A touch or a zoom button can stop the turn back to north part way. Only here, at rest: starting a turn
                 // stops the one before it, which calls `regionDidChangeAnimated` again on the spot.
-                self.applyNorthLock(mapView)
+                self.applyNorthLock(mapView, atRest: true)
                 let c = mapView.centerCoordinate, zoom = mapView.zoomLevel
                 let lon = c.longitude.isFinite ? c.longitude.remainder(dividingBy: 360) : 0   // may be unwrapped
                 let center = CLLocationCoordinate2D(latitude: c.latitude, longitude: lon)
@@ -922,7 +924,8 @@ struct MapLibreChartView: UIViewRepresentable {
                 if !SavedMapCamera.isLaunchPose(.init(center: Coord(lat: c.latitude, lon: lon), zoom: zoom)) {
                     self.didFrame = true
                 }
-                self.onVisibleRegion?(rect, SavedMapCamera(center: center, zoom: zoom, visible: rect, direction: mapView.direction, now: Date()))
+                self.onVisibleRegion?(rect, SavedMapCamera(center: center, zoom: zoom, visible: rect, span: Coordinator.turnedSpan(mapView),
+                                                           direction: mapView.direction, now: Date()))
                 self.ensureVisiblePacks(mapView)
                 // Behind the line above, so packs already on the device are mounted before this looks.
                 Task { @MainActor [weak self, weak mapView] in
@@ -947,7 +950,8 @@ struct MapLibreChartView: UIViewRepresentable {
         /// map turns although the zoom is the same, so a turned map is measured at its middle instead.
         static func visibleSpan(_ map: MLNMapView) -> (lat: Double, lon: Double) {
             let b = map.visibleCoordinateBounds, box = (lat: b.ne.latitude - b.sw.latitude, lon: b.ne.longitude - b.sw.longitude)
-            guard abs(map.direction.remainder(dividingBy: 360)) > 0.5 else { return box }
+            // Tilted, it shows far more than its middle says.
+            guard abs(map.direction.remainder(dividingBy: 360)) > 0.5, map.camera.pitch < 1 else { return box }
             let mid = CGPoint(x: map.bounds.midX, y: map.bounds.midY)
             func place(_ x: CGFloat, _ y: CGFloat) -> Coord {
                 let c = map.convert(CGPoint(x: mid.x + x, y: mid.y + y), toCoordinateFrom: map); return Coord(lat: c.latitude, lon: c.longitude)
@@ -955,6 +959,11 @@ struct MapLibreChartView: UIViewRepresentable {
             let nm = Geo.nmBetween(place(-50, 0), place(50, 0)) / 100, c = max(cos(map.centerCoordinate.latitude * .pi / 180), 0.05)
             guard nm.isFinite, nm > 0 else { return box }
             return (Double(map.bounds.height) * nm / 60, Double(map.bounds.width) * nm / 60 / c)
+        }
+
+        /// The same, or nil when the box around the screen says it.
+        static func turnedSpan(_ map: MLNMapView) -> (lat: Double, lon: Double)? {
+            abs(map.direction.remainder(dividingBy: 360)) > 0.5 ? visibleSpan(map) : nil
         }
 
         /// Stream the plate corner gear's screen anchors continuously during an active pan/zoom (cheap:
@@ -2190,10 +2199,9 @@ struct MapLibreChartView: UIViewRepresentable {
             let ne = MKMapPoint(b.ne), sw = MKMapPoint(b.sw)
             let rect = MKMapRect(x: min(ne.x, sw.x), y: min(ne.y, sw.y),
                                  width: abs(ne.x - sw.x), height: abs(ne.y - sw.y))
-            let span = Coordinator.visibleSpan(mapView), wide = max(span.lat, abs(span.lon))
-            let turned = abs(mapView.direction.remainder(dividingBy: 360)) > 0.5
+            let span = Coordinator.turnedSpan(mapView).map { max($0.lat, abs($0.lon)) }
             Task { @MainActor in
-                await store.ensureVisible(rect, span: turned ? wide : nil, layer: layer)      // the selected FAA base (sectional/IFR-low/high)
+                await store.ensureVisible(rect, span: span, layer: layer)      // the selected FAA base (sectional/IFR-low/high)
                 syncFAASource(on: mapView)                          // surface whatever is now mounted
             }
         }
@@ -3299,12 +3307,16 @@ struct MapLibreChartView: UIViewRepresentable {
         /// Recenter on a search-result pick (keeps the current zoom). Only fires when `focus` changes.
         /// Enforce the north-up lock: disable the rotate gesture and snap any residual bearing back to 0.
         /// Idempotent and diffed on the map's own state, so it costs nothing on the normal per-frame apply.
-        private func applyNorthLock(_ map: MLNMapView) {
+        /// Asked on every update, but it starts to turn only when the lock closes, or `atRest`: again and again, it would
+        /// stop the zoom or the move to the aircraft that the pilot asked for meanwhile.
+        private func applyNorthLock(_ map: MLNMapView, atRest: Bool = false) {
             assert(Thread.isMainThread, "applyNorthLock off the main thread")
             if map.isRotateEnabled == northLocked { map.isRotateEnabled = !northLocked }
             // Snap back only when locked AND actually off north (a 0.5° deadband keeps an in-flight
             // animation from fighting this every frame).
-            if northLocked, abs(map.direction) > 0.5 { map.setDirection(0, animated: true) }
+            let closing = northLocked && lockSeen != true
+            lockSeen = northLocked
+            if northLocked, closing || atRest, abs(map.direction) > 0.5 { map.setDirection(0, animated: true) }
         }
 
         func applyFocus(_ focus: Coord?, on map: MLNMapView) {
