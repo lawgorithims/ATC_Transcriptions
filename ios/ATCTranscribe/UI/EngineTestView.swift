@@ -2,7 +2,7 @@ import AVFoundation
 import SwiftUI
 
 /// For trying the engine listener on a real airplane: is the device ready, which airplane, the runs of the day in order, and
-/// what was recorded. Only in a test build (`Features.engineRecorder`), pushed from the Aircraft page.
+/// what was recorded. Only in a test build (`Features.engineRecorder`), pushed from the Aircraft page or in `EngineTestSheet`.
 ///
 /// It does not observe the listener, which publishes several times a second while a run is open on top of this page.
 struct EngineTestView: View {
@@ -192,6 +192,24 @@ struct EngineTestView: View {
         .accessibilityElement(children: .combine)
         .accessibilityValue(value)
         .accessibilityIdentifier(id)
+    }
+}
+
+/// The same page from the flight-plan bar, full screen: with Done, and with the storm warning that the covered map would show.
+struct EngineTestSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            EngineTestView()
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { ConvectiveAlertStrip().dynamicTypeSize(...DynamicTypeSize.accessibility1) }
+        .tint(model.palette.accent)
+        .preferredColorScheme(model.theme.colorScheme)
+        .onAppear { model.isEngineTestOpen = true }
+        .onDisappear { model.isEngineTestOpen = false }
     }
 }
 

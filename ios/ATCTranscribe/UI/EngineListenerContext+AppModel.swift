@@ -20,8 +20,8 @@ extension AppModel: EngineListenerContext {
     /// The filed aircraft, if it has engine details. With nothing filed, the only aircraft in the hangar that has them. Never a
     /// guess between two, and never another one than the filed one: a baseline learned on the wrong airplane is worse than none.
     var engineListenerAircraft: AircraftProfile? {
-        if let a = selectedAircraft { return a.powerplant?.isValid == true ? a : nil }
-        let described = aircraftProfiles.filter { $0.powerplant?.isValid == true }
+        if let a = selectedAircraft { return a.canListenToEngine ? a : nil }
+        let described = aircraftProfiles.filter(\.canListenToEngine)
         return described.count == 1 ? described[0] : nil
     }
 

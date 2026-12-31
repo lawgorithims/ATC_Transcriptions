@@ -66,7 +66,7 @@ enum EngineReplay {
             case .tick, .window: return Step(at: at, what: .tick, isLoud: e.loud == true)
             case .tap: return MagCheckAssist.Position.allCases.first { "\($0)" == e.position }.map { Step(at: at, what: .tap($0)) }
             case .startOver: return Step(at: at, what: .startOver)
-            case .gap: return EngineIntake.isHole(e.samples ?? 0, rate: Double(rate)) ? Step(at: at, what: .hole) : nil
+            case .gap: return e.isHole == true ? Step(at: at, what: .hole) : nil
             case .lost, .state, .result, .device, .end: return nil
             }
         }

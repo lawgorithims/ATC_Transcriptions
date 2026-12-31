@@ -498,6 +498,106 @@ final class EngineListenerFlightTests: XCTestCase {
         }
     }
 
+    /// The same, and the pilot turns the switch and does not tap yet. The page sent the switch back to RIGHT, and after 25 seconds to BOTH, "set run-up RPM": it
+    /// never spoke of an engine that stopped.
+    func testAnEngineThatQuitsBeforeTheTap() {
+        for (i, kind) in SimEngine.fleet.enumerated() {
+            for comesBack in [nil, 1.0, 2.0] as [Double?] {
+                let c = cockpit(kind, seed: UInt64(190 + i), tailpipes: 1 + i % 2), both = runUpRPM(c), what = "\(kind.name), \(comesBack.map { "\($0) s" } ?? "stopped")"
+                open(c)
+                check(c, .both, both); check(c, .left, both - 80); check(c, .both, both)
+                c.engine.settling = 2.5; c.engine.power = 0; c.engine.rpmTarget = 0
+                c.run(comesBack ?? 0)
+                if comesBack != nil { c.engine.settling = 0.7; c.engine.power = 0.35; c.engine.rpmTarget = both }
+                c.run(10) { self.guide(c).text.contains("quit") }
+                XCTAssertTrue(guide(c).text.contains("ran badly on RIGHT, stop the check: that mag is bad, or the switch was on OFF."), "\(what): \(guide(c).text)")
+                XCTAssertTrue(guide(c).needsAttention, what)
+                guard comesBack == nil else { continue }
+                c.run(30) {
+                    XCTAssertTrue(self.guide(c).text.contains("quit"), "\(what): \(self.guide(c).text)")
+                    return c.listener.magRestart != nil
+                }
+                XCTAssertEqual(c.listener.magRestart, .fellFar, what)
+                XCTAssertTrue(guide(c).text.contains("RPM fell very far on RIGHT. If the engine quit"), "\(what): \(guide(c).text)")
+                XCTAssertTrue(guide(c).text.contains("If it has stopped on the ground, turn the switch to OFF."), "\(what): \(guide(c).text)")
+            }
+        }
+    }
+
+    /// The pilot turns back to BOTH with the engine still turning, and taps RIGHT only then. RIGHT does not fire, and it was "No drop on RIGHT": the LEFT mag
+    /// was to blame.
+    func testATapAfterTheEngineQuitIsNotNoDrop() {
+        for (i, kind) in SimEngine.fleet.enumerated() {
+            let c = cockpit(kind, seed: UInt64(210 + i), tailpipes: 1 + i % 2), both = runUpRPM(c)
+            open(c)
+            check(c, .both, both); check(c, .left, both - 80); check(c, .both, both)
+            c.engine.settling = 2.5; c.engine.power = 0; c.engine.rpmTarget = 0
+            c.run(1.5)
+            c.engine.settling = 0.7; c.engine.power = 0.35; c.engine.rpmTarget = both
+            c.run(3)
+            c.listener.selectMag(.right)
+            c.run(15) { c.listener.magHeld }
+            XCTAssertFalse(c.listener.magHeld, "\(kind.name): \(guide(c).text)")
+            XCTAssertTrue(guide(c).text.contains("RIGHT does not fire, or the switch was on OFF."), "\(kind.name): \(guide(c).text)")
+        }
+    }
+
+    /// Nobody can say more than that when the engine is not heard any more. It may have stopped.
+    func testAnEngineThatIsNotHeardOnBothMayHaveStopped() {
+        let c = cockpit(seed: 230)
+        open(c)
+        check(c, .both, 1_800)
+        c.engine.wind = 40          // somebody talks, close to the device
+        c.run(40) { c.listener.magRestart != nil }
+        XCTAssertEqual(c.listener.magRestart, .notHeard)
+        XCTAssertTrue(guide(c).text.contains("If it has stopped on the ground, turn the switch to OFF. If it is running"), guide(c).text)
+        c.engine.wind = 0.2
+        check(c, .both, 1_800)
+        XCTAssertTrue(c.listener.magHeld, guide(c).text)
+        XCTAssertNil(c.listener.magRestart)
+    }
+
+    /// The sound page covers the check, and the check goes on behind it. What the check asks for is at the top of that page then.
+    func testTheSoundPageSaysWhatTheCheckAsksFor() {
+        let c = cockpit(seed: 240)
+        func said() -> String? { MagCheckGuide.onTheSoundPage(c.listener, c.aircraft.powerplant ?? PowerplantSpec())?.text }
+        open(c)
+        XCTAssertTrue(c.listener.beginWatching(c.aircraft))
+        XCTAssertNil(said(), "nothing is tapped yet")
+        check(c, .both, 1_800)
+        check(c, .left, 1_720)
+        XCTAssertEqual(said(), "LEFT read. Turn the switch back to BOTH, then tap BOTH.")
+        c.device.inputs.thermal = .serious
+        c.run(1)
+        let paused = said() ?? ""
+        XCTAssertTrue(paused.hasPrefix("If the engine is running, make sure that the switch is on BOTH. If it has stopped on the ground, turn the switch to OFF."), paused)
+        XCTAssertTrue(paused.contains("hot"), paused)
+        c.device.inputs.thermal = .nominal
+        c.run(7)
+        check(c, .both, 1_800); check(c, .left, 1_720); check(c, .both, 1_800); check(c, .right, 1_700); check(c, .both, 1_800)
+        c.run(8) { c.listener.magSummary != nil }
+        XCTAssertEqual(c.listener.magSummary?.isConfirmed, true)
+        XCTAssertNil(said(), "BOTH is read last")
+        c.listener.resetMagCheck()
+        check(c, .both, 1_800); check(c, .left, 1_720)
+        c.listener.endMagCheck()
+        XCTAssertNil(said(), "the check is closed, and its last readings do not count")
+    }
+
+    /// The same when it ends without a last BOTH: nobody knows where the switch is.
+    func testTheSoundPageSaysWhereTheSwitchBelongsAfterACheckWithoutALastBoth() {
+        let c = cockpit(seed: 241)
+        open(c)
+        check(c, .both, 1_800); check(c, .left, 1_720); check(c, .both, 1_800); check(c, .right, 1_700)
+        c.engine.power = 0.12
+        c.engine.rpmTarget = 1_000
+        c.run(90) { c.listener.magSummary != nil }
+        XCTAssertEqual(c.listener.magSummary?.isConfirmed, false)
+        let said = MagCheckGuide.onTheSoundPage(c.listener, c.aircraft.powerplant ?? PowerplantSpec())
+        XCTAssertEqual(said?.text, "If the engine is running, make sure that the switch is on BOTH. If it has stopped on the ground, turn the switch to OFF.")
+        XCTAssertEqual(said?.isWarning, true)
+    }
+
     /// The engine just keeps running on RIGHT, at a little more than half of BOTH.
     func testAnEngineThatHardlyRunsOnAMagIsNamed() {
         let c = cockpit(seed: 171)
@@ -1138,6 +1238,10 @@ private final class ScreenPilot {
             if position == .both { tap(.both) } else { turn(.both) }
         } else if text.hasPrefix("RPM dropped. If you turned the switch") {
             if position == .both { turn(.both) } else { tap(position) }
+        } else if c.listener.magMayHaveQuit, let p = names({ "urn the switch to \($0)" }) {
+            turn(p)         // no engine quits here, so the pilot goes on
+            c.run(0.6)
+            tap(p)
         } else if let p = names({ "Make sure that the switch is on \($0), then tap" }) ?? names({ "urn the switch to \($0), tap" }) {
             turn(p)
             c.run(1)

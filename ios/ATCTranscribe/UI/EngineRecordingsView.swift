@@ -62,7 +62,7 @@ struct EngineRecordingBar: View {
 
     private var sound: (text: String, isGood: Bool)? {
         if listener.recordedSeconds != nil { return listener.recordedSound.map { (EngineRecordingWords.live($0), $0 == .good) } }
-        return kept?.quality.map { (EngineRecordingWords.quality($0), EngineRecordingWords.isGood($0)) }
+        return kept.flatMap(EngineRecordingWords.sound)
     }
 }
 
@@ -176,8 +176,12 @@ struct EngineRecordingNotesSheet: View {
         .tint(p.accent)
         .preferredColorScheme(model.theme.colorScheme)
         .pageSheet()
-        .onAppear { notes = recording.notes; tach = notes.tachBoth.map(String.init) ?? "" }
+        // Only here is written down what the pilot saw, so a touch beside the page must not throw it away.
+        .interactiveDismissDisabled(notes != recording.notes || tach != Self.tachText(recording.notes))
+        .onAppear { notes = recording.notes; tach = Self.tachText(notes) }
     }
+
+    private static func tachText(_ n: Notes) -> String { n.tachBoth.map(String.init) ?? "" }
 
     private func segments<V: Hashable>(_ name: String, _ value: Binding<V?>, _ all: [V], _ title: @escaping (V) -> String) -> some View {
         Picker(name, selection: value) { ForEach(all, id: \.self) { Text(title($0)).tag(V?.some($0)) } }
@@ -298,8 +302,8 @@ struct EngineRecordingsSheet: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(r.title + ", " + r.header.started.formatted(date: .abbreviated, time: .shortened)).font(.callout.weight(.semibold)).foregroundStyle(p.text)
             Text(EngineRecordingWords.line(r)).font(.dsLabel).foregroundStyle(p.textDim)
-            if let q = r.quality {
-                Text(EngineRecordingWords.quality(q)).font(.dsLabel).foregroundStyle(EngineRecordingWords.isGood(q) ? p.text : p.warn)
+            if let sound = EngineRecordingWords.sound(r) {
+                Text(sound.text).font(.dsLabel).foregroundStyle(sound.isGood ? p.text : p.warn)
             } else {
                 Text("The app was closed in the middle of it. What is there can still be used.").font(.dsLabel).foregroundStyle(p.text)
             }
@@ -428,6 +432,13 @@ enum EngineRecordingWords {
     }
 
     static func isGood(_ q: EngineRecording.Quality) -> Bool { q.verdict == .good && 2 * q.heard >= q.windows }
+
+    /// The same for one recording, by what its run is there for. nil: the app was closed in the middle of it.
+    static func sound(_ r: EngineRecording) -> (text: String, isGood: Bool)? {
+        guard let q = r.quality else { return nil }
+        guard let run = r.header.about["run"].flatMap(EngineTestRun.init), !run.needsEngine else { return (quality(q), isGood(q)) }
+        return run.soundProblem(q).map { ($0, false) } ?? ("The sound was recorded.", true)
+    }
 
     // MARK: notes
 

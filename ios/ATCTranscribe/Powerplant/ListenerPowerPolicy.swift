@@ -34,7 +34,7 @@ struct ListenerPowerPolicy {
         var soundOpen = false
         /// The last window was suspicious: stay on continuously until it clears.
         var suspicious = false
-        /// Seconds since the screen was opened or monitoring started.
+        /// Seconds since the pilot last did something: opened the screen, tapped, or came back to it.
         var elapsed: TimeInterval = 0
     }
 
@@ -53,13 +53,13 @@ struct ListenerPowerPolicy {
     }
 
     static func decide(_ i: Inputs) -> Decision {
+        // Nothing wants the microphone, so there is nothing to pause: a finished mag check ends like that on a low battery too.
+        guard i.runUpOpen || i.soundOpen || i.airborne else { return .idle }
         let mayPause = !(i.runUpOpen && i.elapsed < runUpSeconds)
         if i.lowPowerMode && mayPause { return .paused(.lowPowerMode) }
         if i.thermal == .serious || i.thermal == .critical { return .paused(.hot) }
         if !i.charging && i.batteryLevel >= 0 && i.batteryLevel < minBatteryUnplugged && mayPause { return .paused(.lowBattery) }
-        if i.runUpOpen || i.soundOpen { return .listen }
-        guard i.airborne else { return .idle }
-        if i.suspicious { return .listen }
+        if i.runUpOpen || i.soundOpen || i.suspicious { return .listen }
         let phase = i.elapsed.truncatingRemainder(dividingBy: dutyPeriodSeconds)
         assert(phase >= 0 || i.elapsed < 0)
         return phase < dutyListenSeconds ? .listen : .idle

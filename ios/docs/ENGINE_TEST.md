@@ -38,9 +38,34 @@ One more thing to measure at home, because no simulator can: the battery. The go
 
 1. Turn on Settings, General, Battery diagnostics, and set Auto-Lock to Never in the device's Settings app. Unplug the iPad, and set the screen as bright as in the cabin.
 2. Leave "Sound" open for two hours. Note the percentage in the status bar before and after.
-3. Do the same two hours with "Sound" closed and the Settings page on the screen. The difference is what the listener takes.
+3. Do the same two hours with "Sound" closed and the Notes tab on the screen. The difference is what the listener takes. Not on the Settings page: the map is drawn behind it, and behind "Sound" it is not.
 
 The percentage moves in steps of one, so an hour is too short. The battery log has the word "engine" in every minute in which the microphone was on.
+
+## What the testers read
+
+For "What to Test" in TestFlight:
+
+```text
+This build can listen to your engine during the run-up. It compares the two mags and shows why it flagged something. Its limits come from simulated engines, and this test is there to find out whether they are right. Your tach and your POH decide, not Obelisk.
+
+WHERE
+Settings, Aircraft, Engine test. Or tap your aircraft in the flight-plan bar.
+
+AT HOME
+1. Turn off automatic updates for Obelisk in TestFlight. Another build can take these pages away.
+2. Add your airplane with its "Engine & prop" numbers. With a wrong number, every reading is wrong.
+3. Open Engine test, allow the microphone, and do "Try it at home first".
+
+AT THE AIRPLANE
+1. Read "Before the engine starts" while the engine is off.
+2. Do your normal run-up first. If it finds something, stop there.
+3. Do the runs in order: about 12 minutes with the engine running, on the ground only, with a second person.
+4. After shutdown: Recordings, Notes. Write down what your tach showed. Then "Share all".
+
+RECORDINGS
+Only these runs are recorded, with all voices in the cabin, so ask everyone on board first. The recordings stay on your device until you share or delete them. Share them the same day, and before the next update.
+```
 
 ## The evening before
 

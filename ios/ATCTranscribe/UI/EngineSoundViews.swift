@@ -54,7 +54,7 @@ struct EngineSoundHangarCard: View {
 
     var body: some View {
         let p = model.palette
-        let described = model.aircraftProfiles.filter { $0.powerplant?.isValid == true }
+        let described = model.aircraftProfiles.filter(\.canListenToEngine)
         Card(title: "Engine sound") {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -63,7 +63,7 @@ struct EngineSoundHangarCard: View {
                         .font(.dsLabel).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
                 }
                 if described.isEmpty {
-                    Text("Add \"Engine & prop\" details to an aircraft to check its mags by ear.")
+                    Text("Add \"Engine & prop\" details to an airplane to check its mags by ear.")
                         .font(.dsLabelS).foregroundStyle(p.textDim)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {

@@ -158,6 +158,27 @@ final class EngineTestRunTests: XCTestCase {
         return try XCTUnwrap(EngineRecording(folder))
     }
 
+    /// At home and with the engine off there is no engine to be heard. The list said in orange that it was hardly heard, under a run that counts.
+    func testARunWithoutAnEngineIsNotBlamedForIt() throws {
+        typealias Q = EngineRecording.Quality
+        let noEngine = Q(windows: 20, tooLoud: 5, heard: 0, peak: 0.3)
+        for run in [EngineTestRun.home, .engineOff] {
+            let r = try made(run, noEngine)
+            XCTAssertTrue(try XCTUnwrap(EngineRecordingWords.sound(r)).isGood, run.rawValue)
+            XCTAssertEqual(EngineRecordingWords.sound(r)?.text, "The sound was recorded.")
+            guard case .done = state(run, [r]) else { return XCTFail("\(run.rawValue): \(state(run, [r]))") }
+            XCTAssertFalse(try XCTUnwrap(EngineRecordingWords.sound(made(run, Q(windows: 20)))).isGood, "zeros are no recording")
+        }
+        let quiet = Q(windows: 20, tooLoud: 0, heard: 0, peak: 0.004)
+        XCTAssertFalse(try XCTUnwrap(EngineRecordingWords.sound(made(.home, quiet))).isGood, "the clap is missing")
+        XCTAssertTrue(try XCTUnwrap(EngineRecordingWords.sound(made(.engineOff, quiet))).isGood, "a quiet cabin is what it is there for")
+        for run in EngineTestRun.allCases where run.needsEngine {
+            XCTAssertEqual(EngineRecordingWords.sound(try made(run, noEngine))?.isGood, false, run.rawValue)
+            XCTAssertEqual(EngineRecordingWords.sound(try made(run, noEngine))?.text, EngineRecordingWords.quality(noEngine))
+        }
+        XCTAssertNil(EngineRecordingWords.sound(try made(.home, nil)), "cut short: the list has its own words for that")
+    }
+
     // MARK: is the device ready?
 
     /// It says only what stops a run (`ListenerPowerPolicy`): a low battery does not.

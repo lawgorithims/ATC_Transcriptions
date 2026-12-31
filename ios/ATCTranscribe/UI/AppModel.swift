@@ -352,8 +352,10 @@ final class AppModel: ObservableObject {
     }
     /// A full-screen page of the engine listener is open. It must not get hot: that closes the microphone.
     @Published var isEngineScreenOpen = false
+    /// The page with the engine test runs is open, full screen. The device cools there between two runs.
+    @Published var isEngineTestOpen = false
     /// Nobody can see the moving map, so it is not drawn.
-    var isMapCovered: Bool { showRouteMap || isEngineScreenOpen }
+    var isMapCovered: Bool { showRouteMap || isEngineScreenOpen || isEngineTestOpen }
     /// Debug/UI-test only: present the Airport Climate sheet on launch with synthetic data
     /// (`--demo-climate`). Not persisted; never set outside the launch-arg path.
     @Published var showDemoClimate = false

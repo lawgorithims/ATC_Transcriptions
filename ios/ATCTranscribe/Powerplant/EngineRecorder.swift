@@ -260,9 +260,9 @@ final class EngineRecorder {
     private func moveSound() {
         guard let wav else { return }
         for _ in 0...(raw.capacity / scratch.count) {
-            let (n, lost, gap) = scratch.withUnsafeMutableBufferPointer { raw.take(into: $0) }
+            let (n, lost, gap, isHole) = scratch.withUnsafeMutableBufferPointer { raw.take(into: $0) }
             if lost > 0 { note(.init(event: .lost, samples: lost)) }
-            if gap > 0 { note(.init(event: .gap, samples: gap)) }
+            if gap > 0 { note(.init(event: .gap, samples: gap, isHole: isHole)) }
             guard n > 0 else { return }
             for i in 0..<n { tickPeak = max(tickPeak, abs(Int(scratch[i]))) }
             quality.peak = max(quality.peak, Double(tickPeak) / 32_768)

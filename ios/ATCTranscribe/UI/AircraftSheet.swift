@@ -155,8 +155,7 @@ struct AircraftSheet: View {
                         }
                     }
                     turnbackCard(p)
-                    // Nothing reads this unless the listener is compiled in, so do not ask for it.
-                    if Features.engineListener { powerplantCard(p) }
+                    if isPowerplantShown { powerplantCard(p) }
                     Card(title: isRotorcraft ? "Landing (rotorcraft minimum used instead)" : "Landing") {
                         VStack(alignment: .leading, spacing: 10) {
                             labeled("Approach speed", "kts Vref — e.g. 62", $vRefText, keyboard: .numberPad)
@@ -270,13 +269,16 @@ struct AircraftSheet: View {
         return spec.isValid ? spec : nil
     }
 
+    /// Nothing reads the engine details unless the listener is compiled in, and it listens to props only
+    /// (`AircraftProfile.canListenToEngine`), so do not ask for them otherwise.
+    private var isPowerplantShown: Bool { Features.engineListener && !isRotorcraft }
+
     /// The engine card is there and switched on, and one of its numbers cannot be right.
-    private var isPowerplantWrong: Bool { Features.engineListener && describesPowerplant && powerplantFromForm() == nil }
+    private var isPowerplantWrong: Bool { isPowerplantShown && describesPowerplant && powerplantFromForm() == nil }
 
     /// With the card hidden, a stored description passes through untouched: a form the pilot cannot
     /// see must not be able to drop it.
-    static func powerplantToSave(stored: PowerplantSpec?, form: PowerplantSpec?,
-                                 cardShown: Bool = Features.engineListener) -> PowerplantSpec? {
+    static func powerplantToSave(stored: PowerplantSpec?, form: PowerplantSpec?, cardShown: Bool) -> PowerplantSpec? {
         cardShown ? form : stored
     }
 
@@ -318,7 +320,7 @@ struct AircraftSheet: View {
         // fraction of the ground an airplane needs, so keeping a book over-50-ft figure here would
         // make the landability layer demand a runway's worth of open ground from a helicopter.
         if isRotorcraft { updated.landingOver50Ft = nil }
-        updated.powerplant = Self.powerplantToSave(stored: profile.powerplant, form: powerplantFromForm())
+        updated.powerplant = Self.powerplantToSave(stored: profile.powerplant, form: powerplantFromForm(), cardShown: isPowerplantShown)
         if filesOnSave { model.saveAircraft(updated) } else { model.updateAircraft(updated) }
         dismiss()
     }

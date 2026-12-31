@@ -102,9 +102,11 @@ final class EngineListener: ObservableObject {
     enum MagRestart: Equatable {
         /// The microphone stopped, and nobody knows what the throttle did meanwhile.
         case interrupted
-        /// RPM moved away from the BOTH that was read, or nothing like it was heard for a while.
+        /// RPM moved away from the BOTH that was read.
         case rpmChanged
-        /// It fell very far on a mag (`magUnfinished`).
+        /// The engine was not heard for a while.
+        case notHeard
+        /// It fell very far, or the engine was quiet, on a mag (`magUnfinished`).
         case fellFar
     }
 
@@ -120,8 +122,10 @@ final class EngineListener: ObservableObject {
     @Published private(set) var magRestart: MagRestart?
     /// The mag that has to be read again, because RPM was not the same after it.
     @Published private(set) var magAgain: MagCheckAssist.Position?
-    /// The last mag that was left before it was read: the engine may have quit on it.
+    /// The last mag that was left before it was read: the engine may have quit on it. `.both` when nobody knows which mag it was.
     @Published private(set) var magUnfinished: MagCheckAssist.Position?
+    /// BOTH is read, and the engine may have quit since then, before a mag was tapped.
+    @Published private(set) var magMayHaveQuit = false
     /// A mag check has not heard the engine for a while.
     @Published private(set) var isEngineUnheard = false
     /// The selected mag has not been read for so long that the switch should go back to BOTH.
@@ -166,6 +170,7 @@ final class EngineListener: ObservableObject {
     private var timer: Timer?
     /// Seconds between ticks now; 0 when the timer is off.
     private(set) var tickInterval: TimeInterval = 0
+    /// When this began, or when the pilot last did something (`isForgotten`).
     private var monitoringSince: Date
     private var lastSave: Date
     /// Microphone starts since the last one that brought enough sound for a reading.
@@ -204,7 +209,16 @@ final class EngineListener: ObservableObject {
 
     /// Try the microphone now, and not once a minute after `maxMicStarts` that failed: the pilot did something, or
     /// answered the permission question.
-    func retryMicrophone() { micStarts = 0; tick() }
+    func retryMicrophone() {
+        micStarts = 0
+        monitoringSince = device.now
+        tick()
+        assert(!isForgotten)
+    }
+
+    /// The pilot has done nothing for longer than a run-up takes. Then the battery counts again (`ListenerPowerPolicy`), and the device
+    /// may lock itself. That closes the microphone.
+    private var isForgotten: Bool { device.now.timeIntervalSince(monitoringSince) >= ListenerPowerPolicy.runUpSeconds }
 
     /// Open the run-up mag check for this aircraft. Returns false when it cannot run (feature not
     /// built in, or no valid powerplant on the profile).
@@ -234,6 +248,9 @@ final class EngineListener: ObservableObject {
         retryMicrophone()       // it was off while the result was showing
     }
 
+    /// A mag check is open. After it, its last readings stay here until the next one.
+    var isCheckingMags: Bool { magAircraft != nil }
+
     /// Each mag has to wait until BOTH is read, and nothing can be selected once the result shows.
     func canSelectMag(_ p: MagCheckAssist.Position) -> Bool { magAircraft != nil && magAssist.canSelect(p) }
 
@@ -243,10 +260,12 @@ final class EngineListener: ObservableObject {
     /// The pilot tapped a switch position: read it from sound heard after this moment.
     func selectMag(_ p: MagCheckAssist.Position) {
         guard magAircraft != nil else { return }
-        defer { recorder?.tapped(p, mic.buffer.passed) }
-        guard magAssist.select(p) else { return }
+        let counts = magAssist.select(p)
+        if counts { forgetSound() }
+        recorder?.tapped(p, mic.buffer.passed)
+        guard counts else { return }
         magRestart = nil
-        forgetSound()
+        if mic.isRunning { monitoringSince = device.now } else { retryMicrophone() }        // the pilot is there, and goes on
         publishMagReadings()
         assert(!magHeld && magSummary == nil)
     }
@@ -403,7 +422,7 @@ final class EngineListener: ObservableObject {
             if let problem { stand(down: .unavailable(problem)); return }
             beginRecording()
         }
-        device.keepScreenOn(magAircraft != nil || watchAircraft != nil)     // a screen is open that shows what is heard
+        device.keepScreenOn((magAircraft != nil || watchAircraft != nil) && !isForgotten)       // a screen is open that shows what is heard
         status = .listening
         schedule(EngineListener.activeTick)
         drainAndAnalyse()
@@ -416,7 +435,7 @@ final class EngineListener: ObservableObject {
         stopMic(whyItStops(s), isProblem: isProblem)
         // The pilot reads the result with both hands full, and the microphone is off by then.
         let isResult = s == .waiting && foreground && magAircraft != nil && magSummary != nil
-        device.keepScreenOn(isResult && device.now.timeIntervalSince(monitoringSince) < ListenerPowerPolicy.runUpSeconds)
+        device.keepScreenOn(isResult && !isForgotten)
         if isProblem && s != status { recorder?.missed(whyItStops(s), aircraft) }
         status = s
         // Off still ticks slowly while in-flight monitoring is on: the pilot may file a flight later.
@@ -574,7 +593,7 @@ final class EngineListener: ObservableObject {
     private func publishMagReadings() {
         assert(magRPM.count == MagCheckAssist.Position.right.rawValue + 1)
         if magPosition != magAssist.position { magPosition = magAssist.position }
-        if magAssist.hasLostBoth && magRestart == nil { magRestart = magAssist.hasFallenFar ? .fellFar : .rpmChanged }
+        if let loss = magAssist.loss, magRestart == nil { magRestart = loss == .fellFar ? .fellFar : loss == .notHeard ? .notHeard : .rpmChanged }
         for i in 0...MagCheckAssist.Position.right.rawValue {
             guard let p = MagCheckAssist.Position(rawValue: i) else { continue }
             let v = magAssist.rpm(p)
@@ -585,6 +604,7 @@ final class EngineListener: ObservableObject {
         if magWait != magAssist.wait { magWait = magAssist.wait }
         if magAgain != magAssist.thrownOut { magAgain = magAssist.thrownOut }
         if magUnfinished != magAssist.unfinished { magUnfinished = magAssist.unfinished }
+        if magMayHaveQuit != magAssist.mayHaveQuit { magMayHaveQuit = magAssist.mayHaveQuit }
         if isEngineUnheard != magAssist.isUnheard { isEngineUnheard = magAssist.isUnheard }
         if isMagOverdue != magAssist.isOverdue { isMagOverdue = magAssist.isOverdue }
     }

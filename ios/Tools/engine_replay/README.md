@@ -26,7 +26,7 @@ Beside the recordings, `problems.txt` has a line for each time that a screen was
 
 In the log, `t` is in seconds of `sound.wav`. `taken` is how many samples at 4 kHz the listener had taken by then. The replay goes by `taken`, so the same code gets the same sound in the same portions, whatever the size of the blocks that the hardware delivered. It then reads the same, apart from the last digit: the file has 16 bits for each sample, and the app had more. In a very quiet recording, such as the one with the engine off, it can be more than the last digit.
 
-Two kinds of holes are possible, and the log names both. `lost`: the app did not get to run for more than 8 seconds, so the sound is missing in the file, but the listener's clock went on. Readings right after it can differ a little. `gap`: the hardware itself dropped sound. The listener never got it either, so the readings are the same. After half a second or more of it, the listener forgets what it heard and a mag check starts over, and the replay does the same.
+Two kinds of holes are possible, and the log names both. `lost`: the app did not get to run for more than 8 seconds, so the sound is missing in the file, but the listener's clock went on. Readings right after it can differ a little. `gap`: the hardware itself dropped sound. The listener never got it either, so the readings are the same. After half a second or more of it in one piece (`isHole`), the listener forgets what it heard and a mag check starts over, and the replay does the same.
 
 ## What the table says
 

@@ -18,6 +18,7 @@ final class EngineRawBuffer {
     private var pending = 0
     private var lost = 0
     private var gap = 0
+    private var isHole = false
     /// Samples in the shortest and the longest block that came: the hardware decides.
     private var shortest = Int.max, longest = 0
 
@@ -44,20 +45,23 @@ final class EngineRawBuffer {
         lock.unlock()
     }
 
-    /// Audio thread. This many samples never came from the hardware.
-    func skip(_ samples: Int) {
+    /// Audio thread. This many samples never came from the hardware. `isHole`: the listener forgets what it had heard
+    /// (`EngineIntake.isHole`).
+    func skip(_ samples: Int, isHole hole: Bool) {
         assert(samples > 0)
         lock.lock()
         gap += samples
+        isHole = isHole || hole
         lock.unlock()
     }
 
     /// The oldest sound that nobody took yet, up to `dst.count` samples of it. Returns how many, how many were
-    /// overwritten before them, and how many are missing somewhere in what came since the last time.
-    func take(into dst: UnsafeMutableBufferPointer<Int16>) -> (count: Int, lost: Int, gap: Int) {
+    /// overwritten before them, how many are missing somewhere in what came since the last time, and whether one piece of that
+    /// was a hole: two short ones are none, however long they are together.
+    func take(into dst: UnsafeMutableBufferPointer<Int16>) -> (count: Int, lost: Int, gap: Int, isHole: Bool) {
         lock.lock()
         defer { lock.unlock() }
-        let n = min(pending, dst.count), missing = (lost, gap)
+        let n = min(pending, dst.count), missing = (lost, gap, isHole)
         var i = head - pending
         if i < 0 { i += capacity }
         for k in 0..<n {
@@ -67,8 +71,9 @@ final class EngineRawBuffer {
         pending -= n
         lost = 0
         gap = 0
+        isHole = false
         assert(pending >= 0 && missing.0 >= 0)
-        return (n, missing.0, missing.1)
+        return (n, missing.0, missing.1, missing.2)
     }
 
     /// Samples in one block, shortest and longest; nil before the first.
@@ -83,9 +88,10 @@ final class EngineRawBuffer {
         pending = 0
         lost = 0
         gap = 0
+        isHole = false
         shortest = .max
         longest = 0
-        lock.unlock()
         assert(capacity == ring.count)
+        lock.unlock()
     }
 }

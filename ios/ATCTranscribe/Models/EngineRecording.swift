@@ -96,6 +96,8 @@ struct EngineRecording: Identifiable, Equatable {
         var heat: Int?
         // lost, gap, end
         var samples: Int?
+        /// gap: the listener forgot what it had heard, because one piece of it was a hole (`EngineIntake.isHole`).
+        var isHole: Bool?
         var why: String?
         /// end: is this recording of use?
         var quality: Quality?
@@ -217,9 +219,17 @@ struct EngineRecording: Identifiable, Equatable {
 
     private static let zipPlace = FileManager.default.temporaryDirectory.appendingPathComponent("Engine recordings to share", isDirectory: true)
 
+    /// iOS makes each zip file in a folder of its own with this name, and leaves it there when the app is ended meanwhile.
+    static let systemZips = "CoordinatedZipFile"
+
     /// The last zip file goes when the next one is made, when a recording is deleted, and when the app starts. Not as soon as
     /// the share sheet closes: the app that gets it can still be reading it.
-    static func deleteZip() { try? FileManager.default.removeItem(at: zipPlace) }
+    static func deleteZip() {
+        let files = FileManager.default
+        try? files.removeItem(at: zipPlace)
+        let left = (try? files.contentsOfDirectory(at: files.temporaryDirectory, includingPropertiesForKeys: nil)) ?? []
+        for f in left where f.lastPathComponent.hasPrefix(systemZips) { try? files.removeItem(at: f) }
+    }
 
     /// The folder as one zip file, in a temporary place, for the share sheet. Can take seconds: not on the main thread.
     static func zip(_ folder: URL) throws -> URL {

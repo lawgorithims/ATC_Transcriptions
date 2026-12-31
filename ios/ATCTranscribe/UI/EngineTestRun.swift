@@ -157,14 +157,20 @@ enum EngineTestRun: String, CaseIterable, Identifiable {
     /// With less, most of the steps are missing. A mag check is complete when its result shows, however long it took.
     private var minSeconds: Double { self == .steady ? 120 : self == .home ? 10 : self == .engineOff ? 8 : 0 }
 
+    /// What is wrong with the sound, for this run. At home and with the engine off there is no engine to be heard, and one clap close to the
+    /// device is no noise.
+    func soundProblem(_ q: EngineRecording.Quality) -> String? {
+        if self == .home && q.verdict == .quiet { return "Very quiet, even with the clap. Is the microphone covered?" }
+        return q.verdict == .silent || (needsEngine && !EngineRecordingWords.isGood(q)) ? EngineRecordingWords.quality(q) : nil
+    }
+
     /// Why a recording does not count as this run.
     private func problem(_ r: EngineRecording) -> String? {
         guard let q = r.quality else { return "The app was closed in the middle of it." }
-        if q.verdict == .silent { return EngineRecordingWords.quality(q) }
-        if r.seconds < minSeconds { return "Only \(EngineRecordingWords.clock(Int(r.seconds))) long. This run takes about \(duration)." }
-        if self == .home && q.verdict == .quiet { return "Very quiet, even with the clap. Is the microphone covered?" }
-        guard needsEngine else { return nil }           // no engine to be heard
-        if !EngineRecordingWords.isGood(q) { return EngineRecordingWords.quality(q) }
+        if q.verdict != .silent && r.seconds < minSeconds {
+            return "Only \(EngineRecordingWords.clock(Int(r.seconds))) long. This run takes about \(duration)."
+        }
+        if let sound = soundProblem(q) { return sound }
         guard isMagCheck else { return nil }
         guard let result = r.result else { return "The check was ended before its result." }
         // Without a last BOTH the drops still count, if the tach came back: the result says so.

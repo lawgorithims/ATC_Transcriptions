@@ -53,8 +53,9 @@ for fw in MapLibre.xcframework llama.xcframework; do
 done
 
 # This script does not generate the project, and a test for the other kind of build skips itself: the wrong kind would come out green.
+# Only engine-test.yml sets ObeliskSource. Transcription, or a release with the listener, has a microphone text too.
 WANT="${OBELISK_ENGINE_TEST:-NO}" HAVE=NO
-plutil -extract NSMicrophoneUsageDescription raw ATCTranscribe/Info.plist >/dev/null 2>&1 && HAVE=YES
+plutil -extract ObeliskSource raw ATCTranscribe/Info.plist >/dev/null 2>&1 && HAVE=YES
 if [ "$HAVE" != "$WANT" ]; then
   echo "!! The project was generated with OBELISK_ENGINE_TEST=$HAVE. Run first: OBELISK_ENGINE_TEST=$WANT xcodegen generate"
   exit 1

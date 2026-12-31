@@ -45,6 +45,22 @@ final class AircraftHangarTests: XCTestCase {
                      "with the card on screen, switching it off removes the description")
     }
 
+    /// A rotor is no prop, so the listener finds no RPM on a helicopter. One that had engine details got "Mag check" all the same.
+    @MainActor
+    func testAHelicopterHasNoMagCheck() {
+        var robinson = AircraftProfile(callsign: "N44RH", type: "R44", powerplant: PowerplantSpec()), cessna = skyhawk()
+        XCTAssertTrue(robinson.canListenToEngine)
+        robinson.isRotorcraft = true
+        XCTAssertFalse(robinson.canListenToEngine)
+        XCTAssertFalse(cessna.canListenToEngine, "nobody described its engine")
+        cessna.powerplant = PowerplantSpec()
+        XCTAssertTrue(cessna.canListenToEngine)
+        let model = AppModel()
+        model.aircraftProfiles = [robinson, cessna]
+        XCTAssertEqual(model.engineListenerAircraft?.callsign, cessna.callsign, "the only one left")
+        XCTAssertNil(hangar(filing: robinson, cessna).engineListenerAircraft, "never another one than the filed one")
+    }
+
     /// THE REPORTED BUG. Correcting the airplane you are not flying must leave the plan alone.
     @MainActor
     func testEditingAnUnfiledAircraftDoesNotTouchTheFlightPlan() {

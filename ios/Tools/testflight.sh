@@ -16,7 +16,8 @@
 #   ASC_ISSUER_ID   issuer id (same page)
 #   ASC_KEY_PATH    path to the AuthKey_XXXX.p8 file
 #   TEAM_ID         10-char Apple Developer team id
-#   OBELISK_ENGINE_TEST   YES (TestFlight only, with the engine listener) or NO. See ios/RELEASING.md.
+#   OBELISK_ENGINE_TEST   NO, the only value that this script takes. A test build with the engine listener goes out with
+#                   Tools/ship_testflight.sh. See ios/RELEASING.md.
 # Optional env:
 #   BUILD_NUMBER    CFBundleVersion (default 1). BUMP for every re-upload — App Store
 #                   Connect rejects a build number it has already seen.

@@ -16,8 +16,11 @@ struct MagCheckGuide: Equatable {
     var restart: EngineListener.MagRestart?
     /// The mag that has to be read again, because RPM was not the same after it.
     var again: Position?
-    /// The last mag that was left before it was read. The listener does not know why: the engine may have quit on it.
+    /// The last mag that was left before it was read. The listener does not know why: the engine may have quit on it. `.both` when it
+    /// does not know which mag that was.
     var unfinished: Position?
+    /// BOTH is read, and the engine may have quit since then, before a mag was tapped.
+    var mayHaveQuit = false
     /// The engine has not been heard for a while.
     var isUnheard = false
     /// The selected mag has not been read for a while.
@@ -42,7 +45,7 @@ struct MagCheckGuide: Equatable {
 
     var text: String {
         guard let position else { return start }
-        if isRead { return read(position) }
+        if isRead || mayHaveQuit { return read(position) }
         let name = MagCheckGuide.name(position)
         if isStuck {
             return "\(name) could not be read. " + (isLost ? backToBoth : "Turn the switch back to BOTH, then tap BOTH. If this happens again, go by your tach.")
@@ -58,8 +61,7 @@ struct MagCheckGuide: Equatable {
             return "RPM is not back at \(lastBoth.map(String.init) ?? "what it was"). If the switch is not on BOTH, turn it there and "
                 + "wait. If it is on BOTH, the throttle moved: tighten its friction lock, then tap BOTH again."
         case .fell:
-            let open = [Position.left, .right].filter(isUnread).map(MagCheckGuide.name)
-            return "RPM dropped. If you turned the switch" + (open.count == 1 ? " to \(open[0]), tap \(open[0]) now." : ", tap LEFT or RIGHT to match it.")
+            return "RPM dropped. If you turned the switch" + (unread.count == 1 ? " to \(unread[0]), tap \(unread[0]) now." : ", tap LEFT or RIGHT to match it.")
                 + " If not, set run-up RPM again."
         case .noDrop:
             return "Little or no drop so far. If the switch is on \(name), wait 5 more seconds. If not, turn it to \(name), then tap "
@@ -80,13 +82,19 @@ struct MagCheckGuide: Equatable {
         let steps = "Turn the switch to BOTH, set run-up RPM, then tap BOTH."
         switch restart {
         case .interrupted: return "The sound was interrupted, so the check starts over. " + steps
-        case .rpmChanged: return "RPM changed, or the engine was not heard for a while, so BOTH is needed again. " + steps
+        case .rpmChanged: return "RPM changed, so BOTH is needed again. " + steps
+        case .notHeard:
+            return "The engine was not heard for a while, so BOTH is needed again. " + ifStopped + "If it is running, turn the switch to BOTH, set run-up "
+                + "RPM, then tap BOTH."
         case .fellFar:
-            let name = unfinished.map(MagCheckGuide.name) ?? "one mag"
-            return "RPM fell very far on \(name). If the engine quit or nearly quit, stop the check: that mag is bad, or the switch was on "
-                + "OFF. Find out which before flight. If only the throttle was closed, turn the switch to BOTH, set run-up RPM, then tap BOTH."
+            return fellFar + ifStopped + "If only the throttle was closed, turn the switch to BOTH, set run-up RPM, then tap BOTH."
         case nil: return steps
         }
+    }
+
+    private var fellFar: String {
+        "RPM fell very far on \(suspect ?? "one mag"). If the engine quit or nearly quit, stop the check: that mag is bad, or the switch was on OFF. "
+            + "Find out which before flight. "
     }
 
     private func read(_ p: Position) -> String {
@@ -94,14 +102,19 @@ struct MagCheckGuide: Equatable {
         guard p == .both else {
             return (isNoDrop ? "No drop on \(name). " : "\(name) read. ") + (isLost ? backToBoth : "Turn the switch back to BOTH, then tap BOTH.")
         }
-        let next = [Position.left, .right].filter(isUnread).map(MagCheckGuide.name)
+        let turn = unread.count == 1 ? "turn the switch to \(unread[0]), then tap \(unread[0])."
+            : "turn the switch to LEFT and tap LEFT, or to RIGHT and tap RIGHT."
         let first = again.map(MagCheckGuide.name).map { "RPM on BOTH was not the same as before \($0), so \($0) has to be read again. " }
-            ?? "BOTH read: \(both). "
-        let turn = quitOn.map { "If the engine quit or ran badly on \(MagCheckGuide.name($0)), stop the check: that mag is bad, or the switch was "
-            + "on OFF. If not, turn" } ?? "Turn"
-        return first + turn + (next.count == 1 ? " the switch to \(next[0]), then tap \(next[0])."
-                               : " the switch to LEFT and tap LEFT, or to RIGHT and tap RIGHT.")
+            ?? "BOTH read. "
+        guard let quitOn else { return first + turn.prefix(1).uppercased() + turn.dropFirst() }
+        let stop = "quit or ran badly on \(quitOn), stop the check: that mag is bad, or the switch was on OFF. "
+        // The engine was quiet, and now nothing is heard: before anything else the pilot reads what to do with a stopped one.
+        if mayHaveQuit && isLost { return "Engine not heard. If it " + stop + ifStopped + "If it runs well, " + turn }
+        return (isRead ? first : wait == .fell ? "RPM dropped. " : "") + "If the engine " + stop + "If not, " + turn
     }
+
+    /// In the air it is the other way round, and nobody may read here that the ignition goes off.
+    private var ifStopped: String { "If it has stopped on the ground, turn the switch to OFF. " }
 
     /// With a stopped engine BOTH would only make the prop live. In the air it is the other way round, and nobody may read here that
     /// the ignition goes off.
@@ -113,30 +126,47 @@ struct MagCheckGuide: Equatable {
     /// the plugs of the other mag do not fire meanwhile.
     private var isStuck: Bool { !isRead && !isTapNeeded && (isOverdue || (isLost && position != .both)) }
 
-    /// The mag that comes next once more. The pilot turned back from it, and nobody asked for that.
-    private var quitOn: Position? { unfinished.flatMap { isUnread($0) ? $0 : nil } }
+    /// The mag that the pilot turned back from, and nobody asked for that. It can have a reading from before.
+    private var quitOn: String? { mayHaveQuit || unfinished != nil ? suspect ?? "a mag" : nil }
+
+    /// The mag on which the engine quit, if it did; nil when it can be either.
+    private var suspect: String? {
+        guard mayHaveQuit || unfinished == .both else { return unfinished.map(MagCheckGuide.name) }
+        return unread.count == 1 ? unread[0] : nil
+    }
+
+    private var unread: [String] { [Position.left, .right].filter(isUnread).map(MagCheckGuide.name) }
 
     /// Nobody knows what the engine does now, so no older reason counts. One that asks for a tap does: it still helps.
-    private var isLost: Bool { isUnheard && now == nil && wait != .fell && !isTapNeeded }
+    private var isLost: Bool { isUnheard && now == nil && (wait != .fell || mayHaveQuit) && !isTapNeeded }
 
     private static func other(_ mag: Position) -> Position { mag == .left ? .right : .left }
 
-    private var both: String {
-        rpm[Position.both.rawValue].map { MagCheckWords.engineRPM(Double($0), engine.gearRatio) } ?? "—"
+    /// The tach is the check on the engine details. With the wrong blades or gearing the listener finds a
+    /// wrong RPM, is just as sure of it, and gets the drops wrong too. The number is on the button. Only the prop's RPM is not, which some
+    /// tachs of geared engines show.
+    var tachNote: String? {
+        guard position == .both, isRead, isUnread(.left), isUnread(.right), let both = rpm[Position.both.rawValue] else { return nil }
+        return "Compare with your tach" + (engine.gearRatio == 1 ? "" : ": \(MagCheckWords.engineRPM(Double(both), engine.gearRatio))")
+            + ". More than 100 RPM apart? Set run-up RPM, then tap BOTH again. If it stays apart at run-up RPM, the engine details are wrong, and "
+            + "so are the drops."
     }
 
-    /// The tach is the check on the engine details. With the wrong blades or gearing the listener finds a
-    /// wrong RPM, is just as sure of it, and gets the drops wrong too.
-    var tachNote: String? {
-        guard position == .both, isRead, isUnread(.left), isUnread(.right) else { return nil }
-        return "Compare with your tach. More than 100 RPM apart? Set run-up RPM, then tap BOTH again. If it stays apart at run-up "
-            + "RPM, the engine details are wrong, and so are the drops."
+    /// Another place for the device changes how everything sounds. Each mag is compared with the BOTH before it, so while the switch is on
+    /// BOTH a tap on BOTH puts that right, and later nothing does: in simulation (2026-12-30) up to every third healthy engine was then
+    /// said to have a fouled plug.
+    var canMoveDevice: Bool { (position ?? .both) == .both && wait != .fell && !mayHaveQuit }
+
+    /// While the microphone is off: `why`. The switch can be on one mag then, and that comes first.
+    func whileNotListening(_ why: String) -> String {
+        guard let restart else { return why }
+        return (restart == .fellFar ? fellFar : "If the engine is running, make sure that the switch is on BOTH. ") + ifStopped + why
     }
 
     /// Something is not as it should be. RPM that fell on BOTH is: the switch was turned, and the tap comes next.
     var needsAttention: Bool {
         guard position != nil else { return restart != nil }
-        if isRead { return position == .both ? again != nil || quitOn != nil : isNoDrop || isLost }
+        if isRead || mayHaveQuit { return position == .both ? again != nil || quitOn != nil : isNoDrop || isLost }
         return isLost || isStuck || (wait != nil && wait != .fell && wait != .crossed)
     }
 
@@ -174,8 +204,23 @@ extension MagCheckGuide {
         let r = l.latest
         let isFound = (r?.isMeasured ?? false) && (r?.confidence ?? 0) >= RoughnessMonitor.minConfidence
         self.init(position: l.magPosition, isRead: l.magHeld, wait: l.magWait, restart: l.magRestart, again: l.magAgain,
-                  unfinished: l.magUnfinished, isUnheard: l.isEngineUnheard, isOverdue: l.isMagOverdue, rpm: l.magRPM, lastBoth: l.magLastBoth,
-                  now: isFound ? r.map { Int($0.rpm.rounded()) } : nil, engine: engine)
+                  unfinished: l.magUnfinished, mayHaveQuit: l.magMayHaveQuit, isUnheard: l.isEngineUnheard, isOverdue: l.isMagOverdue,
+                  rpm: l.magRPM, lastBoth: l.magLastBoth, now: isFound ? r.map { Int($0.rpm.rounded()) } : nil, engine: engine)
+    }
+
+    /// The sentence below the buttons: what to do next, or why nothing is heard.
+    func sentence(_ status: EngineListener.Status) -> (text: String, isWarning: Bool) {
+        status == .listening ? (text, needsAttention) : (whileNotListening(status.pilotText(listening: text)), true)
+    }
+
+    /// The sound page can be opened during a check and then covers it, but the check goes on. So its sentence is at the top of that page
+    /// too: nobody should wait with the switch on one mag and not see that it has to go back. nil when the check asks for nothing there:
+    /// before its first tap, and once the last BOTH is read.
+    @MainActor
+    static func onTheSoundPage(_ l: EngineListener, _ engine: PowerplantSpec) -> (text: String, isWarning: Bool)? {
+        guard l.isCheckingMags else { return nil }
+        if let s = l.magSummary { return s.isConfirmed ? nil : (MagCheckWords.switchNow(s), true) }
+        return l.magPosition == nil && l.magRestart == nil ? nil : MagCheckGuide(l, engine).sentence(l.status)
     }
 }
 
@@ -184,8 +229,15 @@ enum MagCheckWords {
     /// Under a result without a finding. From 1,199 simulated checks with a dead plug in normal wind (2026-12-30): 47% were found.
     static let missed = "No rough mag was heard. In simulated wind, this missed about half of the dead plugs."
 
+    /// Only where the device can be moved (`MagCheckGuide.canMoveDevice`).
     static let tooLoud = "Very loud here: RPM can still be read, but not which mag runs rougher. Move the device "
-        + "away from the noise, for example off the glareshield."
+        + "away from the noise, for example off the glareshield, then tap BOTH."
+    static let notCompared = "Too loud to compare how the mags sound, so only the RPM was checked. To compare them, move the device "
+        + "away from the noise, for example off the glareshield, then tap Start over."
+    static let place = "Put the device in its mount or lay it down, and leave it there until the result shows. In the hand, or in another place "
+        + "halfway, it can make a good mag look rough."
+
+    private static let moved = "If the device was moved or in the hand, that can look the same: put it down and run the check again."
 
     static func isRougher(_ pos: MagCheckAssist.Position, _ s: MagCheckAssist.Summary) -> Bool {
         s.findings.contains {
@@ -281,10 +333,15 @@ enum MagCheckWords {
 
     /// The first line of the result. The last BOTH was tapped or heard, but nobody saw the switch.
     static func switchLine(_ s: MagCheckAssist.Summary, isTwin: Bool) -> String {
+        if case .differs = s.closing { return switchNow(s) }
+        return switchNow(s) + " To check \(isTwin ? "the other engine" : "again"), tap Start over."
+    }
+
+    /// Where the switch belongs after a check.
+    static func switchNow(_ s: MagCheckAssist.Summary) -> String {
         if case .differs = s.closing { return "Look at the switch: is it on BOTH?" }
-        return (s.isConfirmed ? "Make sure that the switch is on BOTH."
-                : "If the engine is running, make sure that the switch is on BOTH. If it has stopped on the ground, turn the switch to OFF.")
-            + " To check \(isTwin ? "the other engine" : "again"), tap Start over."
+        return s.isConfirmed ? "Make sure that the switch is on BOTH."
+            : "If the engine is running, make sure that the switch is on BOTH. If it has stopped on the ground, turn the switch to OFF."
     }
 
     /// What it means that no BOTH confirmed the last mag; nil when one did.
@@ -369,10 +426,10 @@ enum MagCheckWords {
         case .rougherOn(let pos, let rise):
             return "Rougher on the \(MagCheckGuide.name(pos).lowercased()) mag: its low between-firing tones stand "
                 + "\(String(format: "%.1f", rise)) dB above BOTH and the other mag. That pattern fits a fouled "
-                + "plug on that mag."
+                + "plug on that mag. " + moved
         case .bothRougher(let rise):
             return "Both mags run rougher than BOTH: their low between-firing tones stand \(String(format: "%.1f", rise)) dB or "
-                + "more above it. That pattern fits a fouled plug on each mag."
+                + "more above it. That pattern fits a fouled plug on each mag. " + moved
         }
     }
 }

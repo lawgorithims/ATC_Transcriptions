@@ -95,8 +95,9 @@ struct EngineEvidenceView: View {
             let changing = listener.assessment == .noAssessment(.rpmChanging)
             out.append(Line(id: 1, mark: changing ? .flag : .ok, text: changing ? "RPM changing: waits for it to settle" : "RPM steady"))
         }
-        out.append(Line(id: 2, mark: r.clipped ? .flag : .ok, text: r.clipped ? "Input too loud: move the device off the glareshield"
-                                                                             : "Input level fine"))
+        // Not during a mag check: another place for the device would spoil it (`MagCheckGuide.canMoveDevice`).
+        let tooLoud = "Input too loud" + (listener.isCheckingMags && listener.magSummary == nil ? "" : ": move the device off the glareshield")
+        out.append(Line(id: 2, mark: r.clipped ? .flag : .ok, text: r.clipped ? tooLoud : "Input level fine"))
         if Features.engineInFlightListening { out.append(baselineLine) }
         if frame.horDeltaDB.isFinite {
             out.append(Line(id: 4, mark: frame.zHOR > RoughnessMonitor.zAlert ? .flag : .ok,

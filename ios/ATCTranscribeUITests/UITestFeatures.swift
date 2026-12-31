@@ -29,6 +29,13 @@ enum UITestFeatures {
     static let engineListener = false
     #endif
 
+    /// The recorder and the page with the test runs. A release with the listener would not have them.
+    #if OBELISK_ENGINE_RECORDER
+    static let engineRecorder = true
+    #else
+    static let engineRecorder = false
+    #endif
+
     /// Skip a test whose subject is compiled out of this build.
     static func requireTranscription(
         _ what: String, file: StaticString = #filePath, line: UInt = #line

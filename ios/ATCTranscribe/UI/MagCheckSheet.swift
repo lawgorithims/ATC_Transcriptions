@@ -137,29 +137,33 @@ struct MagCheckSheet: View {
     // MARK: positions
 
     private func positions(_ p: Palette) -> some View {
-        let g = guide, isListening = listener.status == .listening
+        let g = guide, isListening = listener.status == .listening, said = g.sentence(listener.status)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 ForEach(MagCheckAssist.Position.allCases, id: \.rawValue) { pos in
                     positionButton(pos, g, p)
                 }
             }
-            Text(listener.status.pilotText(listening: g.text))
+            Text(said.text)
                 .font(EngineType.isLarge ? .title2.weight(.semibold) : .callout.weight(.semibold))
-                .foregroundStyle(!isListening || g.needsAttention ? p.warn : p.text)     // never green: read is not good
+                .foregroundStyle(said.isWarning ? p.warn : p.text)     // never green: read is not good
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("magcheck-hint")
             if !isListening { MicrophoneSettingsButton(id: "magcheck-microphone") }
             if isListening, let note = g.tachNote {
                 Text(note).font(EngineType.reading).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
             }
-            if listener.latest?.clipped == true && MagCheckAssist.comparesSound(engine) {
+            if listener.latest?.clipped == true && g.canMoveDevice && MagCheckAssist.comparesSound(engine) {
                 Text(MagCheckWords.tooLoud).font(EngineType.reading).foregroundStyle(p.warn).fixedSize(horizontal: false, vertical: true)
             }
             Text("If the engine quits or nearly quits on one mag, stop the check and go by your POH: that mag is bad, or the switch was on OFF.")
                 .font(EngineType.reading).foregroundStyle(p.text)
                 .fixedSize(horizontal: false, vertical: true)
             if g.position == nil {      // nobody reads this with the switch on one mag
+                if MagCheckAssist.comparesSound(engine) {
+                    Text(MagCheckWords.place).font(EngineType.reading).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("magcheck-place")
+                }
                 Text("BOTH, one mag, BOTH, the other mag, BOTH. Each time: turn the switch, tap the button with the same name once, and "
                      + "wait for the check mark (5 to 10 seconds). Leave throttle, mixture, prop and carb heat alone until the result "
                      + "shows. The radio comes first: talking only makes a reading take longer. Two mag switches? LEFT means left "
@@ -261,7 +265,7 @@ struct MagCheckSheet: View {
             } else if let comb = listener.magComb, comb.isCompared {
                 combs(comb, s, p)
             } else {
-                Text("Too loud to compare how the mags sound, so only the RPM was checked.")
+                Text(MagCheckWords.notCompared)
                     .font(EngineType.reading).foregroundStyle(p.warn)
                     .fixedSize(horizontal: false, vertical: true)
             }

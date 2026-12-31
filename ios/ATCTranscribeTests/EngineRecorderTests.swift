@@ -54,10 +54,10 @@ final class EngineRecorderTests: XCTestCase {
 
     // MARK: from the audio thread
 
-    private func take(_ b: EngineRawBuffer, _ most: Int = 100) -> (samples: [Int16], lost: Int, gap: Int) {
+    private func take(_ b: EngineRawBuffer, _ most: Int = 100) -> (samples: [Int16], lost: Int, gap: Int, isHole: Bool) {
         var dst = [Int16](repeating: 0, count: most)
         let r = dst.withUnsafeMutableBufferPointer { b.take(into: $0) }
-        return (Array(dst[0..<r.count]), r.lost, r.gap)
+        return (Array(dst[0..<r.count]), r.lost, r.gap, r.isHole)
     }
 
     func testRawSoundComesOutInOrderAndSaysWhatWasLost() {
@@ -77,16 +77,27 @@ final class EngineRecorderTests: XCTestCase {
         XCTAssertEqual(take(b).lost, 0, "said once")
         XCTAssertEqual(b.blocks, 4...11)
         write(1...3)
-        b.skip(7)
+        b.skip(7, isHole: true)
         b.reset()
         XCTAssertNil(b.blocks)
-        XCTAssertTrue(take(b).samples.isEmpty)
-        XCTAssertEqual(take(b).gap, 0)
+        let empty = take(b)
+        XCTAssertTrue(empty.samples.isEmpty)
+        XCTAssertEqual(empty.gap, 0)
+        XCTAssertFalse(empty.isHole)
         write(1...3)
-        b.skip(7)
-        b.skip(2)
-        XCTAssertEqual(take(b).gap, 9)
-        XCTAssertEqual(take(b).gap, 0, "said once")
+        b.skip(7, isHole: false)
+        b.skip(2, isHole: false)
+        var missing = take(b)
+        XCTAssertEqual(missing.gap, 9)
+        XCTAssertFalse(missing.isHole, "two short ones are no hole")
+        b.skip(20, isHole: true)
+        b.skip(2, isHole: false)
+        missing = take(b)
+        XCTAssertEqual(missing.gap, 22)
+        XCTAssertTrue(missing.isHole)
+        missing = take(b)
+        XCTAssertEqual(missing.gap, 0, "said once")
+        XCTAssertFalse(missing.isHole)
     }
 
     func testRawSoundIsRoundedAndNeverOverflows() {
@@ -575,13 +586,89 @@ final class EngineRecorderTests: XCTestCase {
         XCTAssertFalse(c.device.screenStaysOn)
         c.listener.setForeground(true)
         XCTAssertTrue(c.device.screenStaysOn)
-        c.run(ListenerPowerPolicy.runUpSeconds)
+        c.run(ListenerPowerPolicy.runUpSeconds - 10)
+        XCTAssertTrue(c.device.screenStaysOn, "coming back to the app was something")
+        c.run(20)
         XCTAssertFalse(c.device.screenStaysOn, "nobody reads that long")
         c.listener.endMagCheck()
         XCTAssertTrue(c.listener.beginWatching(c.aircraft))
         c.run(1)
         c.listener.shutdown()
         XCTAssertFalse(c.device.screenStaysOn)
+    }
+
+    /// Nobody does anything for that long. Most of it is not played: only the clock counts here.
+    @MainActor
+    private func wait(_ c: SimCockpit, _ seconds: TimeInterval) {
+        c.device.now += seconds - 2
+        c.run(2)
+    }
+
+    /// A device that nobody touches any more may lock itself, and that closes the microphone. Until then a run-up goes on in Low Power Mode too. Both counted
+    /// from when the page was opened: whoever did the second run-up of the day, or came back from a long call, had less, or nothing.
+    @MainActor
+    func testEverythingThatThePilotDoesStartsTheTimeAgain() {
+        let most = ListenerPowerPolicy.runUpSeconds
+        func forgotten(_ name: String, _ opens: (SimCockpit) -> Void, then does: (SimCockpit) -> Void) {
+            let c = cockpit(recorder(always: false))
+            c.engine.power = 0.35
+            c.engine.rpmTarget = 1_800
+            opens(c)
+            wait(c, most - 20)
+            does(c)
+            wait(c, most - 20)
+            XCTAssertTrue(c.device.screenStaysOn, name)
+            XCTAssertEqual(c.listener.status, .listening, name)
+            c.device.inputs.lowPowerMode = true
+            c.run(2)
+            XCTAssertEqual(c.listener.status, .listening, "\(name): a run-up goes on")
+            c.device.inputs.lowPowerMode = false
+            c.run(20)
+            XCTAssertFalse(c.device.screenStaysOn, "\(name): nobody is there")
+            XCTAssertEqual(c.listener.status, .listening, "\(name): as long as the device stays unlocked")
+            c.device.inputs.lowPowerMode = true
+            c.run(2)
+            XCTAssertEqual(c.listener.status, .paused(.lowPowerMode), "\(name): a forgotten one ends then")
+            does(c)
+            c.run(2)
+            XCTAssertEqual(c.listener.status, .listening, "\(name): and goes on")
+            XCTAssertTrue(c.device.screenStaysOn, name)
+        }
+        func check(_ c: SimCockpit) { XCTAssertTrue(c.listener.beginMagCheck(c.aircraft)) }
+        forgotten("a tap", check) { $0.listener.selectMag(.both) }
+        forgotten("Start over", check) { $0.listener.resetMagCheck() }
+        forgotten("coming back", check) { $0.listener.setForeground(false); $0.listener.setForeground(true) }
+        forgotten("the answer about the microphone", check) { $0.listener.retryMicrophone() }
+    }
+
+    /// The sound screen can stay open for hours, for the battery test too. The device then goes by its own Auto-Lock.
+    @MainActor
+    func testTheSoundScreenLetsTheDeviceLockAfterAWhile() {
+        let c = cockpit(recorder(always: false))
+        XCTAssertTrue(c.listener.beginWatching(c.aircraft))
+        wait(c, ListenerPowerPolicy.runUpSeconds - 10)
+        XCTAssertTrue(c.device.screenStaysOn)
+        c.run(20)
+        XCTAssertFalse(c.device.screenStaysOn)
+        XCTAssertEqual(c.listener.status, .listening)
+    }
+
+    /// In Low Power Mode, or with little charge, the page said "Not recording" as soon as the result showed, and then the screen went dark.
+    @MainActor
+    func testAResultStaysReadableOnALowBattery() throws {
+        for isLowPower in [true, false] {
+            let rec = recorder(), c = cockpit(rec)
+            c.device.inputs.lowPowerMode = isLowPower
+            if !isLowPower { c.device.inputs.batteryLevel = 0.1; c.device.inputs.charging = false }
+            runUp(c)
+            c.run(5)
+            XCTAssertNotNil(c.listener.magSummary)
+            XCTAssertEqual(c.listener.status, .waiting, "nothing is paused: the check is over")
+            XCTAssertNil(c.listener.recorderProblem)
+            XCTAssertNil(problems(rec))
+            XCTAssertTrue(c.device.screenStaysOn, "the pilot reads the result")
+            XCTAssertEqual(EngineRecording.all(in: rec.directory).count, isLowPower ? 1 : 2)
+        }
     }
 
     // MARK: is it of use?
@@ -717,6 +804,7 @@ final class EngineRecorderTests: XCTestCase {
         c.listener.endWatching()
         let r = try XCTUnwrap(EngineRecording.all(in: rec.directory).first), log = try XCTUnwrap(EngineRecording.readLog(r.folder))
         XCTAssertEqual(log.events.filter { $0.event == .gap }.map(\.samples), [7 * 4_800])
+        XCTAssertEqual(log.events.filter { $0.event == .gap }.map(\.isHole), [true])
         XCTAssertTrue(log.events.filter { $0.event == .lost }.isEmpty)
         let o = try EngineReplay.play(r.folder, scratch: folder.appendingPathComponent("replay", isDirectory: true))
         XCTAssertEqual(o.same, o.windows(o.before).count, "the replay has the same hole")
@@ -744,7 +832,61 @@ final class EngineRecorderTests: XCTestCase {
         }
     }
 
+    /// Two short holes in one half second are no long one: the check goes on. The log had only their sum, so in the replay it started over.
+    @MainActor
+    func testTheReplayHasTheSameHoles() throws {
+        for (pieces, isHole) in [([0.3, 0.3], false), ([0.6], true)] {
+            let rec = recorder(), c = cockpit(rec, blocks: 4_800), hardware = try XCTUnwrap(c.mic.hardware)
+            c.engine.power = 0.35
+            c.engine.rpmTarget = 1_800
+            XCTAssertTrue(c.listener.beginMagCheck(c.aircraft))
+            c.run(6)
+            c.listener.selectMag(.both)
+            c.run(30) { c.listener.magHeld }
+            c.isStuck = true        // all of it comes with the same tick
+            for s in pieces {
+                hardware.isDropping = true
+                c.run(s)
+                hardware.isDropping = false
+                c.run(0.2)
+            }
+            c.isStuck = false
+            c.run(6)
+            XCTAssertEqual(c.listener.magRestart, isHole ? .interrupted : nil)
+            c.listener.endMagCheck()
+            let r = try XCTUnwrap(EngineRecording.all(in: rec.directory).first), log = try XCTUnwrap(EngineRecording.readLog(r.folder))
+            let gaps = log.events.filter { $0.event == .gap }
+            XCTAssertEqual(gaps.map(\.isHole), [isHole])
+            XCTAssertGreaterThan(gaps.compactMap(\.samples).reduce(0, +), 24_000, "half a second in both")
+            let o = try EngineReplay.play(r.folder, scratch: folder.appendingPathComponent("replay", isDirectory: true))
+            XCTAssertEqual(o.same, o.windows(o.before).count)
+            XCTAssertEqual(o.windows(o.after).count, o.windows(o.before).count)
+        }
+    }
+
     // MARK: the list
+
+    /// iOS keeps its own copy of a zip file when the app is ended while it is made, and that has the voices of a cabin too. The name of its folder is nowhere
+    /// documented, so this test says when a new iOS has another one.
+    func testWhatIOSLeavesOfAZipFileIsDeleted() throws {
+        let files = FileManager.default, what = folder.appendingPathComponent("A recording", isDirectory: true)
+        try files.createDirectory(at: what, withIntermediateDirectories: true)
+        try Data([1, 2, 3]).write(to: what.appendingPathComponent("sound.wav"))
+        var failure: NSError?, place: URL?
+        NSFileCoordinator().coordinate(readingItemAt: what, options: .forUploading, error: &failure) { place = $0 }
+        XCTAssertNil(failure)
+        let zip = try XCTUnwrap(place)
+        XCTAssertTrue(zip.deletingLastPathComponent().lastPathComponent.hasPrefix(EngineRecording.systemZips), zip.path)
+        XCTAssertEqual(zip.deletingLastPathComponent().deletingLastPathComponent().resolvingSymlinksInPath().path,
+                       files.temporaryDirectory.resolvingSymlinksInPath().path)
+        let left = files.temporaryDirectory.appendingPathComponent(EngineRecording.systemZips + "test", isDirectory: true)
+        let other = files.temporaryDirectory.appendingPathComponent("Not a " + EngineRecording.systemZips, isDirectory: true)
+        for f in [left, other] { try files.createDirectory(at: f, withIntermediateDirectories: true) }
+        defer { try? files.removeItem(at: other) }
+        EngineRecording.deleteZip()
+        XCTAssertFalse(files.fileExists(atPath: left.path))
+        XCTAssertTrue(files.fileExists(atPath: other.path))
+    }
 
     @MainActor
     func testARecordingThatWasCutShortIsStillThere() throws {

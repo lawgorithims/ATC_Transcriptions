@@ -148,6 +148,9 @@ final class EngineListenerTests: XCTestCase {
         XCTAssertTrue(MagCheckWords.explain(.rougherOn(.left, riseDB: 8.2), s).contains("8.2 dB above BOTH and the other mag"))
         XCTAssertTrue(MagCheckWords.explain(.bothRougher(riseDB: 8.2), s).contains("8.2 dB or more above it"))
         XCTAssertTrue(MagCheckWords.explain(.bothRougher(riseDB: 8.2), s).contains("a fouled plug on each mag"))
+        for f in [MagCheckAssist.Finding.bothRougher(riseDB: 8.2), .rougherOn(.right, riseDB: 8.2)] {
+            XCTAssertTrue(MagCheckWords.explain(f, s).hasSuffix("put it down and run the check again."), "a device in the hand can look the same")
+        }
     }
 
     /// The switch on LEFT turns the RIGHT mag off, so no drop there means the RIGHT one is still firing. The
@@ -267,12 +270,67 @@ final class EngineListenerTests: XCTestCase {
     /// With the wrong blades or gearing on the profile every RPM is wrong, and only the tach shows it.
     func testBothIsComparedWithTheTach() {
         var g = MagCheckGuide(position: .both, isRead: true, rpm: [1_799, nil, nil])
-        XCTAssertEqual(g.text, "BOTH read: 1799 RPM. Turn the switch to LEFT and tap LEFT, or to RIGHT and tap RIGHT.")
+        XCTAssertEqual(g.text, "BOTH read. Turn the switch to LEFT and tap LEFT, or to RIGHT and tap RIGHT.")
+        XCTAssertTrue(g.tachNote?.hasPrefix("Compare with your tach. More than 100 RPM apart?") ?? false, "the number is on the button")
         // BOTH at idle can be read at twice its RPM. Then the details are right, and only the throttle is not.
         XCTAssertTrue(g.tachNote?.contains("Set run-up RPM, then tap BOTH again. If it stays apart at run-up RPM, the engine details are wrong") ?? false)
         g.rpm = [2_830, nil, nil]
         g.engine.gearRatio = 0.667
-        XCTAssertTrue(g.text.contains("2830 RPM at the crankshaft, 1888 at the prop"), "a geared engine's tach may show either: \(g.text)")
+        XCTAssertTrue(g.tachNote?.hasPrefix("Compare with your tach: 2830 RPM at the crankshaft, 1888 at the prop. More than") ?? false,
+                      "a geared engine's tach may show either: \(g.tachNote ?? "")")
+    }
+
+    /// Another place for the device makes a good mag look rough, except while the switch is on BOTH and BOTH is tapped once more.
+    func testTheDeviceIsMovedOnlyWhileTheSwitchIsOnBoth() {
+        XCTAssertTrue(MagCheckGuide().canMoveDevice)
+        XCTAssertTrue(MagCheckGuide(position: .both).canMoveDevice)
+        XCTAssertTrue(MagCheckGuide(position: .both, isRead: true, rpm: [1_800, 1_700, nil]).canMoveDevice)
+        XCTAssertFalse(MagCheckGuide(position: .both, wait: .fell, rpm: [1_800, nil, nil]).canMoveDevice, "the switch may be on a mag")
+        XCTAssertFalse(MagCheckGuide(position: .both, isRead: true, mayHaveQuit: true, rpm: [1_800, nil, nil]).canMoveDevice)
+        for p in [MagCheckAssist.Position.left, .right] {
+            for isRead in [true, false] { XCTAssertFalse(MagCheckGuide(position: p, isRead: isRead, rpm: [1_800, 1_700, 1_700]).canMoveDevice) }
+        }
+        XCTAssertTrue(MagCheckWords.tooLoud.hasSuffix("then tap BOTH."))
+    }
+
+    /// The microphone stops with the switch on one mag. Then the switch comes first, and the microphone after it.
+    func testTheSwitchComesBeforeTheMicrophone() {
+        for restart in [EngineListener.MagRestart.interrupted, .rpmChanged, .notHeard] {
+            XCTAssertEqual(MagCheckGuide(restart: restart).whileNotListening("No sound arrives."), "If the engine is running, make sure that the switch is on BOTH. If it "
+                           + "has stopped on the ground, turn the switch to OFF. No sound arrives.")
+        }
+        let far = MagCheckGuide(restart: .fellFar, unfinished: .left).whileNotListening("No sound arrives.")
+        XCTAssertTrue(far.hasPrefix("RPM fell very far on LEFT. If the engine quit or nearly quit, stop the check:"), far)
+        XCTAssertTrue(far.hasSuffix("If it has stopped on the ground, turn the switch to OFF. No sound arrives."), far)
+        XCTAssertEqual(MagCheckGuide().whileNotListening("No sound arrives."), "No sound arrives.", "nothing was turned yet")
+    }
+
+    /// The engine quit before a mag was tapped. As long as it stood still, the page sent the switch to the dead mag, and then to BOTH, "set run-up
+    /// RPM": with a stopped engine that only makes the prop live.
+    func testAnEngineThatQuitBeforeTheTapIsSpokenOf() {
+        let both: [Int?] = [1_800, nil, nil], one: [Int?] = [1_800, 1_700, nil]
+        for (g, text) in [
+            (MagCheckGuide(position: .both, isRead: true, mayHaveQuit: true, rpm: one, now: 1_800),
+             "BOTH read. If the engine quit or ran badly on RIGHT, stop the check: that mag is bad, or the switch was on OFF. If not, turn the switch to RIGHT, then "
+                + "tap RIGHT."),
+            (.init(position: .both, isRead: true, mayHaveQuit: true, rpm: both, now: 1_800),
+             "BOTH read. If the engine quit or ran badly on a mag, stop the check: that mag is bad, or the switch was on OFF. If not, turn the switch to LEFT and tap "
+                + "LEFT, or to RIGHT and tap RIGHT."),
+            (.init(position: .both, wait: .fell, mayHaveQuit: true, rpm: one, now: 1_200),
+             "RPM dropped. If the engine quit or ran badly on RIGHT, stop the check: that mag is bad, or the switch was on OFF. If not, turn the switch to RIGHT, then "
+                + "tap RIGHT."),
+            (.init(position: .both, wait: .fell, mayHaveQuit: true, isUnheard: true, rpm: one),
+             "Engine not heard. If it quit or ran badly on RIGHT, stop the check: that mag is bad, or the switch was on OFF. If it has stopped on the ground, turn the "
+                + "switch to OFF. If it runs well, turn the switch to RIGHT, then tap RIGHT."),
+        ] {
+            XCTAssertEqual(g.text, text)
+            XCTAssertTrue(g.needsAttention)
+            XCTAssertEqual([.left, .right].filter(g.isNext), g.rpm[1] == nil ? [.left, .right] : [.right], "a pilot who turned the switch and heard it run goes on")
+        }
+        // BOTH is lost meanwhile. RIGHT is named only where it can be no other.
+        XCTAssertTrue(MagCheckGuide(restart: .fellFar, unfinished: .both, rpm: [nil, 1_700, nil]).text.hasPrefix("RPM fell very far on RIGHT. If the engine quit or nearly"))
+        XCTAssertTrue(MagCheckGuide(restart: .fellFar, unfinished: .both).text.hasPrefix("RPM fell very far on one mag. If the engine quit or nearly quit, stop"))
+        XCTAssertTrue(MagCheckGuide(position: .both, isRead: true, unfinished: .both, rpm: both, now: 1_800).text.contains("ran badly on a mag, stop the check"))
     }
 
     /// The sentence, the button it is about and what the buttons say, for everything that can go wrong.
@@ -282,7 +340,9 @@ final class EngineListenerTests: XCTestCase {
         let rows: [Row] = [
             (.init(), "tap BOTH", [.both], ["—", "—", "—"]),
             (.init(restart: .interrupted), "interrupted", [.both], ["—", "—", "—"]),
-            (.init(restart: .rpmChanged), "RPM changed, or the engine was not heard for a while, so BOTH is needed again", [.both], ["—", "—", "—"]),
+            (.init(restart: .rpmChanged), "RPM changed, so BOTH is needed again. Turn the switch to BOTH", [.both], ["—", "—", "—"]),
+            (.init(restart: .notHeard), "The engine was not heard for a while, so BOTH is needed again. If it has stopped on the ground, turn the switch to OFF. If it is "
+                + "running, turn the switch to BOTH, set run-up RPM, then tap BOTH.", [.both], ["—", "—", "—"]),
             (.init(restart: .fellFar, unfinished: .right), "RPM fell very far on RIGHT. If the engine quit or nearly quit, stop the check: that mag is bad, or the switch was on OFF",
              [.both], ["—", "—", "—"]),
             (.init(position: .both), "Listening for the engine", [], ["reading…", "—", "—"]),
@@ -314,7 +374,7 @@ final class EngineListenerTests: XCTestCase {
             (.init(position: .right, wait: .leftEarly, rpm: read), "If the engine quit, stop the check: RIGHT does not fire, or the switch was on OFF.", [.right],
              ["✓ 1800", "—", "tap again"]),
             (.init(position: .both, isRead: true, unfinished: .right, rpm: [1_800, 1_700, nil]),
-             "BOTH read: 1800 RPM. If the engine quit or ran badly on RIGHT, stop the check: that mag is bad, or the switch was on OFF. If not, turn the switch "
+             "BOTH read. If the engine quit or ran badly on RIGHT, stop the check: that mag is bad, or the switch was on OFF. If not, turn the switch "
                 + "to RIGHT, then tap RIGHT.",
              [.right], ["✓ 1800", "✓ 1700", "—"]),
             (.init(position: .both, isRead: true, unfinished: .left, rpm: read), "or the switch was on OFF. If not, turn the switch to LEFT and tap LEFT, or", [.left, .right],
@@ -341,10 +401,11 @@ final class EngineListenerTests: XCTestCase {
         }
     }
 
-    /// Nothing is said about a mag that was read after all, and a reason comes back once the engine is heard again.
+    /// A reason comes back once the engine is heard again. And a mag that was read, and then left before it was read once more, is spoken of too.
     func testOldReasonsAreNotSaid() {
         XCTAssertEqual(MagCheckGuide(position: .both, isRead: true, unfinished: .left, rpm: [1_800, 1_700, nil]).text,
-                       "BOTH read: 1800 RPM. Turn the switch to RIGHT, then tap RIGHT.")
+                       "BOTH read. If the engine quit or ran badly on LEFT, stop the check: that mag is bad, or the switch was on OFF. If not, turn the switch to RIGHT, "
+                       + "then tap RIGHT.")
         var g = MagCheckGuide(position: .both, wait: .tooLow, isUnheard: true, now: 1_010)
         XCTAssertTrue(g.text.contains("too low for a run-up"), g.text)
         g.now = nil
@@ -355,8 +416,9 @@ final class EngineListenerTests: XCTestCase {
         XCTAssertFalse(g.needsAttention)
     }
 
-    /// A number that changes twice a second makes a sentence unreadable.
+    /// A number that changes twice a second makes a sentence unreadable. The RPM of BOTH changes too: it is followed.
     func testNoSentenceShowsTheRPMOfNow() {
+        XCTAssertEqual(MagCheckGuide(position: .both, isRead: true, rpm: [1_800, nil, nil]).text, MagCheckGuide(position: .both, isRead: true, rpm: [1_801, nil, nil]).text)
         for wait in [nil, .tooLow, .noDrop, .crossed, .fellLate, .leftEarly, .notBack, .fell] as [MagCheckAssist.Wait?] {
             for p in MagCheckAssist.Position.allCases {
                 let texts = [1_640, 1_641].map { MagCheckGuide(position: p, wait: wait, rpm: [1_800, nil, nil], lastBoth: 1_800, now: $0).text }

@@ -54,6 +54,7 @@ struct EngineSoundDetailContent: View {
         }
         .accessibilityIdentifier("engine-sound-detail")         // here, or it takes the place of the bar's own
         .background(p.bg)
+        .safeAreaInset(edge: .top, spacing: 0) { MagCheckStrip(engine: aircraft.powerplant ?? PowerplantSpec()) }
         .safeAreaInset(edge: .bottom, spacing: 0) { EngineRecordingBar() }
         // iOS plays no alert sound while the microphone is open.
         .safeAreaInset(edge: .bottom, spacing: 0) { ConvectiveAlertStrip().dynamicTypeSize(...DynamicTypeSize.accessibility1) }
@@ -78,6 +79,34 @@ struct EngineSoundDetailContent: View {
         }
         return base + " The shaded strip is where their average normally sits at this RPM, and the solid "
             + "line is where it is now. They turn amber when the average is well above normal."
+    }
+}
+
+/// The mag check that goes on behind this page: what it asks for, and the way back to its buttons.
+private struct MagCheckStrip: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject private var listener = EngineListener.shared
+    @Environment(\.dismiss) private var dismiss
+    let engine: PowerplantSpec
+
+    var body: some View {
+        if let said = MagCheckGuide.onTheSoundPage(listener, engine) {
+            let p = model.palette
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Mag check: " + said.text)
+                    .font(EngineType.strong).foregroundStyle(said.isWarning ? p.warn : p.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("sound-magcheck")
+                Button("Back to the mag check") { dismiss() }
+                    .font(EngineType.strong).foregroundStyle(p.accent).frame(minHeight: 44)
+                    .accessibilityIdentifier("sound-magcheck-back")
+            }
+            .padding(.horizontal, 16).padding(.top, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.surface)
+            .overlay(alignment: .bottom) { Rectangle().fill(p.border).frame(height: 1) }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        }
     }
 }
 

@@ -91,6 +91,9 @@ struct AircraftProfile: Codable, Equatable, Identifiable {
     /// cylinder and blade counts, and it never assumes them.
     var powerplant: PowerplantSpec?
 
+    /// The mag check and the sound screen can be used on it: its engine is described, and turns a prop. A rotor is no prop.
+    var canListenToEngine: Bool { powerplant?.isValid == true && isRotorcraft != true }
+
     /// The cruise speed to divide by, or nil when it is blank or zero (an older profile can hold 0).
     var usableCruiseKts: Double? { cruiseKts.flatMap { $0 > 0 ? Double($0) : nil } }
 

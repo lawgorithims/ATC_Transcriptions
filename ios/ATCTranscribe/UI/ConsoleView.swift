@@ -337,7 +337,8 @@ struct ConsoleView: View {
             // Two-finger drag UP over the top bars collapses the expandable strips (TopBar's toggles
             // reopen them). Single-finger interaction with the strips is unaffected.
             .twoFingerSwipeUp {
-                guard model.showInputBar || model.showFlightPlanBar else { return }
+                // It hears fingers on a page above the map too. The flight-plan bar presents the mag check, which would close with it.
+                guard !model.isMapCovered, model.showInputBar || model.showFlightPlanBar else { return }
                 Haptics.impact(.light)
                 withAnimation(.easeInOut(duration: 0.2)) {
                     model.showInputBar = false
@@ -1520,14 +1521,7 @@ struct FlightPlanBar: View {
         .task(id: model.flightPlan) { fplURL = await model.writeFPLFile() }
         .sheet(item: $editingAircraft) { AircraftSheet(profile: $0).environmentObject(model) }
         .fullScreenCover(item: $checkingMags) { MagCheckSheet(aircraft: $0).environmentObject(model) }
-        .fullScreenCover(isPresented: $showEngineTest) {
-            NavigationStack {
-                EngineTestView().environmentObject(model)
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showEngineTest = false } } }
-            }
-            .tint(model.palette.accent)
-            .preferredColorScheme(model.theme.colorScheme)
-        }
+        .fullScreenCover(isPresented: $showEngineTest) { EngineTestSheet().environmentObject(model) }
         // The hangar supplies no chrome of its own (Settings pushes it), so the stack + Done are here.
         .sheet(isPresented: $showHangar) {
             NavigationStack {
@@ -1656,7 +1650,7 @@ struct FlightPlanBar: View {
 
     @ViewBuilder
     private var engineEntries: some View {
-        if let a = model.selectedAircraft, a.powerplant?.isValid == true {
+        if let a = model.selectedAircraft, a.canListenToEngine {
             Button { checkingMags = a } label: { Label("Mag check (beta), \(a.callsign)…", systemImage: "waveform") }
                 .accessibilityIdentifier("aircraft-magcheck")
         }

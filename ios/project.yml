@@ -56,6 +56,8 @@ settings:
     # `xcodegen generate`. Keep `$(inherited)` -- dropping it loses Xcode's per-config DEBUG symbol.
     # ATCTranscribeTests/TranscriptionGateTests asserts the symbol and the plist agree, so a
     # half-done flip fails the suite instead of crashing on a device.
+    # Tools/ship_testflight.sh refuses every microphone text with OBELISK_ENGINE_TEST=NO. In the same commit, make its check take the
+    # new text, and correct what the script and RELEASING.md say about NO.
     #
     # SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) COMMSIGHT_TRANSCRIPTION
     # ===============================================================================
@@ -72,7 +74,7 @@ settings:
     # FOR A RELEASE, once recordings of real engines say that it is good enough: add OBELISK_ENGINE_LISTENER to
     # the compilation conditions (alongside COMMSIGHT_TRANSCRIPTION if both are on) AND uncomment
     # NSMicrophoneUsageDescription in the app target's info.properties, choosing the ENGINE-ONLY purpose string
-    # when transcription is off.
+    # when transcription is off. Tools/ship_testflight.sh has to take that text too: see above.
     # Do NOT uncomment UIBackgroundModes: audio for an engine-only build -- the listener stops when the
     # app leaves the screen, so the mode would be unused (App Review asks). TranscriptionGateTests
     # asserts both rules.

@@ -773,21 +773,161 @@ final class PowerplantDSPTests: XCTestCase {
     /// Below 60% of BOTH the throttle was closed, or the engine hardly runs on that mag. The check went on asking for BOTH, again and again, and
     /// never said so.
     func testAnEngineThatHardlyRunsOnAMagIsNotOnlyAnotherRPM() {
-        for (rpm, isFar) in [(990.0, true), (1_900, false)] {
+        for (rpm, loss) in [(990.0, MagCheckAssist.Loss.fellFar), (1_900, .changed)] {
             var m = MagCheckAssist()
             hold(&m, .both, rpm: 1_800); hold(&m, .left, rpm: rpm)
-            XCTAssertTrue(m.hasLostBoth)
-            XCTAssertEqual(m.hasFallenFar, isFar, "\(rpm) RPM")
+            XCTAssertEqual(m.loss, loss, "\(rpm) RPM")
             XCTAssertEqual(m.unfinished, .left)
             m.select(.both)
-            XCTAssertFalse(m.hasLostBoth || m.hasFallenFar)
+            XCTAssertNil(m.loss)
             go(&m, 1_800, 6)
             XCTAssertEqual(m.unfinished, .left, "BOTH is read, and LEFT is still the one")
         }
         var m = MagCheckAssist()
         hold(&m, .both, rpm: 1_800); go(&m, 1_000, 60)
-        XCTAssertTrue(m.hasLostBoth)
-        XCTAssertFalse(m.hasFallenFar, "on BOTH it is the throttle")
+        XCTAssertEqual(m.loss, .changed, "on BOTH it is the throttle")
+    }
+
+    // MARK: an engine that quits before the tap
+
+    /// BOTH is read at 1,800 RPM, with firing tones of -30 dB.
+    private func bothRead() -> MagCheckAssist {
+        var m = MagCheckAssist()
+        m.select(.both)
+        goOn(&m, 6)
+        return m
+    }
+
+    private func goOn(_ m: inout MagCheckAssist, _ windows: Int, rpm: Double = 1_800) {
+        for _ in 0..<windows { m.record(result(rpm: rpm, fire: -30)) }
+    }
+
+    private func quit(_ m: inout MagCheckAssist, _ windows: Int = 1) {
+        for _ in 0..<windows { m.record(result(rpm: 1_500, conf: 0.2, fire: -45)) }
+    }
+
+    /// The pilot turns the switch first and taps later. The engine quits meanwhile and runs again on BOTH, and then comes the tap. That was "No
+    /// drop on RIGHT", so the LEFT mag was to blame.
+    func testAnEngineThatQuitsBeforeTheTapIsRemembered() {
+        for wentQuiet in [true, false] {
+            var m = bothRead()
+            XCTAssertFalse(m.mayHaveQuit)
+            if wentQuiet { quit(&m) } else { goOn(&m, 2, rpm: 1_600) }       // it coughs, and RPM falls
+            XCTAssertEqual(m.mayHaveQuit, wentQuiet, "RPM that is low is a mag as long as it stays there")
+            goOn(&m, 6)
+            XCTAssertTrue(m.isRead)
+            XCTAssertTrue(m.mayHaveQuit, "wentQuiet: \(wentQuiet)")
+            m.select(.right)
+            XCTAssertFalse(m.mayHaveQuit, "the pilot says which mag it was")
+            goOn(&m, 30)
+            XCTAssertFalse(m.isRead)
+            XCTAssertEqual(m.wait, .leftEarly, "BOTH again is no mag without a drop")
+            m.select(.both)
+            XCTAssertEqual(m.unfinished, .right)
+        }
+    }
+
+    /// A mag that fires, and the tap a little later: nothing is said, and it is read as always.
+    func testASwitchTurnedBeforeTheTapIsNoEngineThatQuit() {
+        for rpm in [1_772.0, 1_700, 1_600] {
+            var m = bothRead()
+            goOn(&m, 8, rpm: rpm)
+            XCTAssertFalse(m.mayHaveQuit)
+            m.select(.right)
+            goOn(&m, 14, rpm: rpm)
+            XCTAssertTrue(m.isRead)
+            XCTAssertEqual(m.rpm(.right), rpm, accuracy: 0.01)
+        }
+        var m = bothRead()
+        for _ in 0..<3 { goOn(&m, 2, rpm: 1_770); goOn(&m, 3) }
+        XCTAssertFalse(m.mayHaveQuit, "gusts")
+        // A small drop in gusts: lower before the tap than after it, and that is no engine that came back.
+        m = bothRead()
+        goOn(&m, 2, rpm: 1_755)
+        m.select(.right)
+        goOn(&m, 4, rpm: 1_770)
+        XCTAssertEqual(m.wait, .noDrop, "not .leftEarly")
+        goOn(&m, 4, rpm: 1_760)
+        XCTAssertTrue(m.isRead)
+        XCTAssertEqual(m.rpm(.right), 1_760, accuracy: 0.01)
+    }
+
+    /// Nobody tapped a mag, so nobody knows which one it was.
+    func testAnEngineThatQuitOnAnUnknownMagIsRememberedToo() {
+        var m = bothRead()
+        quit(&m)
+        goOn(&m, 4)
+        m.select(.both)
+        goOn(&m, 6)
+        XCTAssertTrue(m.isRead)
+        XCTAssertFalse(m.mayHaveQuit, "this BOTH was not quiet")
+        XCTAssertEqual(m.unfinished, .both)
+        hold(&m, .left, rpm: 1_700)
+        XCTAssertEqual(m.unfinished, .both, "LEFT fires, so it is RIGHT")
+        hold(&m, .both, rpm: 1_800); hold(&m, .right, rpm: 1_700)
+        XCTAssertNil(m.unfinished, "both mags fire")
+    }
+
+    /// The engine quits, and stays off. BOTH is lost after a while, and what the page says then depends on what was heard.
+    func testWhyBothIsLost() {
+        var m = bothRead()
+        quit(&m, MagCheckAssist.bothLasts)
+        XCTAssertEqual(m.loss, .fellFar)
+        XCTAssertEqual(m.unfinished, .both)
+        XCTAssertNil(m.position)
+        m = bothRead()
+        for _ in 0..<MagCheckAssist.bothLasts { m.record(result(rpm: 1_500, conf: 0.2, fire: -28)) }
+        XCTAssertEqual(m.loss, .notHeard, "a voice makes no tone quieter")
+        XCTAssertNil(m.unfinished)
+        m = bothRead()
+        goOn(&m, 2, rpm: 1_900)
+        XCTAssertEqual(m.loss, .changed)
+        // Tones that move with the throttle are quiet for a moment too. And the sound of an engine that stops can fit a higher RPM.
+        for (level, loss) in [(-30.0, MagCheckAssist.Loss.changed), (-45, .fellFar)] {
+            m = bothRead()
+            quit(&m)
+            for _ in 0..<2 { m.record(result(rpm: 2_200, fire: level)) }
+            XCTAssertEqual(m.loss, loss, "\(level) dB")
+        }
+    }
+
+    /// RIGHT was read, and is tapped once more. Now the engine quits on it. The old reading must not stand in the result.
+    func testAMagThatWasReadBeforeAndQuitsNowIsNotReadAnyMore() {
+        for tapsBothFirst in [true, false] {
+            var m = bothRead()
+            hold(&m, .right, rpm: 1_700); m.select(.both); goOn(&m, 6)
+            m.select(.right)
+            quit(&m, 3)
+            if !tapsBothFirst { goOn(&m, 6) }       // it runs again: the switch is on BOTH
+            m.select(.both); goOn(&m, 6)
+            XCTAssertTrue(m.isRead)
+            XCTAssertTrue(m.rpm(.right).isNaN)
+            XCTAssertEqual(m.unfinished, .right)
+        }
+        // Turned back early, with nothing wrong: the first reading stays.
+        var m = bothRead()
+        hold(&m, .right, rpm: 1_700); m.select(.both); goOn(&m, 6)
+        m.select(.right); goOn(&m, 2, rpm: 1_700)
+        m.select(.both); goOn(&m, 6)
+        XCTAssertEqual(m.rpm(.right), 1_700, accuracy: 0.01)
+    }
+
+    /// The page has sent the switch back to BOTH, and the pilot did not tap. That is no mag without a drop.
+    func testBackOnBothAsAskedIsNoMagWithoutADrop() {
+        for isHeard in [true, false] {
+            var m = bothRead()
+            m.select(.right)
+            for i in 0..<MagCheckAssist.overdueWindows {
+                m.record(result(rpm: 1_600 + 40 * Double(i % 3), conf: isHeard ? 3 : 0.2, fire: -28))
+                if m.isOverdue { break }
+            }
+            XCTAssertTrue(m.isOverdue)
+            goOn(&m, 40)
+            XCTAssertFalse(m.isRead, "heard: \(isHeard)")
+            XCTAssertTrue(m.isOverdue, "the page still asks for BOTH")
+            m.select(.both); goOn(&m, 6)
+            XCTAssertTrue(m.isRead)
+        }
     }
 
     /// Rule 4: BOTH is tapped first and the switch turned up to 5 s later. That is no reason to read the mag again.
@@ -834,7 +974,7 @@ final class PowerplantDSPTests: XCTestCase {
             hold(&m, .both, rpm: 1_800); hold(&m, .left, rpm: 1_700, windows: 8)
             go(&m, next, 20)
             XCTAssertEqual(m.rpm(.left), 1_700, accuracy: 0.01, "then \(next) RPM")
-            XCTAssertFalse(m.hasLostBoth, "then \(next) RPM")
+            XCTAssertNil(m.loss, "then \(next) RPM")
         }
     }
 
@@ -846,13 +986,13 @@ final class PowerplantDSPTests: XCTestCase {
             go(&m, rpm, windows - 1)
             XCTAssertEqual(m.rpm(.both), 1_700, accuracy: 0.01)
             go(&m, rpm, 1)
-            XCTAssertTrue(m.hasLostBoth, "then \(rpm) RPM")
+            XCTAssertEqual(m.loss, .changed, "then \(rpm) RPM")
             XCTAssertTrue(m.rpm(.both).isNaN, "no mag may be compared with a BOTH from another throttle setting")
             XCTAssertNil(m.position)
             go(&m, 2_000, 10)
             XCTAssertTrue(m.rpm(.both).isNaN, "an idling engine can sound like 2,000 RPM, so it takes another tap")
             hold(&m, .both, rpm: 1_750)
-            XCTAssertFalse(m.hasLostBoth)
+            XCTAssertNil(m.loss)
             XCTAssertEqual(m.rpm(.both), 1_750, accuracy: 0.01)
         }
     }
@@ -899,7 +1039,7 @@ final class PowerplantDSPTests: XCTestCase {
     func testAClosedThrottleIsNotADrop() {
         var m = MagCheckAssist()
         hold(&m, .both, rpm: 1_800); hold(&m, .left, rpm: 1_050, windows: 4)
-        XCTAssertTrue(m.hasLostBoth)
+        XCTAssertEqual(m.loss, .fellFar)
         XCTAssertTrue(m.rpm(.left).isNaN)
     }
 
@@ -911,7 +1051,7 @@ final class PowerplantDSPTests: XCTestCase {
         XCTAssertEqual(m.rpm(.both), 1_800, accuracy: 0.01)
         go(&m, 1_400, 2)
         XCTAssertTrue(m.rpm(.both).isNaN)
-        XCTAssertTrue(m.hasLostBoth)
+        XCTAssertNotNil(m.loss)
         hold(&m, .left, rpm: 1_650); hold(&m, .right, rpm: 1_640)
         XCTAssertNil(m.summary(), "the mags have no BOTH to be compared with")
         XCTAssertNil(m.position)
@@ -1208,6 +1348,10 @@ final class PowerplantDSPTests: XCTestCase {
         i.charging = true; XCTAssertEqual(P.decide(i), .listen, "plugged in: battery is not a reason")
         i.thermal = .serious; XCTAssertEqual(P.decide(i), .paused(.hot))
         i.lowPowerMode = true; XCTAssertEqual(P.decide(i), .paused(.lowPowerMode))
+        // A finished mag check needs no microphone. In Low Power Mode it said that nothing was recorded, and the screen went dark.
+        i = P.Inputs(lowPowerMode: true, batteryLevel: 0.05)
+        i.thermal = .serious; i.elapsed = 3_600
+        XCTAssertEqual(P.decide(i), .idle)
     }
 
     /// 19% battery is no reason to break off a check of a minute with the switch on one mag. A forgotten one gets no such favor.

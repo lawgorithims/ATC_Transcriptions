@@ -22,7 +22,8 @@ import Foundation
 ///     too early, or the engine quit. Neither is believed: the
 ///     pilot taps the mag again, which says that the switch is on it now. A mag tapped straight from the other
 ///     one, before that was read, waits `doubtWindows` more too: the drop may still be the other one's. Tapping
-///     it twice does not change that.
+///     it twice does not change that. Once the screen has sent the switch back to BOTH (`isOverdue`), BOTH's RPM is no longer
+///     taken for a mag without a drop.
 ///  4. **Two BOTHs agree** when the second is at most `nearBothRPM` above the first, and below it by no more than that and
 ///     half of the mag's drop. If it is still not after `strangeWindows` more, the switch is on the mag or the throttle
 ///     moved, and the screen says so. From then on the mag has to be read again, even if RPM comes back: its drop may have
@@ -52,7 +53,8 @@ import Foundation
 ///    seconds of its tap, or when it is pushed up on the mag. The tach shows it.
 ///  - An idle at a half, a third or two thirds of BOTH's RPM is now and then taken for BOTH.
 ///  - An engine that quits on a mag cannot be told from a switch that left too early or a throttle that closed. So a mag that was
-///    left before it was read is remembered (`unfinished`), and the screen says what it means if the engine quit on it.
+///    left before it was read is remembered (`unfinished`), and the screen says what it means if the engine quit on it. The pilot
+///    turns the switch first and then taps, so the engine can quit while BOTH is still selected (`mayHaveQuit`).
 ///  - On a twin nothing is said about how the mags sound (`comparesSound`), and with electronic ignition a mag that stays live
 ///    is no finding (`judgesNoDrop`).
 ///
@@ -170,8 +172,8 @@ struct MagCheckAssist {
     static let bothLasts = 40
     /// After 6 s without the engine the screen says so.
     static let unheardWindows = 12
-    /// 15 s. A healthy mag is read in less than 9. Nobody should wait longer for it: the plugs of the other mag do not fire
-    /// meanwhile, and can foul.
+    /// 20 s after the tap. A healthy mag is read in less than 9. Nobody should wait longer for it: the plugs of the other mag do not
+    /// fire meanwhile, and can foul.
     static let overdueWindows = 30
     /// A minute. A radio call after the last mag fits in, and no check stays open for ever.
     static let lastBothLasts = 120
@@ -202,6 +204,10 @@ struct MagCheckAssist {
     /// simulation (2026-12-30) 208 of 210 engines that quit for 2 s had one. A voice or wind makes no tone quieter: none of 1,470
     /// mags without a drop or with one of 5% had one.
     static let silentDB = 6.0
+    /// RPM fell before the tap on a mag, and is up again by more than this share of `nearBothRPM`: the switch has left that mag, or the
+    /// engine quit on it. In simulation (2026-12-31) 0.5 and 0.7 stopped none of 1,008 healthy mags with small drops, and let an engine
+    /// that had quit pass in the same 6 of 224 cases as less would. 0.3 stopped 3, and 1 let 9 pass.
+    static let returnShare = 0.6
     /// A window whose confidence is below this share of the best one in its reading had RPM changing in it: the
     /// key was just turned, or the throttle is closing. Its RPM still agrees, but its tones are smeared, and
     /// a healthy mag looks rough.
@@ -252,13 +258,20 @@ struct MagCheckAssist {
     /// The position the pilot last tapped; nil before the first tap, once the run is over, and while BOTH
     /// has to be tapped again. Nothing is recorded while it is nil.
     private(set) var position: Position?
-    /// The BOTH that was read is not the engine's RPM any more, so it has to be tapped again (rule 6).
-    private(set) var hasLostBoth = false
-    /// It was lost on a mag (`unfinished`) because RPM fell below `closedShare`: the throttle was closed, or the engine hardly
-    /// runs on that mag.
-    private(set) var hasFallenFar = false
-    /// The last mag that was left before it was read, until it is read. The engine may have quit on it, and then nobody should
-    /// turn the switch to it again.
+    /// Why BOTH has to be tapped again (rule 6).
+    enum Loss {
+        /// RPM moved away from it.
+        case changed
+        /// The engine is not heard any more.
+        case notHeard
+        /// RPM fell below `closedShare` on a mag, or the engine was quiet: the throttle was closed, or the engine hardly runs on a
+        /// mag (`unfinished`).
+        case fellFar
+    }
+    /// The BOTH that was read is not the engine's RPM any more; nil while it stands.
+    private(set) var loss: Loss?
+    /// The mag on which the engine may have quit, until it is read. Nobody should turn the switch to it again then. It is the last
+    /// one that was left before it was read. `.both`: the engine was quiet before a mag was tapped, so nobody knows which it was.
     private(set) var unfinished: Position?
     /// The selected position is read and RPM has not moved since: the pilot can go on.
     private(set) var isRead = false
@@ -296,6 +309,7 @@ struct MagCheckAssist {
     private var isTapAsked = false
     private var hasLeft = false                 // it fell, and came back up before it was read
     private var hasBeenQuiet = false            // the engine did not fire for a moment (`silentDB`)
+    private var dipTo = Double.infinity         // the lowest RPM since BOTH was read, once as low as on a mag, also before this tap
     private var sinceReading = 0
     private var sinceHeard = 0          // windows since one that fits BOTH
     private var unheard = 0             // windows since one whose RPM could be trusted
@@ -352,20 +366,27 @@ struct MagCheckAssist {
         // Rule 3: a second tap that the screen did not ask for says nothing about the switch.
         if isCrossed && p == position && !isTapAsked { return false }
         isCrossed = p != .both && position != .both && position != p
-        if position != p { leaveUnread() }
+        let wasQuiet = hasBeenQuiet, before = dipTo, wasOnBoth = p != .both && position == .both && hasReading
+        leave(for: p)
         if p == .both { expectBoth() }
         position = p
-        hasLostBoth = false
-        hasFallenFar = false
+        loss = nil
         forgetVisit()
+        if wasOnBoth { hasBeenQuiet = wasQuiet; dipTo = before }       // the switch was turned first: that was this mag already
         return true
     }
 
-    /// The switch leaves the selected position, or BOTH is lost on it.
-    private mutating func leaveUnread() {
-        guard let mag = position, mag != .both, !hasReading else { return }
+    /// Another position is tapped, or BOTH is lost (nil). What hints at an engine that quit is kept (`unfinished`).
+    private mutating func leave(for next: Position?) {
         assert(!isOver && closing == nil)
-        unfinished = mag
+        guard let position, !(hasReading && position != .both) else { return }
+        if position == .both {
+            if hasReading && hasBeenQuiet && (next ?? .both) == .both { unfinished = .both }     // a tap on a mag says which it was
+        } else if next != position {
+            unfinished = position
+            // From an earlier visit. A mag on which RPM falls and comes back, or the engine goes quiet, is not read.
+            if hasLeft || hasBeenQuiet { forgetReading(position) }
+        }
     }
 
     /// Rule 4: what the BOTH that was just tapped has to match.
@@ -394,6 +415,7 @@ struct MagCheckAssist {
         isTapAsked = false
         hasLeft = false
         hasBeenQuiet = false
+        dipTo = .infinity
         sinceReading = 0
         sinceHeard = 0
         unheard = 0
@@ -417,8 +439,7 @@ struct MagCheckAssist {
         guard hadReading else { return false }
         for p in Position.allCases { forgetReading(p) }
         position = nil
-        hasLostBoth = false
-        hasFallenFar = false
+        loss = nil
         unfinished = nil
         thrownOut = nil
         forgetVisit()
@@ -434,8 +455,13 @@ struct MagCheckAssist {
     /// The engine has not been heard for a while: it stopped, or something is louder.
     var isUnheard: Bool { unheard >= MagCheckAssist.unheardWindows }
 
-    /// The switch has been on a mag for `overdueWindows`, and that mag is still not read.
+    /// The switch has been on a mag for `overdueWindows`, or the engine was not heard there for a while, and that mag is not read.
+    /// The screen sends the switch back to BOTH then, and that stands until the next tap.
     var isOverdue: Bool { visit >= MagCheckAssist.overdueWindows && !hasReading && position != nil && position != .both }
+
+    /// BOTH is read, and since then the engine was quiet, or RPM fell and came back. The pilot turns the switch first and then
+    /// taps, so this can be a mag on which the engine quit before the tap.
+    var mayHaveQuit: Bool { position == .both && hasReading && (hasBeenQuiet || (dipTo.isFinite && isRead)) }
 
     /// RPM read in a position; NaN until there is a reading.
     func rpm(_ p: Position) -> Double { rpm[p.rawValue] }
@@ -478,7 +504,8 @@ struct MagCheckAssist {
         let usable = r.isMeasured && r.confidence >= RoughnessMonitor.minConfidence
         let isIdle = usable && isReady && isIdle(r)
         unheard = usable ? 0 : unheard + 1
-        if !usable && p != .both && r.fireDB < runUpDB - MagCheckAssist.silentDB { hasBeenQuiet = true }
+        if isUnheard && p != .both { visit = MagCheckAssist.overdueWindows }
+        if !usable && (p != .both || hasReading) && r.fireDB < runUpDB - MagCheckAssist.silentDB { hasBeenQuiet = true }
         if hasReading { sinceReading = min(sinceReading + 1, MagCheckAssist.refineWindows) }
         if isReady { checkTheEnd(usable ? r.rpm : .nan, isIdle)
         } else if p == .both && hasReading { checkIsHeard(usable ? r.rpm : .nan) }
@@ -489,9 +516,9 @@ struct MagCheckAssist {
         guard isSteady, position != nil, closing == nil else { return }
         if rpm[0].isFinite ? !isPossible(mean) : mean < lowest {
             if isReady { return }           // rule 8 ends the run
-            if !rpm[0].isFinite { wait = .tooLow } else if !isFinal { loseBoth(); hasFallenFar = p != .both }
+            if !rpm[0].isFinite { wait = .tooLow } else if !isFinal { loseBothFar(p) }
         } else if p == .both { considerBoth(mean) } else { considerMag(p, mean) }
-        assert(position != nil || hasLostBoth)
+        assert(position != nil || loss != nil)
     }
 
     private mutating func push(_ r: EngineWindowResult, _ frame: EngineDisplayFrame?) {
@@ -536,8 +563,9 @@ struct MagCheckAssist {
         let rise = min(before, now) - rpm[0], fall = rpm[0] - max(before, now)
         assert(rise <= 0 || fall <= 0)
         if p == .both {
-            if rise > move { loseBoth()
+            if rise > move { loseBoth(isUp: true)
             } else if fall > move { isRead = false; wait = .fell }
+            if fall > max(move, nearBoth) { dipTo = min(dipTo, max(before, now)) }      // less can be a gust
         } else if !hasReading && !hasLeft {
             if min(before, now) - fallenTo > nearBoth { hasLeft = true }
             guard fall > nearBoth && isPossible(max(before, now)) else { return }
@@ -589,16 +617,29 @@ struct MagCheckAssist {
         closing = otherBoth.isFinite ? .differs(otherBoth.rounded()) : .notHeard
     }
 
-    /// Rule 6: the mags cannot be compared with this BOTH any more. A mag that is read already has its own.
-    private mutating func loseBoth() {
+    /// Rule 6: the mags cannot be compared with this BOTH any more. A mag that is read already has its own. `isUp`: RPM is higher. When
+    /// the engine fires as loud as on BOTH, that is the throttle, and tones that were quiet for a moment were only moving. When it does
+    /// not, twice the RPM of an engine that is stopping was heard.
+    private mutating func loseBoth(isUp: Bool = false) {
         assert(rpm[0].isFinite)
         if isReady { endWithoutBoth(); return }
-        leaveUnread()
+        let isThrottle = isUp && newestDB > runUpDB - MagCheckAssist.silentDB
+        loss = isThrottle ? .changed : hasBeenQuiet ? .fellFar : isUnheard ? .notHeard : .changed
+        leave(for: nil)
         forgetReading(.both)
         position = nil
         forgetVisit()
-        hasLostBoth = true
         assert(!canSelect(.left) && !canSelect(.right))
+    }
+
+    /// The same, because RPM is lower than any mag brings it.
+    private mutating func loseBothFar(_ p: Position) {
+        assert(!isReady && rpm[0].isFinite)
+        if p != .both && !hasReading { forgetReading(p) }       // from an earlier visit: the engine hardly runs on it now
+        loseBoth()
+        guard p != .both else { return }
+        loss = .fellFar
+        unfinished = p
     }
 
     /// The recent windows agree on `mean` while the switch should be on BOTH.
@@ -645,7 +686,7 @@ struct MagCheckAssist {
             if isReady && isUp && isBack(mean, to: rpm[0]) { closing = .back }
             return
         }
-        if mean > rpm[0] + nearBoth { loseBoth(); return }        // rule 6
+        if mean > rpm[0] + nearBoth { loseBoth(isUp: true); return }        // rule 6
         let likeBoth = mean > rpm[0] - nearBoth
         if likeBoth && hasReading { throwOut(p) }        // refined, it is BOTH after all
         if !hasReading && !isBelieved(mean, likeBoth) { return }
@@ -669,7 +710,9 @@ struct MagCheckAssist {
             crossed += 1
             return crossed > MagCheckAssist.doubtWindows
         }
+        if mean - dipTo > MagCheckAssist.returnShare * nearBoth { hasBeenQuiet = true }     // it fell before the tap, and is back: the same
         if hasBeenQuiet { askForTap(.leftEarly); return false }     // BOTH again, or the engine would still be quiet
+        if isOverdue { return false }                               // BOTH again, as the screen asked
         askForTap(.noDrop)
         // The switch was turned only now, to a mag with a small drop: what was heard before is not this mag.
         if doubts > 0 && doubtSum / Double(doubts) - mean > minDrop { doubts = 0; doubtSum = 0 }
@@ -708,11 +751,11 @@ struct MagCheckAssist {
             lastMag = p
             thrownOut = nil
             otherBoth = .nan        // it was about the BOTH before this mag, and `closing` is about the one after it
-            if unfinished == p { unfinished = nil }
             sinceMag = 0
             offSwitch = 0
             wasOff = false
             bothRPM[i] = rpm[0]
+            if unfinished == p || isReady { unfinished = nil }
             for k in 0..<slots { combDB[MagCheckAssist.reference(p) * slots + k] = combDB[k] }
         }
         hasReading = true

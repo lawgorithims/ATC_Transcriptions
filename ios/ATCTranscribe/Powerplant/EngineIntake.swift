@@ -47,9 +47,9 @@ final class EngineIntake {
         guard let ch = block.floatChannelData, block.frameLength > 0 else { return }
         if let when, when.isSampleTimeValid, when.sampleRate == block.format.sampleRate {
             if let next, when.sampleTime > next {
-                let missing = Int(when.sampleTime - next)
-                raw?.skip(missing)
-                if EngineIntake.isHole(missing, rate: when.sampleRate) { sink.noteHole() }
+                let missing = Int(when.sampleTime - next), isHole = EngineIntake.isHole(missing, rate: when.sampleRate)
+                raw?.skip(missing, isHole: isHole)
+                if isHole { sink.noteHole() }
             }
             next = when.sampleTime + AVAudioFramePosition(block.frameLength)
         }

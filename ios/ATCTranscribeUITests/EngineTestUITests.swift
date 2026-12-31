@@ -21,12 +21,10 @@ final class EngineTestUITests: XCTestCase {
 
     /// At the run-up area the way through Settings is too long.
     func testTheMagCheckAndTheTestOpenFromTheFlightPlanBar() throws {
-        try XCTSkipUnless(UITestFeatures.engineListener, "this build has no engine listener")
-        let app = launch([Self.lycoming, Self.jet], ["--start-tab", "map"])
-        let menu = el(app, "plan-aircraft"), bag = el(app, "flight-bag-button")
-        XCTAssertTrue(bag.waitForExistence(timeout: 60), "no flight-plan control")
-        if !menu.waitForExistence(timeout: 3) { bag.tap() }         // the bar is closed at first
-        XCTAssertTrue(menu.waitForExistence(timeout: 10), "no aircraft in the flight-plan bar"); menu.tap()
+        try XCTSkipUnless(UITestFeatures.engineRecorder, "this build has no test runs")
+        let app = launch([Self.lycoming, Self.jet], ["--start-tab", "map"] + Self.planBar)
+        let menu = el(app, "plan-aircraft")
+        XCTAssertTrue(menu.waitForExistence(timeout: 60), "no aircraft in the flight-plan bar"); menu.tap()
         let pick = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'JET'")).firstMatch
         XCTAssertTrue(pick.waitForExistence(timeout: 5)); pick.tap()
         menu.tap()
@@ -41,6 +39,15 @@ final class EngineTestUITests: XCTestCase {
         XCTAssertTrue(el(app, "engine-recording-bar").label.hasPrefix("Not recorded."), "only the test runs are")
         XCTAssertEqual(el(app, "magcheck-microphone").label, "Open the Settings app", "whoever refused the microphone finds the way back")
         shot("magcheck-from-the-bar")
+        // The sound page covers the check, which goes on.
+        el(app, "magcheck-both").tap()
+        el(app, "magcheck-sound").tap()
+        let sentence = el(app, "sound-magcheck")
+        XCTAssertTrue(sentence.waitForExistence(timeout: 5), "nobody says what the check waits for")
+        XCTAssertTrue(sentence.label.hasPrefix("Mag check: "), sentence.label)
+        shot("sound-during-a-magcheck")
+        el(app, "sound-magcheck-back").tap()
+        XCTAssertTrue(el(app, "magcheck-both").waitForExistence(timeout: 5), "no way back to the buttons")
         app.buttons["Done"].firstMatch.tap()
         XCTAssertTrue(menu.waitForExistence(timeout: 5)); menu.tap()
         let test = el(app, "aircraft-engine-test")
@@ -51,8 +58,25 @@ final class EngineTestUITests: XCTestCase {
         XCTAssertTrue(menu.waitForExistence(timeout: 5), "the map is not back")
     }
 
+    /// Between two runs the engine cools with this page open, and it covers the map with its banner.
+    func testTheStormBannerIsOnTheTestPage() throws {
+        try XCTSkipUnless(UITestFeatures.engineRecorder, "this build has no test runs")
+        let app = launch([Self.lycoming], ["--start-tab", "map", "--demo-storms", "--hold-ownship", "42.5", "-77.0", "39000", "270", "300"] + Self.planBar)
+        let banner = app.buttons.matching(identifier: "convective-dismiss")
+        XCTAssertTrue(banner.firstMatch.waitForExistence(timeout: 60), "no storm to test with")
+        let menu = el(app, "plan-aircraft")
+        XCTAssertTrue(menu.waitForExistence(timeout: 10), "no aircraft in the flight-plan bar"); menu.tap()
+        let test = el(app, "aircraft-engine-test")
+        XCTAssertTrue(test.waitForExistence(timeout: 5)); test.tap()
+        XCTAssertTrue(el(app, "engine-test-device").waitForExistence(timeout: 10), "the test page did not open")
+        shot("storm-on-the-test-page")
+        XCTAssertEqual(banner.allElementsBoundByIndex.filter(\.isHittable).count, 1)      // the map keeps its own below
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), "the map is not back")
+    }
+
     func testTheRunsOfTheDay() throws {
-        try XCTSkipUnless(UITestFeatures.engineListener, "this build has no engine listener")
+        try XCTSkipUnless(UITestFeatures.engineRecorder, "this build has no test runs")
         let app = launch([Self.lycoming, Self.twin, Self.jet], ["--open-settings"])
         openAircraft(app)
         let open = el(app, "engine-test-open")
@@ -112,6 +136,9 @@ final class EngineTestUITests: XCTestCase {
     private static let twin: [String: Any] = ["callsign": "TWIN", "type": "C310",
                                               "powerplant": engine.merging(["engineCount": 2, "cylinders": 6, "propBlades": 3]) { $1 }]
     private static let jet: [String: Any] = ["callsign": "JET", "type": "C510"]
+    /// The flight-plan bar is open for this launch only. The app remembers a tap on its button, and the tests after this one would
+    /// start with the bar over their map.
+    private static let planBar = ["-atc.bar.plan", "YES"]
 
     /// The saved aircraft come as launch arguments, so nothing that is already on the simulator is changed or read. Nothing is filed:
     /// what an earlier test filed would be the first choice.
