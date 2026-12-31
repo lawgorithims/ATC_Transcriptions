@@ -6,8 +6,8 @@
 Every line it prints for the record starts with `@@LABEL `:
 
     @@APP error: ios/ATCTranscribe/UI/Some.swift:12:5: error: cannot find 'x' in scope
-    @@APP errors-in: 3 ios/ATCTranscribe/UI/Some.swift (changed by this push)
-    @@APP warning: …            only for files this push changed (CI_CHANGED_FILES)
+    @@APP errors-in: 3 ios/ATCTranscribe/UI/Some.swift (changed)
+    @@APP warning: …            only for the changed files (CI_CHANGED_FILES, see toolchain.sh)
     @@APP other: ld: symbol(s) not found for architecture arm64
     @@APP link: "_OBJC_CLASS_$_Something", referenced from:      what the linker could not find
     @@APP failed-command: SwiftCompile normal arm64 ios/…/Some.swift (in target 'ATCTranscribe' …)
@@ -125,7 +125,7 @@ if len(ordered) > MAX_ERRORS:
     print(f"{tag}error: … and {len(ordered) - MAX_ERRORS} more, not shown")
 per_file = Counter(path for path, _ in errors.values())
 for path, count in sorted(per_file.items()):
-    mark = " (changed by this push)" if path in changed else ""
+    mark = " (changed)" if path in changed else ""
     print(f"{tag}errors-in: {count} {path}{mark}")
 
 for text in list(warnings_changed)[:MAX_WARNINGS]:

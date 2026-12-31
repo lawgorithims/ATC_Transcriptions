@@ -62,5 +62,16 @@ xcrun simctl boot "$udid" > /dev/null 2>&1 || true
   echo "CI_SPM=$RUNNER_TEMP/spm"
   echo "CI_CHANGED_FILES=$RUNNER_TEMP/changed-files.txt"
 } >> "$GITHUB_ENV"
-git diff --name-only HEAD^1 HEAD -- ios > "$RUNNER_TEMP/changed-files.txt" 2>/dev/null || : > "$RUNNER_TEMP/changed-files.txt"
-echo "@@ENV commit=$(git rev-parse --short HEAD) parents=$(git log -1 --format=%p) files-under-ios-changed-by-this-push=$(wc -l < "$RUNNER_TEMP/changed-files.txt" | tr -d ' ')"
+# "Changed" means: differs under ios/ from BASE_COMMIT, the commit the branch being checked is
+# stacked on. Errors in those files are marked and their warnings are printed. Without a usable
+# BASE_COMMIT it means: changed by the newest commit.
+changed="$RUNNER_TEMP/changed-files.txt"
+if [ -n "${BASE_COMMIT:-}" ] && git fetch --quiet --depth=1 origin "$BASE_COMMIT" 2> /dev/null \
+   && git diff --name-only "$BASE_COMMIT" HEAD -- ios > "$changed" 2> /dev/null; then
+  against="base ${BASE_COMMIT:0:7}"
+else
+  git diff --name-only HEAD^1 HEAD -- ios > "$changed" 2> /dev/null || : > "$changed"
+  against="the previous commit"
+fi
+echo "@@ENV commit=$(git rev-parse --short HEAD) parents=$(git log -1 --format=%p) files under ios/ that differ from $against: $(wc -l < "$changed" | tr -d ' ')"
+head -80 "$changed" | sed 's/^/@@ENV changed: /'

@@ -23,6 +23,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # The commit the branch being checked is stacked on. Files under ios/ that differ from it count
+  # as "changed": errors in them are marked, and their warnings are printed.
+  BASE_COMMIT: 4fcad4430de984f6c9881113f9c95cd298d37a7b
   # Upstream MapLibre Native for iOS, in place of the app's own fork of it.
   MAPLIBRE_URL: https://github.com/maplibre/maplibre-native/releases/download/ios-v6.27.0/MapLibre.dynamic.xcframework.zip
   MAPLIBRE_SHA256: 57c610ca85c47a82deb24317e33dc72bb481024d99505cd5f8bd552048676c6b
@@ -62,7 +65,17 @@ jobs:
         timeout-minutes: 40
         run: bash ci/scripts/xcb.sh APP build
 
-      # 2. Every unit test is compiled, then the ones named in ci/only-testing.txt are run.
+      # 2. Launch the app as ci/screenshots.txt says and print what the screen shows. It comes before
+      #    the tests because it needs a simulator that has never had the app on it: see the note
+      #    about location in ci/scripts/screenshots.sh.
+      - name: Screenshots
+        id: shots
+        if: steps.app.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 15
+        run: bash ci/scripts/screenshots.sh
+
+      # 3. Every unit test is compiled, then the ones named in ci/only-testing.txt are run.
       #    CIUnitTests is a scheme the job adds: the app and its unit tests, without the UI tests.
       - name: Build the unit tests
         id: testbuild
@@ -79,14 +92,6 @@ jobs:
         continue-on-error: true
         timeout-minutes: 12
         run: bash ci/scripts/run_tests.sh
-
-      # 3. Launch the app as ci/screenshots.txt says and print what the screen shows.
-      - name: Screenshots
-        id: shots
-        if: steps.app.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 15
-        run: bash ci/scripts/screenshots.sh
 
       # 4. The UI tests are only compiled, never run, and last: they are the least of what this job
       #    is for. The project's own scheme builds them along with what is built already.

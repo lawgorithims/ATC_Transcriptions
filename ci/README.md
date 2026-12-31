@@ -30,14 +30,17 @@ meant to be merged anywhere.
    - No source file of the app or its tests is edited; `ios/project.yml` is, as said above, and
      only in the job's own checkout. The job prints `git status` after this step to show it.
 3. Builds the app for the simulator (`scripts/xcb.sh`). Swift and Metal sources alike.
-4. Compiles every unit test, then runs the ones listed in `only-testing.txt` plus
-   `CIMetalProbeTests`, which says what Metal the simulator has (`scripts/run_tests.sh`).
-5. Installs the app in the simulator, starts it once for every line of `screenshots.txt`, and prints
+4. Installs the app in the simulator, starts it once for every line of `screenshots.txt`, and prints
    the screen (`scripts/screenshots.sh`).
+5. Compiles every unit test, then runs the ones listed in `only-testing.txt` plus
+   `CIMetalProbeTests`, which says what Metal the simulator has (`scripts/run_tests.sh`).
 6. Compiles the UI tests. They are never run.
 
-The job is red when step 3 or 4 fails. Steps 5 and 6 are reported in the `@@VERDICT` line and do not
+The job is red when step 3 or 5 fails. Steps 4 and 6 are reported in the `@@VERDICT` line and do not
 change the colour.
+
+Files under `ios/` that differ from the workflow's `BASE_COMMIT` count as *changed*: an error in one
+is marked `(changed)`, and warnings are printed for those files only.
 
 ## Reading a run
 
@@ -72,6 +75,7 @@ meant to find, so the Xcode is pinned in the workflow's `env:` block.
 | run other unit tests | `only-testing.txt` |
 | take other screenshots (other launch arguments) | `screenshots.txt` |
 | use another Xcode, simulator, or MapLibre release | the `env:` block of the workflow |
+| say what the checked branch is stacked on | `BASE_COMMIT` in the same block |
 
 ## What a green run does not tell you
 

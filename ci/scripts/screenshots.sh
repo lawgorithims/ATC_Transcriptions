@@ -30,10 +30,33 @@ echo "@@METAL host: $(xcrun --sdk macosx swift "$out/host-metal.swift" 2>&1 | ta
 
 echo "== boot $SIM_NAME ($SIM_OS)"
 xcrun simctl bootstatus "$SIM_UDID" -b > "$out/boot.log" 2>&1 || { tail -5 "$out/boot.log"; echo "@@SHOT the simulator did not boot"; exit 1; }
-xcrun simctl uninstall "$SIM_UDID" "$bundle_id" > /dev/null 2>&1 || true
+# LOCATION IS GRANTED BEFOREHAND, AND THE APP IS NOT UNINSTALLED FIRST. A run in which this step
+# came after the unit tests, and began by uninstalling the copy of the app they had left, produced
+# a black map behind the system's location question: the grant that followed the reinstall did not
+# hold. A black map is also what a renderer that draws nothing looks like, so that must not happen
+# quietly. This step therefore runs before anything else has put the app on the simulator, grants
+# on both sides of the install as the project's own screenshot scripts do, and prints what the
+# simulator has on record for the app.
+xcrun simctl privacy "$SIM_UDID" grant location-always "$bundle_id" > /dev/null 2>&1 || true
 xcrun simctl install "$SIM_UDID" "$app" || { echo "@@SHOT the app could not be installed"; exit 1; }
-# Otherwise the location question covers the map.
-xcrun simctl privacy "$SIM_UDID" grant location "$bundle_id" || echo "@@SHOT could not grant location beforehand"
+xcrun simctl privacy "$SIM_UDID" grant location-always "$bundle_id" || echo "@@SHOT could not grant location beforehand"
+sleep 3
+python3 - "$HOME/Library/Developer/CoreSimulator/Devices/$SIM_UDID/data/Library/Caches/locationd/clients.plist" "$bundle_id" << 'PY' || true
+import plistlib, sys
+path, bundle = sys.argv[1], sys.argv[2]
+try:
+    with open(path, "rb") as f:
+        clients = plistlib.load(f)
+except Exception as e:                       # the file's place is not a promise; say so and go on
+    print(f"@@SHOT location record: not readable ({type(e).__name__})")
+    sys.exit(0)
+found = {k: v for k, v in clients.items() if bundle in k and isinstance(v, dict)}
+if not found:
+    print("@@SHOT location record: none for the app (expect the system's question over the first shot)")
+for key, value in found.items():
+    fields = {k: value[k] for k in sorted(value) if "uthoriz" in k}
+    print(f"@@SHOT location record: {key} {fields}")
+PY
 
 # The list is read on descriptor 3, so nothing started in the loop can swallow the rest of it.
 while IFS='|' read -r -u 3 name wait_s arguments || [ -n "${name:-}" ]; do
@@ -87,6 +110,8 @@ while IFS='|' read -r -u 3 name wait_s arguments || [ -n "${name:-}" ]; do
   xcrun simctl terminate "$SIM_UDID" "$bundle_id" > /dev/null 2>&1 || true
 done 3< ci/screenshots.txt
 
-xcrun simctl shutdown "$SIM_UDID" > /dev/null 2>&1 || true
+# Leave nothing behind for the unit tests, which run next on the same simulator: they get their own
+# fresh copy of the app. The simulator stays booted for them.
+xcrun simctl uninstall "$SIM_UDID" "$bundle_id" > /dev/null 2>&1 || true
 echo "@@SHOT done failures=$failures"
 [ "$failures" -eq 0 ]
