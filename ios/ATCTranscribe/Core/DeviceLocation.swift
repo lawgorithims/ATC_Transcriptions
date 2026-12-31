@@ -460,6 +460,9 @@ extension DeviceLocation {
                           horizontalAccuracyM: 5)
         f.timestamp = Date()
         f.verticalAccuracyM = 3
+        // The model flies in altitudes above sea level and knows no geoid. Taking the two as equal is off by up
+        // to 350 ft against real traffic, and exact against `Aircraft.demoTargets`, which does the same.
+        f.altitudeEllipsoidalM = f.altitudeMSLm
         f.speedAccuracyMps = 0.5
         f.courseAccuracyDeg = 2
         f.isSimulated = false          // the OS flag means "spoofed by software"; `isSimulating` is our own

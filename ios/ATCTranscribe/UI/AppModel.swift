@@ -1433,6 +1433,21 @@ final class AppModel: ObservableObject {
             syncADSB()
         }
     }
+    /// The small number beside each aircraft: how many hundreds of feet above (+) or below (-) you it is.
+    /// OFF by default: it adds text to a busy map, so the pilot asks for it.
+    @Published var trafficAltitudeTagsEnabled = (UserDefaults.standard.object(forKey: "atc.trafficAltitudeTags") as? Bool) ?? false {
+        didSet { UserDefaults.standard.set(trafficAltitudeTagsEnabled, forKey: "atc.trafficAltitudeTags") }
+    }
+    /// Your altitude in the references traffic is reported in, from the receiver the map is drawing you with.
+    /// Live fixes only: a last known altitude is no measure of where traffic is now.
+    var ownAltitudes: OwnAltitudes {
+        if let s = freshStratuxGPS { return OwnAltitudes(ellipsoidFt: s.altEllipsoidFt, pressureFt: s.altPressureFt) }
+        return liveDeviceFix.map(OwnAltitudes.init(device:)) ?? OwnAltitudes()
+    }
+    /// What the maps draw, by `Aircraft.hex`. Empty while the setting is off.
+    var trafficAltitudeTags: [String: String] {
+        trafficAltitudeTagsEnabled ? TrafficAltitude.tags(for: aircraft, own: ownAltitudes) : [:]
+    }
     @Published private(set) var aircraft: [Aircraft] = []
     @Published private(set) var aircraftUpdatedAt: Date?
     @Published private(set) var adsbStatus: ADSBStatus = .idle
