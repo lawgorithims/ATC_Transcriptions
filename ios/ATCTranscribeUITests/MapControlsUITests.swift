@@ -42,9 +42,9 @@ final class MapControlsUITests: XCTestCase {
     //     is under it, and the turn outlasts a look at another tab. Locked again, the chart goes back to north up.
     func testNorthLockAndATapOnATurnedChart() {
         let app = XCUIApplication()
-        // Framed on Boston. A launch argument for the lock would hide what the button saves, so it is set with the button.
+        // The airplane stands on the KBOS symbol. A launch argument for the lock would hide what the button saves, so it is set with the button.
         app.launchArguments += ["-atc.onboardingDismissed", "YES", "--start-tab", "map", "--chart-layer", "vfr", "--reset-widgets",
-                                "--hold-ownship", "42.3629", "-71.0064", "3500", "270", "110"]
+                                "--hold-ownship", "42.36197", "-71.0079", "3500"]
         app.launch()
         let lock = app.buttons["map-north-lock"], map = app.windows.firstMatch
         func turn() -> Int? { (lock.value as? String).flatMap { v in v == "North up" ? 0 : Int(v.filter(\.isNumber)) } }
@@ -55,13 +55,13 @@ final class MapControlsUITests: XCTestCase {
         XCTAssertEqual(turn(), 0, "a locked chart was turned: \(String(describing: lock.value))")
         snap(app, "10-locked")
 
+        // An earlier test can have left a flight plan, and then the map opens on that and not on Boston.
+        app.buttons["map-center-ownship"].tap(); sleep(3)
         lock.tap()
         XCTAssertTrue(lock.label.contains("unlocked"), "the button did not unlock: \(lock.label)")
         map.rotate(.pi / 3, withVelocity: 1.5); sleep(4)
         let turned = turn() ?? 0
         XCTAssertGreaterThan(min(turned, 360 - turned), 15, "an unlocked chart did not turn: \(String(describing: lock.value))")
-        for _ in 0..<2 { app.buttons["map-zoom-in"].tap(); sleep(1) }
-        sleep(5)
         snap(app, "11-turned")
 
         // Another tab and back.
@@ -70,10 +70,16 @@ final class MapControlsUITests: XCTestCase {
         XCTAssertEqual(Double(turn() ?? 0), Double(turned), accuracy: 2, "the turn was lost behind another tab")
         snap(app, "12-turned-after-another-tab")
 
-        // Boston is in the middle still, and 20 points off it is well within a fingertip.
-        map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 14, dy: 14)).tap()
-        let boston = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'BOS'")).firstMatch
-        XCTAssertTrue(boston.waitForExistence(timeout: 10), "a tap on a turned chart missed the airport under it")
+        // Centered again, near zoom 11, where taps on the globe used to land beside what is drawn. 20 points off the middle
+        // is within a fingertip. Only the airport itself counts: "BOSTON CLASS B" is under every place on this screen.
+        app.buttons["map-center-ownship"].tap(); sleep(4)
+        let kbos = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'KBOS'")).firstMatch
+        XCTAssertFalse(kbos.exists, "KBOS is written on the screen before the tap")
+        let engine = app.descendants(matching: .any)["map-engine-maplibre"].firstMatch
+        XCTAssertTrue(engine.exists)
+        engine.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 14, dy: 14)).tap()
+        print("TAP map \(engine.frame) window \(map.frame)")
+        XCTAssertTrue(kbos.waitForExistence(timeout: 10), "a tap on a turned chart missed the airport under it")
         snap(app, "13-tapped")
         app.terminate()
 
