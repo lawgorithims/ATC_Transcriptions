@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Practice engine</title>
+<style>
+  :root { color-scheme: light dark; --text: #111; --dim: #555; --line: #c9ced3; --card: #f4f6f8; --page: #fff; --accent: #1f5f93; --on: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --text: #f2f2f2; --dim: #b3b8bd; --line: #454a50; --card: #1d2125; --page: #111315; --accent: #7db4e6; --on: #111; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text); font: 17px/1.45 -apple-system, system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 30px; margin: 0 0 4px; }
+  h2 { font-size: 15px; color: var(--dim); margin: 0 0 8px; }
+  p { margin: 0 0 12px; }
+  ol { margin: 0 0 20px; padding-left: 24px; }
+  li { margin-bottom: 6px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-bottom: 14px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button, select { font: inherit; font-weight: 600; min-height: 56px; border-radius: 6px; border: 1px solid var(--accent); background: var(--page); color: var(--accent); cursor: pointer; }
+  select { width: 100%; padding: 0 12px; }
+  .row button { flex: 1 1 110px; }
+  button[aria-pressed="true"], #run { background: var(--accent); color: var(--on); }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+  #run { width: 100%; font-size: 20px; }
+  #tach { font-size: 56px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  input[type="range"] { width: 100%; }
+  .dim { color: var(--dim); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Practice engine</h1>
+  <p>A simulated airplane for a loudspeaker, to rehearse at home. It shows whether the microphone, the readings and the recordings
+    of Obelisk's engine test work. It does not show how well Obelisk hears a real engine.</p>
+  <ol>
+    <li>Set the volume of this computer to about half. Put the iPad about a foot from the loudspeaker.</li>
+    <li>In Obelisk, open Settings, Aircraft, Engine test, and choose PRACTICE. It is the first engine in the list below.
+      <span id="other" hidden>PRACTICE is not this one. Add an aircraft in Obelisk with these “Engine & prop” numbers, and choose that:
+      <strong id="numbers"></strong>.</span></li>
+    <li>Start the engine here. In Obelisk, do “Steady engine”, then “Mag check”. This page is the throttle, the switch and the tach. From
+      1500 RPM up, the app has to show the same as this tach. Below that it can show twice as much: that is known.</li>
+    <li>On the page Engine test, tap Recordings, then Share all, and send the file to this computer.</li>
+    <li>Then choose your own airplane there. What you did with this page does not count for it.</li>
+  </ol>
+
+  <section>
+    <h2><label for="kind">Engine</label></h2>
+    <select id="kind"></select>
+  </section>
+  <section>
+    <button id="run">Start the engine</button>
+    <p id="tach" aria-live="off" style="margin: 12px 0 0">0 RPM</p>
+    <p class="dim" id="prop" style="margin: 0"></p>
+    <h2 style="margin-top: 12px">Mag switch</h2>
+    <div class="row" id="mags"></div>
+    <h2 style="margin-top: 16px">Throttle, RPM</h2>
+    <div class="row" id="throttle"></div>
+  </section>
+  <section>
+    <h2><label for="fault">What is wrong with this engine</label></h2>
+    <select id="fault"></select>
+    <p class="dim" id="expected" style="margin: 8px 0 0"></p>
+  </section>
+  <section>
+    <h2><label for="volume">Volume of this page</label></h2>
+    <input id="volume" type="range" min="0" max="1" step="0.01" value="0.7">
+  </section>
+</main>
+
+<script id="engine">
+// The engine, without the page. It is the model that the app's tests use (ATCTranscribeTests/EngineSim.swift), at the rate of a
+// loudspeaker.
+const KINDS = [
+  { name: "4 cylinders, 2 blades", cylinders: 4, blades: 2, gear: 1, redline: 2700, runUp: 1800 },
+  { name: "4 cylinders, 3 blades", cylinders: 4, blades: 3, gear: 1, redline: 2700, runUp: 1800 },
+  { name: "6 cylinders, 2 blades", cylinders: 6, blades: 2, gear: 1, redline: 2700, runUp: 1800 },
+  { name: "6 cylinders, 3 blades", cylinders: 6, blades: 3, gear: 1, redline: 2700, runUp: 1800 },
+  { name: "8 cylinders, 3 blades", cylinders: 8, blades: 3, gear: 1, redline: 2650, runUp: 1800 },
+  { name: "Rotax 912, 3 blades", cylinders: 4, blades: 3, gear: 1 / 2.43, redline: 5800, runUp: 4000 },
+];
+// How far RPM falls on each mag, as a share of run-up RPM, and the mag on which one cylinder does not fire.
+const FAULTS = [
+  { name: "Nothing", LEFT: 0.044, RIGHT: 0.058, dead: null, expected: "The mag check should find nothing." },
+  { name: "A fouled plug on the right mag", LEFT: 0.044, RIGHT: 0.066, dead: "RIGHT", expected: "The mag check should say that the right mag is rougher. A small loudspeaker or a room with an echo can hide that." },
+  { name: "The right mag stays on (broken P-lead)", LEFT: 0, RIGHT: 0.058, dead: null, expected: "The mag check should say that there is no drop with the switch on LEFT." },
+  { name: "The right mag drops too far", LEFT: 0.044, RIGHT: 0.128, dead: null, expected: "The mag check should say that the right mag drops more than 175 RPM. It does not judge the drops of a geared engine." },
+];
+
+class PracticeEngine {
+  constructor(rate, kind, seed = 71) {
+    this.rate = rate; this.kind = kind;
+    let s = seed >>> 0;
+    this.random = () => {                                   // the same sound each time
+      s = (s + 0x6D2B79F5) >>> 0;
+      let t = Math.imul(s ^ (s >>> 15), 1 | s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    this.gauss = () => Math.sqrt(-2 * Math.log(1 - this.random())) * Math.cos(2 * Math.PI * this.random());
+    this.strength = Array.from({ length: kind.cylinders }, () => 1 + 0.04 * this.gauss());
+    this.blade = Array.from({ length: kind.blades }, () => 1 + 0.03 * this.gauss());
+    this.exhaust = this.pulse(0.02, t => Math.exp(-t / 0.001) - 0.25 * Math.exp(-t / 0.004));
+    this.prop = this.pulse(0.012, t => { const x = (t - 0.006) / 0.0011; return -x * Math.exp(-x * x / 2); });
+    this.ahead = new Float32Array(32768);                   // sound already on its way, a ring from `at`
+    this.at = 0; this.revs = 0; this.nextFire = 0; this.nextBlade = 0; this.wander = 0; this.rumble = 0;
+    this.throttle = 0.555 * kind.runUp; this.mag = "BOTH"; this.fault = FAULTS[0];
+    this.rpm = this.throttle;
+  }
+
+  /// One pulse as it arrives in the cabin: the direct sound, then 70 ms of echoes in which some tones ring and others vanish.
+  pulse(seconds, shape) {
+    const rate = this.rate, n = Math.round(0.07 * rate), source = Float64Array.from({ length: Math.round(seconds * rate) }, (_, i) => shape(i / rate));
+    const echo = Float64Array.from({ length: n }, (_, i) => Math.exp(-6.91 * i / n) * this.gauss());
+    const size = Math.sqrt(echo.reduce((a, v) => a + v * v, 0)), out = new Float32Array(source.length + n);
+    for (let i = 0; i < n; i++) {
+      const g = echo[i] / size + (i === 0 ? 0.7 : 0);
+      for (let k = 0; k < source.length; k++) out[i + k] += g * source[k];
+    }
+    return out;
+  }
+
+  get target() {
+    const share = this.throttle / this.kind.runUp;          // less throttle, less drop
+    return this.throttle - (this.mag === "BOTH" ? 0 : this.fault[this.mag] * this.kind.runUp * share);
+  }
+
+  add(pulse, start, level) {                                // between two samples when it has to be
+    const mask = this.ahead.length - 1, first = Math.floor(start), part = start - first, a = level * (1 - part), b = level * part;
+    let last = 0;
+    for (let i = 0; i < pulse.length; i++) { this.ahead[(this.at + first + i) & mask] += a * pulse[i] + b * last; last = pulse[i]; }
+  }
+
+  /// The next samples, at most 4096.
+  render(out) {
+    const step = out.length / this.rate, { cylinders, blades, gear } = this.kind;
+    this.rpm += (this.target - this.rpm) * (1 - Math.exp(-step / 0.7));
+    const keep = Math.exp(-step / 4);
+    this.wander = keep * this.wander + 4 * Math.sqrt(1 - keep * keep) * this.gauss();
+    const turned = (this.rpm + this.wander) / 60 * step, perRev = cylinders / 2, power = 0.12 + 0.35 * (this.rpm / this.kind.runUp) ** 3;
+    while (this.nextFire / perRev < this.revs + turned) {
+      const c = this.nextFire % cylinders, isDead = this.fault.dead === this.mag && c === 1;
+      this.add(this.exhaust, Math.max(0, (this.nextFire / perRev - this.revs) / turned * out.length),
+               this.strength[c] * (1 + 0.03 * this.gauss()) * power * (isDead ? 0.15 : 1));
+      this.nextFire++;
+    }
+    while (this.nextBlade / (blades * gear) < this.revs + turned) {
+      this.add(this.prop, Math.max(0, (this.nextBlade / (blades * gear) - this.revs) / turned * out.length),
+               0.55 * this.blade[this.nextBlade % blades] * (0.3 + 0.5 * power));
+      this.nextBlade++;
+    }
+    this.revs += turned;
+    const mask = this.ahead.length - 1, smooth = 1 - Math.exp(-2 * Math.PI * 180 / this.rate);
+    for (let i = 0; i < out.length; i++) {
+      this.rumble += smooth * (this.gauss() - this.rumble);
+      out[i] = 2 * (this.ahead[this.at] + 0.02 * this.rumble);
+      this.ahead[this.at] = 0;
+      this.at = (this.at + 1) & mask;
+    }
+  }
+}
+</script>
+
+<script>
+const $ = id => document.getElementById(id);
+let audio = null, gain = null, source = null, engine = null, kind = KINDS[0], fault = FAULTS[0], mag = "BOTH", throttle = 1;
+
+const round50 = v => Math.round(v / 50) * 50;
+// The same settings as in the app's list.
+const settings = () => [round50(0.37 * kind.redline), round50(0.445 * kind.redline), round50(0.555 * kind.redline), kind.runUp - 100, kind.runUp];
+
+function fill(id, all, choose) {
+  all.forEach((x, i) => $(id).add(new Option(x.name, i)));
+  $(id).onchange = () => { choose(all[$(id).value]); show(); };
+}
+
+function buttons(id, all, isOn, choose) {
+  $(id).replaceChildren(...all.map(([title, value]) => {
+    const b = document.createElement("button");
+    b.textContent = title;
+    b.setAttribute("aria-pressed", String(isOn(value)));
+    b.onclick = () => { choose(value); show(); };
+    return b;
+  }));
+}
+
+function show() {
+  const speeds = settings();
+  if (!speeds.includes(throttle)) throttle = speeds[0];
+  if (engine) Object.assign(engine, { throttle, mag, fault });
+  const gear = kind.gear === 1 ? "direct drive" : "geared 2.43";
+  $("other").hidden = kind === KINDS[0];
+  $("numbers").textContent = `${kind.cylinders} cylinders, ${kind.blades} blades, ${gear}, redline ${kind.redline}`;
+  $("run").textContent = source ? "Stop the engine" : "Start the engine";
+  $("expected").textContent = fault.expected;
+  buttons("mags", ["RIGHT", "LEFT", "BOTH"].map(m => [m, m]), m => m === mag, m => { mag = m; });
+  buttons("throttle", speeds.map((v, i) => [i === 4 ? `Run-up, ${v}` : String(v), v]), v => v === throttle, v => { throttle = v; });
+}
+
+function start() {
+  audio ??= new AudioContext({ sampleRate: 48000 });
+  audio.resume();
+  engine = new PracticeEngine(audio.sampleRate, kind);
+  engine.rpm = settings()[0];
+  gain = audio.createGain();
+  gain.gain.value = $("volume").value ** 2;
+  // Below 80 Hz a small loudspeaker only rattles.
+  const highPass = new BiquadFilterNode(audio, { type: "highpass", frequency: 80 });
+  source = audio.createScriptProcessor(4096, 0, 1);         // runs from a file on disk in every browser; an audio worklet does not
+  const playing = engine;
+  source.onaudioprocess = e => playing.render(e.outputBuffer.getChannelData(0));
+  source.connect(highPass).connect(gain).connect(audio.destination);
+}
+
+function stop() {
+  source.onaudioprocess = null;
+  source.disconnect();
+  gain.disconnect();
+  source = engine = null;
+}
+
+$("run").onclick = () => { source ? stop() : start(); show(); };
+$("volume").oninput = () => { if (gain) gain.gain.value = $("volume").value ** 2; };
+fill("kind", KINDS, k => { if (source) stop(); kind = k; });
+fill("fault", FAULTS, f => { fault = f; });
+setInterval(() => {
+  const v = engine ? engine.rpm + engine.wander : 0;
+  $("tach").textContent = `${Math.round(v / 10) * 10} RPM`;
+  $("prop").textContent = kind.gear === 1 ? "" : `${Math.round(v * kind.gear / 10) * 10} at the prop`;
+}, 250);
+show();
+</script>
+</body>
+</html>

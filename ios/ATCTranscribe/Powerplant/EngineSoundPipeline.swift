@@ -48,18 +48,18 @@ struct SampleRing {
 /// 4 kHz samples in, one assessment per 0.5 s hop out. Owns the analyzer, the monitor and the
 /// window buffer; the capture side (AVAudioEngine tap + converter to 4 kHz) only calls `feed`.
 ///
-/// CODING STANDARD: Power of Ten. `feed` handles any chunk size but analyses at most
-/// `maxHopsPerFeed` windows per call, so a stall followed by a burst cannot run unbounded work on
-/// the audio queue; skipped hops are simply not analysed.
+/// CODING STANDARD: Power of Ten. `feed` handles any chunk size but analyses one window per call, the
+/// newest: a burst after a stall cannot run unbounded work, and no window is analysed twice. Hops that
+/// came in late are skipped.
 final class EngineSoundPipeline {
-    static let maxHopsPerFeed = 2
-
     let analyzer: EngineAnalyzer
     let monitor: RoughnessMonitor
     private var ring = SampleRing(capacity: PowerplantDSP.windowLength * 2)
     private var window = [Float](repeating: 0, count: PowerplantDSP.windowLength)
     private var sinceHop = 0
-    private var clippedSinceHop = false
+    /// Samples since the last chunk with clipped sound in it, counted up to a window's length: with fewer, the
+    /// newest window still holds some of that chunk.
+    private var sinceClip = PowerplantDSP.windowLength
 
     init?(spec: PowerplantSpec, baseline: PowerplantBaseline = PowerplantBaseline()) {
         guard let a = EngineAnalyzer(spec: spec) else { return nil }
@@ -71,31 +71,34 @@ final class EngineSoundPipeline {
 
     /// Feed resampled 4 kHz audio. `clipped` = the raw input chunk hit full scale.
     /// Returns the latest window result and assessment, or nil when no hop completed.
-    func feed(_ samples: UnsafeBufferPointer<Float>, clipped: Bool, learn: Bool,
-              inGrace: Bool = false) -> (EngineWindowResult, EngineSoundAssessment)? {
+    func feed(_ samples: UnsafeBufferPointer<Float>, clipped: Bool, learn: Bool, inGrace: Bool = false,
+              search: RPMSearch = .nearLast) -> (EngineWindowResult, EngineSoundAssessment)? {
         ring.write(samples)
         sinceHop += samples.count
-        clippedSinceHop = clippedSinceHop || clipped
-        var latest: (EngineWindowResult, EngineSoundAssessment)?
-        var hops = 0
-        while sinceHop >= PowerplantDSP.hopLength && hops < EngineSoundPipeline.maxHopsPerFeed {
-            sinceHop -= PowerplantDSP.hopLength
-            hops += 1
-            guard ring.count >= PowerplantDSP.windowLength else { continue }
-            latest = analyzeNewest(learn: learn, inGrace: inGrace)
-        }
-        if sinceHop >= PowerplantDSP.hopLength { sinceHop = 0 }   // drop backlog beyond the bound
-        assert(hops <= EngineSoundPipeline.maxHopsPerFeed)
-        return latest
+        sinceClip = clipped ? 0 : min(sinceClip + samples.count, PowerplantDSP.windowLength)
+        let isClipped = sinceClip < PowerplantDSP.windowLength
+        guard sinceHop >= PowerplantDSP.hopLength else { return nil }
+        sinceHop -= PowerplantDSP.hopLength
+        if sinceHop >= PowerplantDSP.hopLength { sinceHop = 0 }
+        assert(sinceHop >= 0 && sinceHop < PowerplantDSP.hopLength)
+        guard ring.count >= PowerplantDSP.windowLength else { return nil }
+        return analyzeNewest(clipped: isClipped, learn: learn, inGrace: inGrace, search: search)
     }
 
-    private func analyzeNewest(learn: Bool, inGrace: Bool) -> (EngineWindowResult, EngineSoundAssessment)? {
+    private func analyzeNewest(clipped: Bool, learn: Bool, inGrace: Bool,
+                               search: RPMSearch) -> (EngineWindowResult, EngineSoundAssessment)? {
         let ok = window.withUnsafeMutableBufferPointer { ring.copyNewest(into: $0) }
         guard ok else { return nil }
-        let r = window.withUnsafeBufferPointer {
-            analyzer.analyze($0, previousRPM: monitor.trackingRPM, clipped: clippedSinceHop)
+        var previous = Double.nan
+        var band: ClosedRange<Double>?
+        switch search {
+        case .nearLast: previous = monitor.trackingRPM
+        case .anywhere: break
+        case .within(let range): band = range
         }
-        clippedSinceHop = false
+        let r = window.withUnsafeBufferPointer {
+            analyzer.analyze($0, previousRPM: previous, band: band, clipped: clipped)
+        }
         return (r, monitor.update(r, learn: learn, inGrace: inGrace))
     }
 
@@ -104,7 +107,7 @@ final class EngineSoundPipeline {
     func resetAudio() {
         ring.reset()
         sinceHop = 0
-        clippedSinceHop = false
+        sinceClip = PowerplantDSP.windowLength
         monitor.forgetTracking()
     }
 }

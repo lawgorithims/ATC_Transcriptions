@@ -41,6 +41,7 @@ struct AircraftSheet: View {
     @State private var rpmMinText = ""
     @State private var rpmMaxText = ""
     @State private var induction = PowerplantSpec.Induction.carbureted
+    @State private var ignition = PowerplantSpec.Ignition.magnetos
     /// Which catalogue entry filled the form, so the sheet can say where the numbers came from.
     ///
     /// DELIBERATELY NOT CLEARED ON EDIT. Editing one field does not change the provenance of the
@@ -195,7 +196,7 @@ struct AircraftSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }.disabled(!hasInput || callsignTaken)
+                    Button("Save") { save() }.disabled(!hasInput || callsignTaken || isPowerplantWrong)
                         .accessibilityIdentifier("aircraft-save")
                 }
             }
@@ -251,6 +252,7 @@ struct AircraftSheet: View {
         rpmMinText = String(pp.rpmMin)
         rpmMaxText = String(pp.rpmMax)
         induction = pp.induction
+        ignition = pp.ignition
     }
 
     /// The form's engine description, or nil when it is switched off or out of range. Out of range
@@ -259,14 +261,17 @@ struct AircraftSheet: View {
     private func powerplantFromForm() -> PowerplantSpec? {
         guard describesPowerplant else { return nil }
         let defaults = PowerplantSpec()
-        let ratio = Double(gearRatioText.replacingOccurrences(of: ",", with: ".")) ?? 1.0
+        guard let ratio = PowerplantSpec.gearRatio(from: gearRatioText) else { return nil }
         let spec = PowerplantSpec(engineCount: engineCount, cylinders: cylinders, propBlades: propBlades,
                                   gearRatio: ratio,
                                   rpmMin: Int(rpmMinText.filter(\.isNumber)) ?? defaults.rpmMin,
                                   rpmMax: Int(rpmMaxText.filter(\.isNumber)) ?? defaults.rpmMax,
-                                  induction: induction)
+                                  induction: induction, ignition: ignition)
         return spec.isValid ? spec : nil
     }
+
+    /// The engine card is there and switched on, and one of its numbers cannot be right.
+    private var isPowerplantWrong: Bool { Features.engineListener && describesPowerplant && powerplantFromForm() == nil }
 
     /// With the card hidden, a stored description passes through untouched: a form the pilot cannot
     /// see must not be able to drop it.
@@ -370,23 +375,40 @@ struct AircraftSheet: View {
                     segmented("Cylinders", $cylinders, PowerplantSpec.allowedCylinders, "aircraft-cylinders")
                     segmented("Prop blades", $propBlades, Array(PowerplantSpec.bladeRange), "aircraft-prop-blades")
                     labeled("Gear ratio", "prop ÷ crank RPM — blank = direct drive", $gearRatioText,
-                            keyboard: .decimalPad)
-                    labeled("Idle RPM", "e.g. 600", $rpmMinText, keyboard: .numberPad)
-                    labeled("Redline RPM", "e.g. 2700", $rpmMaxText, keyboard: .numberPad)
-                    Picker(selection: $induction) {
-                        ForEach(PowerplantSpec.Induction.allCases) { Text($0.title).tag($0) }
-                    } label: {
-                        Text("Induction").font(.dsLabel).foregroundStyle(p.text)
+                            keyboard: .numbersAndPunctuation)
+                    labeled("Idle, crank RPM", "e.g. 600", $rpmMinText, keyboard: .numberPad)
+                    labeled("Redline, crank RPM", "e.g. 2700", $rpmMaxText, keyboard: .numberPad)
+                    named("Ignition") {
+                        Picker("Ignition", selection: $ignition) {
+                            ForEach(PowerplantSpec.Ignition.allCases) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.menu)         // three segments with these names do not fit a phone
+                        .tint(p.accent)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("aircraft-ignition")
                     }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("aircraft-induction")
+                    if Features.engineInFlightListening {        // nothing reads it on the ground
+                        named("Induction") {
+                            Picker("Induction", selection: $induction) {
+                                ForEach(PowerplantSpec.Induction.allCases) { Text($0.title).tag($0) }
+                            }
+                            .pickerStyle(.segmented)
+                            .accessibilityIdentifier("aircraft-induction")
+                        }
+                    }
                 }
-                Text(describesPowerplant && powerplantFromForm() == nil
-                     ? "These numbers are out of range, so the listener stays off for this aircraft. "
-                       + "Gear ratio is 0.35–1.0 (blank for direct drive); idle must be below redline."
-                     : "The listener uses cylinder and blade counts to tell the engine's normal tones "
-                       + "from the ones a rough-running cylinder adds. Gear ratio matters only for "
-                       + "geared engines such as the GTSIO-520 (0.667) or Rotax 912 (0.412).")
+                if isPowerplantWrong {
+                    Text("One of these numbers cannot be right, so this cannot be saved. The gear ratio is 0.35 to 1.0, or empty for direct "
+                         + "drive. RPM is 300 to 6,000, and idle is below redline.")
+                        .font(.body).foregroundStyle(p.warn).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("aircraft-powerplant-wrong")
+                }
+                Text("The listener uses cylinder and blade counts to tell the engine's normal tones "
+                       + "from the ones a rough-running cylinder adds. Gear ratio matters only for geared "
+                       + "engines, such as the GTSIO-520 (0.667) or the Rotax 912 (0.412 with 100 hp, most often 0.44 "
+                       + "with 80 hp: check your manual). Their RPM here is the crankshaft's, even if your "
+                       + "tachometer shows the prop's. With electronic ignition the mag check shows the RPM drops "
+                       + "and does not judge them.")
                     .font(.dsLabelS).foregroundStyle(p.textDim)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -395,13 +417,23 @@ struct AircraftSheet: View {
 
     private func segmented(_ label: String, _ value: Binding<Int>, _ options: [Int],
                            _ identifier: String) -> some View {
-        Picker(selection: value) {
-            ForEach(options, id: \.self) { Text(String($0)).tag($0) }
-        } label: {
-            Text(label).font(.dsLabel).foregroundStyle(model.palette.text)
+        named(label) {
+            Picker(label, selection: value) {
+                ForEach(options, id: \.self) { Text(String($0)).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier(identifier)
         }
-        .pickerStyle(.segmented)
-        .accessibilityIdentifier(identifier)
+    }
+
+    /// A segmented picker does not draw its own label, and three rows of bare numbers say nothing.
+    private func named(_ label: String, @ViewBuilder _ picker: () -> some View) -> some View {
+        HStack(spacing: 10) {
+            Text(label).font(.dsLabel).foregroundStyle(model.palette.textDim)
+                .frame(width: 84, alignment: .leading)
+                .accessibilityHidden(true)      // the picker says it
+            picker()
+        }
     }
 
     /// What changes when the pilot picks a water configuration. Says what the app will DO, not

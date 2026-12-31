@@ -278,8 +278,8 @@ struct AssistantView: View {
     }
 }
 
-/// "BETA" in a small capsule, beside the Ask title and the answer.
-private struct BetaBadge: View {
+/// "BETA" in a small capsule: beside the Ask title and its answers, and on the engine sound card.
+struct BetaBadge: View {
     let palette: Palette
     var body: some View {
         Text("BETA").font(.dsLabelSBold).lineLimit(1).fixedSize().foregroundStyle(palette.warn)

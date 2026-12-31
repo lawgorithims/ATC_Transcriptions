@@ -18,6 +18,11 @@ final class EngineCaptureBuffer {
     private var pending = 0
     private var clipped = false
     private var overflow = false
+    private var hasSound = false
+    private var written = 0
+    /// How many samples had been written, since the app started, when the listener last took sound or dropped it. With
+    /// this in its log, a recording gives the listener the same sound on each tick again. Only the listener reads it.
+    private(set) var passed = 0
 
     init(capacity: Int = EngineCaptureBuffer.defaultCapacity) {
         precondition(capacity >= PowerplantDSP.hopLength, "buffer must hold at least one hop")
@@ -31,27 +36,39 @@ final class EngineCaptureBuffer {
         guard samples.count > 0 else { return }
         lock.lock()
         ring.write(samples)
+        written += samples.count
         pending += samples.count
         if pending > capacity { pending = capacity; overflow = true }
         clipped = clipped || hit
+        hasSound = hasSound || samples.contains { $0 != 0 }         // the first sample decides, as a rule
         assert(pending >= 0 && pending <= capacity)
+        lock.unlock()
+    }
+
+    /// Audio thread. So much sound is missing before the next block that the two must not be analyzed as one.
+    func noteHole() {
+        lock.lock()
+        overflow = true
         lock.unlock()
     }
 
     /// Listener tick. Copies up to `dst.count` of the newest unread samples to the front of `dst`,
     /// oldest first, and clears the pending count and flags. Returns how many were copied, whether
-    /// any clipped, and whether samples were lost since the last drain.
-    func drain(into dst: UnsafeMutableBufferPointer<Float>) -> (count: Int, clipped: Bool, overflowed: Bool) {
+    /// any clipped, whether samples were lost since the last drain, and whether all were exactly zero: a microphone
+    /// always hisses, so one that brings zeros is off.
+    func drain(into dst: UnsafeMutableBufferPointer<Float>) -> (count: Int, clipped: Bool, overflowed: Bool, silent: Bool) {
         lock.lock()
         let n = min(pending, dst.count)
         var ok = true
         if n > 0, let base = dst.baseAddress {
             ok = ring.copyNewest(into: UnsafeMutableBufferPointer(start: base, count: n))
         }
-        let result = (count: ok ? n : 0, clipped: clipped, overflowed: overflow || n < pending)
+        let result = (count: ok ? n : 0, clipped: clipped, overflowed: overflow || n < pending, silent: !hasSound)
+        passed = written
         pending = 0
         clipped = false
         overflow = false
+        hasSound = false
         lock.unlock()
         assert(result.count >= 0 && result.count <= dst.count)
         return result
@@ -61,9 +78,11 @@ final class EngineCaptureBuffer {
     func reset() {
         lock.lock()
         ring.reset()
+        passed = written
         pending = 0
         clipped = false
         overflow = false
+        hasSound = false
         assert(ring.count == 0)
         lock.unlock()
     }

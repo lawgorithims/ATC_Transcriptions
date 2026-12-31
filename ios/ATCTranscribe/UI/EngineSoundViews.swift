@@ -17,7 +17,7 @@ struct EngineSoundBanner: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Engine sound differs from its baseline")
                         .font(.dsLabelBold).foregroundStyle(p.text)
-                    Text("Near \(MagCheckSheet.rpm(a.rpm)) RPM. Check your engine instruments.")
+                    Text("Near \(MagCheckWords.rpm(a.rpm)) RPM. Check your engine instruments.")
                         .font(.dsLabelS).foregroundStyle(p.textDim)
                 }
                 Spacer(minLength: 4)
@@ -37,13 +37,14 @@ struct EngineSoundBanner: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("engine-sound-banner")
             .onAppear { Haptics.impact(.rigid) }
-            .sheet(item: $showing) { a in EngineSoundSheet(aircraft: a).environmentObject(model) }
+            .fullScreenCover(item: $showing) { a in EngineSoundSheet(aircraft: a).environmentObject(model) }
         }
     }
 }
 
-/// The hangar's engine-sound card: the in-flight switch, its state, and a mag check per aircraft
-/// that has engine details. Absent from a build without the engine-listener gate.
+/// The hangar's engine-sound card: a mag check and the sound screen per aircraft that has engine
+/// details, the in-flight switch in a build that listens in flight, and the way to the test runs in a
+/// test build. Absent from a build without the engine-listener gate.
 struct EngineSoundHangarCard: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var listener = EngineListener.shared
@@ -56,26 +57,33 @@ struct EngineSoundHangarCard: View {
         let described = model.aircraftProfiles.filter { $0.powerplant?.isValid == true }
         Card(title: "Engine sound") {
             VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    BetaBadge(palette: p)
+                    Text("A second opinion on the mag check. Your tach and your POH decide.")
+                        .font(.dsLabel).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
+                }
                 if described.isEmpty {
-                    Text("Add \"Engine & prop\" details to an aircraft to use the run-up mag check "
-                         + "and in-flight listening.")
+                    Text("Add \"Engine & prop\" details to an aircraft to check its mags by ear.")
                         .font(.dsLabelS).foregroundStyle(p.textDim)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Toggle("Listen in flight", isOn: $listener.inFlightEnabled)
-                        .font(.callout).tint(p.accent)
-                        .accessibilityIdentifier("engine-sound-inflight")
-                    Text(inFlightLine)
+                    if Features.engineInFlightListening {
+                        Toggle("Listen in flight", isOn: $listener.inFlightEnabled)
+                            .font(.callout).tint(p.accent)
+                            .accessibilityIdentifier("engine-sound-inflight")
+                    }
+                    Text(Features.engineInFlightListening ? inFlightLine : Self.micLine)
                         .font(.dsLabelS).foregroundStyle(p.textDim)
                         .fixedSize(horizontal: false, vertical: true)
                     ForEach(described) { a in aircraftRow(a, p) }
                 }
+                if Features.engineRecorder { testLink(p) }
             }
         }
-        .sheet(item: $checking) { a in
+        .fullScreenCover(item: $checking) { a in
             MagCheckSheet(aircraft: a).environmentObject(model)
         }
-        .background(EmptyView().sheet(item: $watching) { a in
+        .background(EmptyView().fullScreenCover(item: $watching) { a in
             EngineSoundSheet(aircraft: a).environmentObject(model)
         })
         .confirmationDialog("Forget the learned engine sound?", isPresented: Binding(
@@ -88,6 +96,27 @@ struct EngineSoundHangarCard: View {
             Text("Do this after engine work, a new prop, or a new place for the device in the cockpit. "
                  + "It takes about three flights to learn again.")
         }
+    }
+
+    private static let micLine = "The microphone is on only while one of these screens is open. "
+        + (Features.engineRecorder ? "Nothing is sent, and only the runs under Engine test are recorded."
+           : "Nothing is recorded or sent.")
+
+    private func testLink(_ p: Palette) -> some View {
+        NavigationLink { EngineTestView().environmentObject(model) } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Engine test").font(.callout.weight(.semibold)).foregroundStyle(p.accent)
+                    Text("Help to make this better: recorded runs at your airplane, step by step.").font(.dsLabel).foregroundStyle(p.text)
+                }
+                .multilineTextAlignment(.leading)
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(p.accent)
+            }
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plainHaptic)
+        .accessibilityIdentifier("engine-test-open")
     }
 
     private var inFlightLine: String {
@@ -106,25 +135,28 @@ struct EngineSoundHangarCard: View {
             Text(a.callsign.isEmpty ? a.type : a.callsign)
                 .font(.callout.weight(.semibold).monospaced()).foregroundStyle(p.text)
             Spacer(minLength: 4)
-            Menu {
-                Button("Forget learned sound…") { relearning = a }
-            } label: {
-                Image(systemName: "ellipsis.circle").foregroundStyle(p.textDim)
+            if Features.engineInFlightListening {
+                Menu {
+                    Button("Forget learned sound…") { relearning = a }
+                } label: {
+                    Image(systemName: "ellipsis.circle").foregroundStyle(p.textDim)
+                }
             }
-            Button("Sound") {
-                Haptics.impact(.light)
-                watching = a
-            }
-            .font(.dsLabelBold).foregroundStyle(p.accent)
-            .buttonStyle(.plainHaptic)
-            .accessibilityIdentifier("engine-sound-open")
-            Button("Mag check") {
-                Haptics.impact(.light)
-                checking = a
-            }
-            .font(.dsLabelBold).foregroundStyle(p.accent)
-            .buttonStyle(.plainHaptic)
-            .accessibilityIdentifier("engine-sound-magcheck")
+            openButton("Sound", "engine-sound-open", p) { watching = a }
+            openButton("Mag check", "engine-sound-magcheck", p) { checking = a }
         }
+    }
+
+    /// Tall enough to hit in a shaking cockpit.
+    private func openButton(_ title: String, _ id: String, _ p: Palette, open: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.impact(.light)
+            open()
+        } label: {
+            Text(title).font(.dsLabelBold).foregroundStyle(p.accent)
+                .padding(.horizontal, 6).frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plainHaptic)
+        .accessibilityIdentifier(id)
     }
 }

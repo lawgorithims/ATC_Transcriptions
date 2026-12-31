@@ -48,17 +48,18 @@ enum Features {
     static let transcription = false
     #endif
 
-    /// Whether the engine-sound listener (mag-check assist and in-flight roughness advisory) is built in.
+    /// Whether the engine-sound listener (the run-up mag check and the engine-sound screen) is built in.
+    /// Listening in flight has its own switch, `engineInFlightListening`.
     ///
     /// # Why it has its OWN gate rather than riding on `transcription`
     ///
-    /// It needs exactly the same two Info.plist entries — the microphone purpose string and the
-    /// `audio` background mode — and for exactly the same reason they cannot be a runtime flag (see
-    /// above). But it is a different product decision: shipping it must not ship ATC transcription,
-    /// its model downloads and its UI, and the permission dialog must describe listening to the
-    /// engine, not transcribing radio. So the microphone purpose string is required when EITHER gate
-    /// is on (`microphoneCompiledIn`). The `audio` background mode is NOT: the listener stops when the
-    /// app leaves the screen (battery), so only transcription needs it (`backgroundAudioCompiledIn`).
+    /// It needs a microphone purpose string in the Info.plist too, and for exactly the same reason it
+    /// cannot be a runtime flag (see above). But it is a different product decision: shipping it must
+    /// not ship ATC transcription, its model downloads and its UI, and the permission dialog must
+    /// describe listening to the engine, not transcribing radio. So the microphone purpose string is
+    /// required when EITHER gate is on (`microphoneCompiledIn`). The `audio` background mode is NOT: the
+    /// listener stops when the app leaves the screen (battery), so only transcription needs it
+    /// (`backgroundAudioCompiledIn`).
     /// `TranscriptionGateTests` asserts both rules.
     ///
     /// Same polarity: absent by default, named for what it enables.
@@ -66,6 +67,32 @@ enum Features {
     static let engineListener = true
     #else
     static let engineListener = false
+    #endif
+
+    /// Whether a build with the engine listener also listens in flight: learns how this engine normally
+    /// sounds and shows an advisory when it differs. Off means nothing is learned, judged or alerted,
+    /// whatever screen is open, and no screen offers it.
+    ///
+    /// Off because it is not good enough yet. In simulated flights (2026-12-29) it raised a false alert
+    /// on 33% to 92% of an airplane's first flights, depending on the cabin, and missed most dead
+    /// cylinders. The code and its tests stay. Turn it on once it has been tuned on real recordings.
+    ///
+    /// A plain constant, not a compilation condition: it adds no Info.plist key, so there is nothing
+    /// for it to disagree with. When it changes, change the microphone purpose string in `project.yml`
+    /// to match what the build does.
+    static let engineInFlightListening = false
+
+    /// Whether the pilot can also record what the engine listener hears, with a log of what it made of it
+    /// (`EngineRecording`), and has the test runs (`EngineTestView`). For a TestFlight build
+    /// (`ios/engine-test.yml`) and not for the App Store: the recordings are there to set the listener's limits on
+    /// real engines. Needs the listener. Only the test runs are recorded (`EngineRecorder.isOn`).
+    ///
+    /// Compile-time, because the microphone purpose string has to say so: the one for a build that cannot record
+    /// promises that nothing is recorded. `TranscriptionGateTests` asserts that they agree.
+    #if OBELISK_ENGINE_RECORDER
+    static let engineRecorder = engineListener
+    #else
+    static let engineRecorder = false
     #endif
 
     /// Whether any compiled-in feature may open the microphone. The Info.plist must declare

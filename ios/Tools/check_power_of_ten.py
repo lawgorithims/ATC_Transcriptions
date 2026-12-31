@@ -5,9 +5,10 @@
 SwiftLint is not installed in this project and Xcode cannot apply warnings-as-errors to one folder
 of a Swift target, so the mechanical rules are checked here instead:
 
-  rule 1  no direct recursion (a function calling itself by name)
-  rule 3  no allocating calls (.append / .map / .filter / .sorted / .reduce / .joined / string
-          interpolation in non-assert code) unless the line carries `// p10: alloc-ok <why>`
+  rule 1  no direct recursion (a function calling itself by name, with or without `self.`)
+  rule 3  no allocating calls (.append / .insert / .map / .compactMap / .flatMap / .filter / .sorted /
+          .reduce / .joined / Array( / string interpolation, except in a check's message) unless the
+          line carries `// p10: alloc-ok <why>`
   rule 4  function bodies <= 60 lines
   rule 5  reported: checks (assert / precondition / guard) per function; average must be >= 2 over
           functions longer than 5 lines
@@ -27,7 +28,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent / "ATCTranscribe" / "Power
 MAX_BODY = 60
 FUNC_RE = re.compile(r"^\s*(?:@\w+\s+)*(?:(?:private|fileprivate|internal|public|static|final|override|mutating|class)\s+)*"
                      r"(func\s+(\w+)|init\??)\b")
-ALLOC_RE = re.compile(r"\.append\(|\.map\s*[{(]|\.filter\s*[{(]|\.sorted\(|\.reduce\(|\.joined\(")
+ALLOC_RE = re.compile(r"\.append\(|\.insert\(|\.(?:compactMap|flatMap|map|filter|sorted)\s*[{(]|\.reduce\(|\.joined\(|\bArray\(")
+TEXT_RE = re.compile(r"\\\(")          # "\(value)": builds a String
 CHECK_RE = re.compile(r"\b(assert|precondition|guard)\b")
 BANNED = [(re.compile(r"^\s*#if\b"), "rule 8: #if"), (re.compile(r"@escaping"), "rule 9: @escaping"),
           (re.compile(r"Unsafe\w*Pointer<\s*Unsafe"), "rule 9: pointer to pointer"),
@@ -40,22 +42,29 @@ def strip_comment(line: str) -> str:
 
 
 def functions(lines):
-    """Yield (name, start_index, end_index) for each func/init, by brace matching."""
+    """Yield (name, start_index, end_index) for each func/init, by brace matching.
+
+    A protocol requirement has no body: its declaration ends, parentheses closed, with no "{".
+    """
     i = 0
     while i < len(lines):
         m = FUNC_RE.match(strip_comment(lines[i]))
         if not m:
             i += 1
             continue
-        depth, started, j = 0, False, i
+        depth, parens, started, j = 0, 0, False, i
         while j < len(lines):
             code = strip_comment(lines[j])
             depth += code.count("{") - code.count("}")
+            parens += code.count("(") - code.count(")")
             started = started or "{" in code
             if started and depth <= 0:
+                yield (m.group(2) or "init"), i, j
+                break
+            following = strip_comment(lines[j + 1]).strip() if j + 1 < len(lines) else ""
+            if not started and parens <= 0 and not following.startswith(("{", "->", "where", "throws", "async")):
                 break
             j += 1
-        yield (m.group(2) or "init"), i, j
         i += 1
 
 
@@ -65,14 +74,16 @@ def check_file(path: pathlib.Path, errors: list, stats: list):
         for rx, why in BANNED:
             if rx.search(strip_comment(line)):
                 errors.append(f"{path.name}:{n}: {why}")
-        if ALLOC_RE.search(strip_comment(line)) and "p10: alloc-ok" not in line:
+        code = strip_comment(line)
+        if (ALLOC_RE.search(code) or (TEXT_RE.search(code) and not CHECK_RE.search(code))) and "p10: alloc-ok" not in line:
             errors.append(f"{path.name}:{n}: rule 3: allocating call (mark `// p10: alloc-ok <why>` if off the hot path)")
     for name, a, b in functions(lines):
         body = b - a - 1
         if body > MAX_BODY:
             errors.append(f"{path.name}:{a + 1}: rule 4: {name} body is {body} lines (> {MAX_BODY})")
-        code = [strip_comment(x) for x in lines[a + 1:b]]
-        if name != "init" and any(re.search(rf"(?<![.\w]){name}\(", c) for c in code):
+        # A one-line function has its body on the line of its name, after the first "{".
+        code = [strip_comment(x) for x in lines[a + 1:b]] or [strip_comment(lines[a]).split("{", 1)[-1]]
+        if name != "init" and any(re.search(rf"(?:(?<![.\w])|\bself\.){name}\(", c) for c in code):
             errors.append(f"{path.name}:{a + 1}: rule 1: {name} appears to call itself")
         if body > 5:
             stats.append((path.name, name, sum(len(CHECK_RE.findall(c)) for c in code)))

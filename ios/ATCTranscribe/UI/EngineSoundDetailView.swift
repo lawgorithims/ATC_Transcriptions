@@ -3,9 +3,11 @@ import SwiftUI
 /// The engine-sound screen: what the listener hears, and why it says what it says. Three parts,
 /// top to bottom, from conclusion to raw evidence:
 ///  1. **Verdict and evidence.** Each condition the detector needs, ticked or flagged, with numbers.
-///     "Not judging" is shown with its reason, so silence is never mistaken for "engine fine".
-///  2. **Order comb.** Every half-order line against this engine's own normal range. A cylinder not
-///     doing its share shows as between-firing bars climbing out of their boxes.
+///     "Not judging" is shown with its reason, and so is a microphone that is off, so silence is never
+///     mistaken for "engine fine".
+///  2. **Order comb.** Every half-order line, against this engine's own normal range once that has been
+///     learned (in flight, so only where `Features.engineInFlightListening` is on). A cylinder not doing
+///     its share shows as between-firing bars climbing.
 ///  3. **Spectrum and waterfall.** The sound as heard, in Hz, with the engine's lines marked, and
 ///     the last 30 seconds of it.
 ///
@@ -21,46 +23,56 @@ struct EngineSoundDetailContent: View {
         let f = listener.display
         ScrollView {
             VStack(spacing: 16) {
-                Card(title: "Verdict") { EngineEvidenceView(listener: listener, frame: f, palette: p) }
+                if !Features.engineInFlightListening { EngineGroundNote(onTheGround: nil) }
+                Card(title: Features.engineInFlightListening ? "Verdict" : "Engine") {
+                    EngineEvidenceView(listener: listener, frame: f, gearRatio: aircraft.powerplant?.gearRatio ?? 1, palette: p)
+                }
                 Card(title: "Engine orders") {
                     VStack(alignment: .leading, spacing: 8) {
                         OrderCombView(frame: f, palette: p, revision: listener.displayRevision)
-                            .frame(height: 190)
+                            .frame(height: EngineType.isLarge ? 260 : 190)
                         OrderCombLegend(palette: p, hasBand: f.normalHighDB.isFinite)
                         Text(Self.combCaption(f))
-                            .font(.dsLabelS).foregroundStyle(p.textDim)
+                            .font(EngineType.small).foregroundStyle(p.textDim)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Card(title: "What the microphone hears") {
                     VStack(alignment: .leading, spacing: 6) {
                         LiveSpectrumView(frame: f, palette: p, revision: listener.displayRevision)
-                            .frame(height: 130)
+                            .frame(height: EngineType.isLarge ? 180 : 130)
                         WaterfallView(frame: f, palette: p, revision: listener.displayRevision)
-                            .frame(height: 110)
+                            .frame(height: EngineType.isLarge ? 150 : 110)
                         Text("Top: the last 2 seconds, 25 to 1,000 Hz. Ticks mark where this engine's "
                              + "tones should be at the measured RPM. Bottom: the last 30 seconds, newest at the top.")
-                            .font(.dsLabelS).foregroundStyle(p.textDim)
+                            .font(EngineType.small).foregroundStyle(p.textDim)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
             .padding(16)
         }
+        .accessibilityIdentifier("engine-sound-detail")         // here, or it takes the place of the bar's own
         .background(p.bg)
+        .safeAreaInset(edge: .bottom, spacing: 0) { EngineRecordingBar() }
+        // iOS plays no alert sound while the microphone is open.
+        .safeAreaInset(edge: .bottom, spacing: 0) { ConvectiveAlertStrip().dynamicTypeSize(...DynamicTypeSize.accessibility1) }
         .navigationTitle("Engine sound · \(aircraft.callsign.isEmpty ? aircraft.type : aircraft.callsign)")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { listener.beginWatching(aircraft) }
         .onDisappear { listener.endWatching() }
-        .accessibilityIdentifier("engine-sound-detail")
     }
 
     static func combCaption(_ f: EngineDisplayFrame) -> String {
         guard f.hasLock else { return "Waiting for the engine's tones. The comb fills once the RPM is found." }
-        let base = "Gray bars are the firing and prop tones every engine makes. Green bars sit between "
+        let base = "Gray bars are the firing and prop tones every engine makes. Colored bars sit between "
             + "them, where a healthy engine is quiet, each measured against the firing tones on either "
             + "side so a cabin resonance does not tip the comparison."
         guard f.normalHighDB.isFinite else {
+            guard Features.engineInFlightListening else {
+                return base + " A cylinder that does not fire lifts them, but so do wind and cabin noise: high bars do "
+                    + "not prove a fault, and low bars do not prove that the engine is healthy."
+            }
             return base + " The normal strip appears once this engine's normal has been learned in flight "
                 + "near this RPM (\(f.baselineWindows) of \(PowerplantBaseline.minWindows) windows)."
         }
@@ -82,6 +94,8 @@ struct EngineSoundSheet: View {
         }
         .tint(model.palette.accent)
         .preferredColorScheme(model.theme.colorScheme)
+        .onAppear { model.isEngineScreenOpen = true }
+        .onDisappear { model.isEngineScreenOpen = false }
     }
 }
 
@@ -142,7 +156,7 @@ struct OrderCombView: View {
         }
         guard frame.betweenLevelDB.isFinite else { return }
         let yy = y(frame.betweenLevelDB, plot)
-        let c = flagged ? palette.warn : palette.good
+        let c = Self.betweenColor(palette, flagged: flagged)
         ctx.stroke(Path { $0.move(to: CGPoint(x: plot.minX, y: yy)); $0.addLine(to: CGPoint(x: plot.maxX, y: yy)) },
                    with: .color(c), lineWidth: 1.5)
     }
@@ -173,13 +187,23 @@ struct OrderCombView: View {
         switch kind {
         case .firing: return palette.textDim
         case .prop: return palette.textDim.opacity(0.6)
-        case .between: return flagged ? palette.warn : palette.good
+        case .between: return Self.betweenColor(palette, flagged: flagged)
         }
+    }
+
+    /// Green says "normal", so only a build that has learned what normal is may use it.
+    static func betweenColor(_ p: Palette, flagged: Bool = false) -> Color {
+        flagged ? p.warn : (Features.engineInFlightListening ? p.good : p.accent)
     }
 
     private var accessibilitySummary: String {
         guard frame.hasLock else { return "Engine orders: waiting for the engine's tones." }
-        guard frame.horDeltaDB.isFinite else { return "Engine orders: normal range still being learned." }
+        guard frame.horDeltaDB.isFinite else {
+            guard Features.engineInFlightListening else {
+                return String(format: "Engine orders: between-firing tones %+.0f dB against the firing tones.", frame.horDB)
+            }
+            return "Engine orders: normal range still being learned."
+        }
         return String(format: "Engine orders: between-firing tones %+.0f dB from this engine's normal.", frame.horDeltaDB)
     }
 }
@@ -192,11 +216,11 @@ struct OrderCombLegend: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
                 swatch(palette.textDim, "Firing and prop")
-                swatch(palette.good, "Between firing")
+                swatch(OrderCombView.betweenColor(palette), "Between firing")
                 if hasBand { swatch(palette.warn, "Well above normal") }
             }
             HStack(spacing: 12) {
-                line(palette.good, dashed: false, "Between-firing average now")
+                line(OrderCombView.betweenColor(palette), dashed: false, "Between-firing average now")
                 if hasBand {
                     HStack(spacing: 4) {
                         Rectangle().fill(palette.textDim.opacity(0.18))
@@ -269,7 +293,7 @@ struct LiveSpectrumView: View {
     private func axis(_ ctx: GraphicsContext, _ plot: CGRect) {
         ctx.stroke(Path { $0.move(to: CGPoint(x: plot.minX, y: plot.maxY)); $0.addLine(to: CGPoint(x: plot.maxX, y: plot.maxY)) },
                    with: .color(palette.border), lineWidth: 0.5)
-        for hz in stride(from: 100.0, through: 1000.0, by: 100.0) {
+        for hz in stride(from: 100.0, through: 1000.0, by: 100.0) where hz != 900 {      // it runs into "1 kHz" on a phone
             let xx = Self.x(hz, plot)
             ctx.draw(Text(hz == 1000 ? "1 kHz" : "\(Int(hz))").font(.system(size: 9)).foregroundColor(palette.textDim),
                      at: CGPoint(x: xx, y: plot.maxY + 8), anchor: hz == 1000 ? .trailing : .center)
@@ -277,7 +301,7 @@ struct LiveSpectrumView: View {
     }
 
     /// Where the engine's lines should be at the measured RPM: firing in gray, between-firing in the
-    /// comb's colour. A tick with no peak under it is a line that is not there.
+    /// comb's color. A tick with no peak under it is a line that is not there.
     private func markers(_ ctx: GraphicsContext, _ plot: CGRect) {
         guard frame.hasLock else { return }
         let e = frame.rpm / 60
@@ -286,7 +310,7 @@ struct LiveSpectrumView: View {
             guard hz >= PowerplantDSP.fMin, hz <= PowerplantDSP.fMax else { continue }
             let kind = frame.kinds[i]
             let hot = kind == .between && frame.zHOR.isFinite && frame.zHOR > RoughnessMonitor.zAlert
-            let c = kind == .between ? (hot ? palette.warn : palette.good) : palette.textDim
+            let c = kind == .between ? OrderCombView.betweenColor(palette, flagged: hot) : palette.textDim
             let xx = Self.x(hz, plot)
             ctx.stroke(Path { $0.move(to: CGPoint(x: xx, y: 0)); $0.addLine(to: CGPoint(x: xx, y: 8)) },
                        with: .color(c), lineWidth: kind == .between ? 1.5 : 1)

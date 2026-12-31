@@ -1,32 +1,79 @@
 import Foundation
 
-/// Run-up magneto check, measured by ear. The pilot taps BOTH, L, R as they switch; the listener
-/// collects RPM and half-order ratio for each position and compares them against the limits the
-/// pilot's POH gives (defaults are Lycoming SI 1132B: 175 RPM max drop, 50 RPM max difference).
+/// Run-up magneto check, measured by ear. The pilot sets run-up RPM and goes through the switch as the
+/// checklists do: BOTH, one mag, back to BOTH, the other mag, and back to BOTH. Each is tapped on the screen and
+/// held until it is read. Each mag's RPM and tones are compared with the BOTH read right before it.
 ///
-/// This is the cleanest use of the listener: on the ground, at a fixed RPM, with the pilot watching
-/// the tach. It needs no flight baseline, because BOTH is the baseline.
+/// This is the cleanest use of the listener: on the ground, at a known power setting, with the pilot
+/// watching the tach. It needs no flight baseline, because BOTH is the baseline.
 ///
-/// CODING STANDARD: Power of Ten. Each position keeps at most `maxSamples` windows in a
-/// preallocated buffer (60 s at 2 windows/s); extra windows are ignored, not appended.
+/// The listener hears the engine. It does not see the switch or the throttle, and the tap and the switch never
+/// move together. So:
+///  1. **A reading** is `steadyWindows` windows, all of them sound from after the tap, whose RPM agrees within
+///     `steadySpanRPM`. Windows whose RPM cannot be trusted are skipped.
+///  2. **Each mag is read between two BOTHs that agree.** The drop is measured from the one before, so a mag cannot be
+///     selected without it: against an older BOTH, a throttle that creeps or was set again looks like a drop, and
+///     hides a mag that stays live. The one after shows a throttle that moved and stayed there.
+///  3. **A mag that still shows BOTH's RPM** usually means that the switch has not been turned yet. It is
+///     believed after `doubtWindows` more, so a mag that stays live is still reported, with the average of all
+///     that was heard: in gusts it looks like a small drop for seconds at a time. If RPM falls before
+///     that, either the switch was turned late, or it has left a live mag for the other one, whose drop would
+///     hide the live one. If RPM falls and comes back, or the engine goes quiet and comes back (`silentDB`), the switch left
+///     too early, or the engine quit. Neither is believed: the
+///     pilot taps the mag again, which says that the switch is on it now. A mag tapped straight from the other
+///     one, before that was read, waits `doubtWindows` more too: the drop may still be the other one's. Tapping
+///     it twice does not change that.
+///  4. **Two BOTHs agree** when the second is at most `nearBothRPM` above the first, and below it by no more than that and
+///     half of the mag's drop. If it is still not after `strangeWindows` more, the switch is on the mag or the throttle
+///     moved, and the screen says so. From then on the mag has to be read again, even if RPM comes back: its drop may have
+///     been the throttle. A second tap on BOTH takes the new RPM as BOTH.
+///  5. **A mag is final** `refineWindows` after it is read. Whatever RPM does then is the switch leaving or
+///     the throttle closing.
+///  6. **BOTH counts only while RPM stays with it.** Slow wander and creep are followed, and so is a small rise: no
+///     switch position gives more than BOTH. A big one means that the throttle moved, and far lower that it was
+///     closed. A little lower is the throttle too, or the switch already turned to a mag, so BOTH stands until
+///     nothing like it was heard for `bothLasts` windows: the pilot may answer the radio before tapping. Then BOTH
+///     has to be tapped again. If it was the throttle, the BOTH after the mag shows it.
+///  7. **Sound that is too loud for the microphone** still has the right RPM, but not the right tones, so
+///     such windows count for the drops and not for `roughness`.
+///  8. **The run ends with the BOTH after the second mag.** A forgotten tap does not hold it up: RPM that comes back up to
+///     BOTH from a clear drop (`backShare`, and more than `moveRPM`) ends it too. That is the switch or the throttle, which
+///     a tap would not tell apart either. Once both mags are read, only rule 4 takes a reading away. If no BOTH comes, the
+///     run still ends, and the result says so (`Closing`): after `doubtWindows` windows, counted together, whose RPM no
+///     switch position gives or that sound like an idle (`isIdle`); at a gap in the sound; or `lastBothLasts` windows after
+///     the mag was read or BOTH was tapped.
+/// A run starts from nothing, and so does one with a gap in the sound before both mags are read (`interrupt`).
+///
+/// Known limits:
+///  - A tap is taken at its word. A pilot who taps one mag and turns to the other, or who leaves a live mag for the other one
+///    within 3 seconds of the tap, gives it the other one's drop. To wait longer there would cost everybody who turns the
+///    switch first and then taps 10 seconds on each mag instead of 4.
+///  - A throttle that sinks after BOTH leaves no trace when it is set back before the BOTH after the mag, or within about 5
+///    seconds of its tap, or when it is pushed up on the mag. The tach shows it.
+///  - An idle at a half, a third or two thirds of BOTH's RPM is now and then taken for BOTH.
+///  - An engine that quits on a mag cannot be told from a switch that left too early or a throttle that closed. So a mag that was
+///    left before it was read is remembered (`unfinished`), and the screen says what it means if the engine quit on it.
+///  - On a twin nothing is said about how the mags sound (`comparesSound`), and with electronic ignition a mag that stays live
+///    is no finding (`judgesNoDrop`).
+///
+/// CODING STANDARD: Power of Ten. Everything lives in fixed buffers allocated at init: the readings, the
+/// BOTH that each mag is compared with, and a ring of the last `steadyWindows` windows.
 struct MagCheckAssist {
     enum Position: Int, CaseIterable { case both = 0, left, right }
 
+    /// What is allowed, in crankshaft RPM. Many POHs allow less; the screen names the limits and says so.
     struct Limits: Equatable {
-        var maxDropRPM = 175.0
-        var maxDifferenceRPM = 50.0
-        /// Less than this on a mag is "no drop": the classic sign of a broken P-lead, a mag that
-        /// stays live with the key off.
-        var minDropRPM = 10.0
-        /// A mag position this much rougher (half-order ratio, dB) than BOTH suggests a fouled plug:
-        /// on that mag the cylinder has no working spark.
-        ///
-        /// Set from a simulated run-up (python-legacy/powerplant, 2026-11-14): BOTH against one mag
-        /// 50–150 RPM lower, across four engines. With the LOCAL half-order ratio a healthy mag
-        /// rose at most 4.7 dB from the RPM drop alone, and a mag that leaves a cylinder unfired
-        /// rose at least 8.3 dB (the geared engine; 13+ on the others). 6.5 is the midpoint.
-        /// Revisit with real run-up recordings.
-        var roughnessRiseDB = 6.5
+        let maxDropRPM: Double
+        let maxDifferenceRPM: Double
+
+        /// Lycoming SI 1132B.
+        static let lycoming = Limits(maxDropRPM: 175, maxDifferenceRPM: 50)
+
+        /// nil where the maker's own limits count. A geared crankshaft turns faster. An electronic ignition alone loses less RPM
+        /// than a mag, so the two sides differ by more (measured by Aviation Consumer: 10 RPM on one, 110 on the mag beside it).
+        static func of(_ engine: PowerplantSpec) -> Limits? {
+            engine.gearRatio == 1 && engine.ignition == .magnetos ? .lycoming : nil
+        }
     }
 
     enum Finding: Equatable {
@@ -34,114 +81,766 @@ struct MagCheckAssist {
         case differenceExceeds(differenceRPM: Double)
         case noDrop(Position)
         case rougherOn(Position, riseDB: Double)
+        /// Each mag is rougher than BOTH, so comparing them with each other shows nothing.
+        case bothRougher(riseDB: Double)
+    }
+
+    /// Why the selected position is not read yet, when it takes more than holding steady. The screen says
+    /// what to do about it.
+    enum Wait: Equatable {
+        /// Far below run-up RPM.
+        case tooLow
+        /// The mag shows BOTH's RPM (rule 3).
+        case noDrop
+        /// The mag was tapped straight from the other one, before that was read (rule 3).
+        case crossed
+        /// The mag showed BOTH's RPM for a while, and then RPM fell (rule 3).
+        case fellLate
+        /// The mag's RPM fell, and came back up before it was read (rule 3).
+        case leftEarly
+        /// BOTH does not show the RPM of the last BOTH (rule 4).
+        case notBack
+        /// BOTH was read and RPM has fallen since: the switch may be on a mag already (rule 6).
+        case fell
+    }
+
+    /// One mag's RPM and the BOTH read before it.
+    struct MagReading: Equatable {
+        let both: Double
+        let rpm: Double
+        var drop: Double { both - rpm }
+    }
+
+    /// What BOTH did after the last mag (rules 2 and 8).
+    enum Closing: Equatable {
+        /// It agreed with the BOTH before that mag.
+        case back
+        /// It was not read any more.
+        case notHeard
+        /// It was read, and it was this RPM.
+        case differs(Double)
     }
 
     struct Summary: Equatable {
-        let rpmBoth: Double
-        let dropLeft: Double
-        let dropRight: Double
+        let left: MagReading
+        let right: MagReading
+        /// The mag that was read last. Only its reading depends on `closing`: the other one has a BOTH after it.
+        let last: Position
+        let closing: Closing
+        /// The limits that the drops were held to; nil when this engine has none here.
+        let limits: Limits?
         let findings: [Finding]
-        var withinLimits: Bool { findings.isEmpty }
+        /// What was checked: some findings are not made on every engine.
+        var engine = PowerplantSpec()
+        var difference: Double { abs(left.drop - right.drop) }
+        var isConfirmed: Bool { closing == .back }
+        var isClean: Bool { findings.isEmpty && isConfirmed }
+        var lastReading: MagReading { last == .left ? left : right }
     }
 
-    /// Each position's order comb, averaged over the windows held there (power mean per line, dB re
+    /// Each position's order comb, averaged over the windows of its reading (power mean per line, dB re
     /// the mean firing line). The result screen draws these side by side, so "rougher on the right
     /// mag" is visible as the right panel's between-firing lines standing up, not just a sentence.
     struct Comb: Equatable {
         let kinds: [EngineDisplayFrame.Kind]
         /// [position][slot], NaN where the line was never in band.
         let lineDB: [[Double]]
-        /// Mean (in dB) of the between-firing lines per position, each against its neighbouring firing
-        /// lines: the detector's half-order ratio, on the comb's own data.
-        let betweenDB: [Double]
+        /// [position][slot] The BOTH that the position is compared with.
+        let referenceDB: [[Double]]
+        /// [position] How much rougher each mag is than BOTH and the other mag, or than BOTH alone when
+        /// `isBothRougher`, dB (`roughness`). NaN for BOTH, and for both mags when they cannot be compared:
+        /// the sound was too loud.
+        let riseDB: [Double]
+        let isBothRougher: Bool
+        var isCompared: Bool { riseDB[Position.left.rawValue].isFinite && riseDB[Position.right.rawValue].isFinite }
     }
 
-    static let maxSamples = 120
-    static let minSamples = 4          // 2 s of steady windows per position
+    /// 3.5 s of sound: a 2 s window and three 0.5 s hops.
+    static let steadyWindows = 4
+    /// This and the other tolerances are for an engine that turns as fast as its prop. Gusts move the prop, and a geared
+    /// crankshaft moves with it by more RPM, so there this one and `moveRPM` are larger by the gearing.
+    static let steadySpanRPM = 12.0
+    /// Some pilots tap a mag and turn the switch only seconds later. A live mag takes 8.5 s to find.
+    static let doubtWindows = 10
+    static let refineWindows = 3
+    /// 2 s. A pilot who taps BOTH first turns the switch meanwhile, and would have to read each mag twice. The price is in the
+    /// known limits: a throttle that is set back by the tach in these seconds.
+    static let strangeWindows = 4
+    /// 20 to 25 s: now and then a tick brings no window.
+    static let bothLasts = 40
+    /// After 6 s without the engine the screen says so.
+    static let unheardWindows = 12
+    /// 15 s. A healthy mag is read in less than 9. Nobody should wait longer for it: the plugs of the other mag do not fire
+    /// meanwhile, and can foul.
+    static let overdueWindows = 30
+    /// A minute. A radio call after the last mag fits in, and no check stays open for ever.
+    static let lastBothLasts = 120
+    /// RPM within this of BOTH may be BOTH: in gusts RPM wanders that much between two readings.
+    static let nearBothRPM = 35.0
+    /// RPM this far from a reading is the switch or the throttle moving, not wander.
+    static let moveRPM = 25.0
+    /// Without a tap on BOTH, RPM has to come back up by this share of the mag's drop. In gusts it goes up by half of
+    /// a small one by itself.
+    static let backShare = 0.7
+    /// Where a run-up can be, as a share of redline. Narrower than 2:1, so half and double the true RPM
+    /// are never both in it. RPM outside is found when it fits clearly better (`EngineAnalyzer`).
+    static let runUpShare = 0.50...0.98
+    /// Where one mag usually is, as a share of BOTH. Narrower than 3:2 too, and it leaves out 3/4: on a mag
+    /// that brings no drop that is right at BOTH's own 3/4, which fits the sound of some engines.
+    static let magShare = 0.77...1.05
+    /// Below this share of BOTH the throttle was closed: an engine that runs this badly on one mag stops.
+    static let closedShare = 0.60
+    /// Above this share of BOTH the throttle was opened on purpose: it did not creep.
+    static let openedShare = 1.15
+    /// An idle: the firing tones are this much quieter than in the run-up, dB, and the tones between them are higher by
+    /// `idleDB` next to them. Half of an idle's own firing tones lie between those of twice its RPM. Quieter alone is not
+    /// enough: a hand on the microphone or a device that was moved makes everything quieter. In simulation (2026-12-30)
+    /// this knew 95% of the idle windows that were misread as BOTH's RPM, and called none of 929 windows on BOTH an idle.
+    static let quieterDB = 2.0
+    static let idleDB = 3.0
+    /// An engine that does not fire: a window that cannot be trusted, with firing tones this much quieter than on BOTH, dB. In
+    /// simulation (2026-12-30) 208 of 210 engines that quit for 2 s had one. A voice or wind makes no tone quieter: none of 1,470
+    /// mags without a drop or with one of 5% had one.
+    static let silentDB = 6.0
+    /// A window whose confidence is below this share of the best one in its reading had RPM changing in it: the
+    /// key was just turned, or the throttle is closing. Its RPM still agrees, but its tones are smeared, and
+    /// a healthy mag looks rough.
+    static let clearShare = 0.85
+    /// Less than this on a mag is "no drop": the classic sign of a broken P-lead on the OTHER mag, which
+    /// then stays live when the switch should have turned it off. Two readings of the same RPM differ by
+    /// up to about 15, because a run-up is never perfectly steady, so a smaller limit would let it through.
+    static let minDropRPM = 20.0
+    /// With a gearbox this one and `nearBothRPM` grow by this factor at most, because they tell a mag from BOTH, and healthy Rotax
+    /// 912s drop by as little as 50 to 75 at 4,000 RPM (their owners' figures). In simulated gusts (2026-12-30) it finds 230 of 240
+    /// live mags, and blames 13 of 240 healthy ones with such drops. By the full gearing it would be 238 and 125.
+    static let mostGearing = 1.4
+    /// A mag this much rougher (see `roughness`, dB) than BOTH and the other mag suggests a fouled
+    /// plug: on that mag the cylinder has no working spark.
+    static let roughnessRiseDB = 5.5
+    /// The same for both mags against BOTH alone. Higher, because the RPM drop itself moves tones (see
+    /// `roughness`).
+    static let bothRiseDB = 6.5
+    /// Roughness looks at the lines up to order 4: wind hides the higher ones.
+    static let roughSlots = 8
+    /// A line this far below its neighboring firing lines is too weak to be a missing cylinder (one of
+    /// eight leaves about -17 dB), so how much it moves does not matter.
+    static let faintDB = -38.0
 
-    var limits = Limits()
-    private var rpm = [[Double]](repeating: [Double](repeating: 0, count: MagCheckAssist.maxSamples), count: 3)
-    private var hor = [[Double]](repeating: [Double](repeating: 0, count: MagCheckAssist.maxSamples), count: 3)
-    private var counts = [0, 0, 0]
-    private var combSum = [[Double]](repeating: [Double](repeating: 0, count: EngineDisplayFrame.slots), count: 3)
-    private var combN = [[Int]](repeating: [Int](repeating: 0, count: EngineDisplayFrame.slots), count: 3)
-    private var combKinds = [EngineDisplayFrame.Kind](repeating: .between, count: EngineDisplayFrame.slots)
+    private static let slots = EngineDisplayFrame.slots
 
-    init(limits: Limits = Limits()) { self.limits = limits }
+    /// On a twin the other engine's tones get in between those of the one that is checked. In 1,000 simulated checks of healthy
+    /// twins (2026-12-30) 86 looked like a fouled plug, and 5 of 1,000 with one engine.
+    static func comparesSound(_ engine: PowerplantSpec) -> Bool { engine.engineCount == 1 }
 
-    /// Record one window for the position the pilot has selected. Unmeasured or low-confidence
-    /// windows (switching transients) are skipped.
-    /// `frame`, when given, must already hold this window (`EngineAnalyzer.render`); its comb is
-    /// added to the position's average under the same acceptance rule as the RPM.
-    mutating func record(_ r: EngineWindowResult, at p: Position, frame: EngineDisplayFrame? = nil) {
-        guard r.isMeasured, !r.clipped, r.confidence >= RoughnessMonitor.minConfidence else { return }
-        let i = p.rawValue
-        guard counts[i] < MagCheckAssist.maxSamples else { return }
-        rpm[i][counts[i]] = r.rpm
-        hor[i][counts[i]] = r.horDB
-        counts[i] += 1
-        if let frame { addComb(frame, i) }
-        assert(counts[i] <= MagCheckAssist.maxSamples)
+    /// An electronic ignition alone can lose no RPM at all, so no drop is not a finding there. A mag that stays live looks the
+    /// same, and the screen says that.
+    static func judgesNoDrop(_ engine: PowerplantSpec) -> Bool { engine.ignition == .magnetos }
+
+    /// Less than this is no drop, in whole RPM of the crankshaft.
+    static func minDrop(_ engine: PowerplantSpec) -> Double {
+        assert(engine.gearRatio > 0)
+        return (minDropRPM * min(1 / engine.gearRatio, mostGearing)).rounded()
     }
 
-    private mutating func addComb(_ f: EngineDisplayFrame, _ i: Int) {
-        assert(f.lineDB.count == EngineDisplayFrame.slots)
-        for k in 0..<EngineDisplayFrame.slots {
-            combKinds[k] = f.kinds[k]
-            guard f.lineDB[k].isFinite else { continue }
-            combSum[i][k] += pow(10, f.lineDB[k] / 10)
-            combN[i][k] += 1
+    let engine: PowerplantSpec
+    let limits: Limits?
+    // The tolerances at this engine's crankshaft.
+    private let steadySpan: Double
+    private let nearBoth: Double
+    private let move: Double
+    private let minDrop: Double
+    /// The position the pilot last tapped; nil before the first tap, once the run is over, and while BOTH
+    /// has to be tapped again. Nothing is recorded while it is nil.
+    private(set) var position: Position?
+    /// The BOTH that was read is not the engine's RPM any more, so it has to be tapped again (rule 6).
+    private(set) var hasLostBoth = false
+    /// It was lost on a mag (`unfinished`) because RPM fell below `closedShare`: the throttle was closed, or the engine hardly
+    /// runs on that mag.
+    private(set) var hasFallenFar = false
+    /// The last mag that was left before it was read, until it is read. The engine may have quit on it, and then nobody should
+    /// turn the switch to it again.
+    private(set) var unfinished: Position?
+    /// The selected position is read and RPM has not moved since: the pilot can go on.
+    private(set) var isRead = false
+    private(set) var wait: Wait?
+    /// Set when the run has ended (rule 8): time to `finish()`.
+    private(set) var closing: Closing?
+    private var isOver = false
+
+    // Readings, by position. `bothRPM` is the BOTH each mag is compared with.
+    private var rpm = [Double](repeating: .nan, count: 3)
+    private var bothRPM = [Double](repeating: .nan, count: 3)
+    /// By position, then the BOTH before LEFT and the BOTH before RIGHT.
+    private var combDB = [Double](repeating: .nan, count: 5 * MagCheckAssist.slots)
+    private var combKinds = [EngineDisplayFrame.Kind](repeating: .between, count: MagCheckAssist.slots)
+
+    /// What a new BOTH has to match (rule 4); NaN when any RPM will do.
+    private(set) var lastBoth = Double.nan
+    /// The mag that was selected between that BOTH and this one, or that was read last.
+    private var lastMag: Position?
+    /// The pilot says that the switch is on BOTH, although RPM does not match.
+    private var isInsisted = false
+    /// The RPM that did not match, at first or still.
+    private var otherBoth = Double.nan
+    /// The mag whose reading rule 4 threw out, until a mag is read again. The screen says why it is gone.
+    private(set) var thrownOut: Position?
+
+    // The visit: everything since the last tap.
+    private var hasReading = false
+    /// The reading had to wait out rule 3: no drop.
+    private var isDoubtful = false
+    private var fallenTo = Double.infinity      // the lowest RPM of this visit, once well below BOTH
+    private var isLate = false                  // it fell only after showing BOTH's RPM for a while
+    /// The screen asked for this mag to be tapped again. Not over when RPM moves, as `wait` is: the pilot turns
+    /// the switch first, and then taps.
+    private var isTapAsked = false
+    private var hasLeft = false                 // it fell, and came back up before it was read
+    private var hasBeenQuiet = false            // the engine did not fire for a moment (`silentDB`)
+    private var sinceReading = 0
+    private var sinceHeard = 0          // windows since one that fits BOTH
+    private var unheard = 0             // windows since one whose RPM could be trusted
+    private var visit = 0               // windows since the tap, up to `overdueWindows`
+    // Since the mag that was read last (rule 8).
+    private var sinceMag = 0
+    private var offSwitch = 0           // windows with an RPM that no switch position gives, or of an idle
+    private var wasOff = false          // there was such an RPM
+    /// On the last BOTH and the mag after it, dB: how loud the firing tones were at least, and how high the tones between them
+    /// were next to them at most (`isIdle`).
+    private var runUpDB = Double.nan
+    private var runUpBetweenDB = Double.nan
+    private var newestDB = Double.nan
+    private var newestBetweenDB = Double.nan
+    private var doubts = 0
+    private var doubtSum = 0.0          // of the RPM of those windows
+    private var isCrossed = false       // tapped straight from the other mag, which was not read
+    private var crossed = 0             // steady windows below BOTH since then
+    private var recentRPM = [Double](repeating: .nan, count: MagCheckAssist.steadyWindows)
+    /// Of the windows whose tones count; 0 for one that was too loud (rule 7).
+    private var recentConfidence = [Double](repeating: 0, count: MagCheckAssist.steadyWindows)
+    private var recentComb = [Double](repeating: .nan, count: MagCheckAssist.steadyWindows * MagCheckAssist.slots)
+    private var recentCount = 0
+    private var newest = 0
+
+    init(_ engine: PowerplantSpec = PowerplantSpec()) {
+        assert(MagCheckAssist.runUpShare.upperBound < 2 * MagCheckAssist.runUpShare.lowerBound, "half and double are never both in reach")
+        assert(MagCheckAssist.magShare.upperBound < 1.5 * MagCheckAssist.magShare.lowerBound)
+        assert(PowerplantSpec.gearRatioRange.contains(engine.gearRatio))
+        self.engine = engine
+        limits = .of(engine)
+        steadySpan = MagCheckAssist.steadySpanRPM / engine.gearRatio
+        nearBoth = MagCheckAssist.nearBothRPM * min(1 / engine.gearRatio, MagCheckAssist.mostGearing)
+        move = MagCheckAssist.moveRPM / engine.gearRatio
+        minDrop = MagCheckAssist.minDrop(engine)
+        assert(minDrop < nearBoth && steadySpan < move)
+    }
+
+    // MARK: taps
+
+    /// Rule 2: BOTH first, and again after a mag is read. A mag that is selected but not read yet may have been
+    /// tapped by mistake, so the other one can still be.
+    func canSelect(_ p: Position) -> Bool {
+        if isOver || closing != nil { return false }
+        return p == .both || (rpm[0].isFinite && (position == .both || !hasReading))
+    }
+
+    /// The pilot tapped a position. Returns whether the tap counts: then the caller must also drop any sound heard
+    /// before it. A mag's reading from an earlier visit stays until a new one replaces it.
+    @discardableResult
+    mutating func select(_ p: Position) -> Bool {
+        guard canSelect(p) else { return false }
+        assert(p == .both || rpm[0].isFinite, "rule 2")
+        // Rule 3: a second tap that the screen did not ask for says nothing about the switch.
+        if isCrossed && p == position && !isTapAsked { return false }
+        isCrossed = p != .both && position != .both && position != p
+        if position != p { leaveUnread() }
+        if p == .both { expectBoth() }
+        position = p
+        hasLostBoth = false
+        hasFallenFar = false
+        forgetVisit()
+        return true
+    }
+
+    /// The switch leaves the selected position, or BOTH is lost on it.
+    private mutating func leaveUnread() {
+        guard let mag = position, mag != .both, !hasReading else { return }
+        assert(!isOver && closing == nil)
+        unfinished = mag
+    }
+
+    /// Rule 4: what the BOTH that was just tapped has to match.
+    private mutating func expectBoth() {
+        assert(!isOver)
+        sinceMag = 0        // the last BOTH gets its minute from here
+        if position == .both {
+            if otherBoth.isFinite { isInsisted = true }     // it did not match, so any RPM will do now: the throttle was set
+        } else {
+            lastBoth = position == nil ? .nan : rpm[0]
+            lastMag = position
+            isInsisted = false
+            otherBoth = .nan
+        }
+        rpm[0] = .nan
+        assert(!isInsisted || position == .both, "only a second tap on BOTH insists")
+    }
+
+    private mutating func forgetVisit() {
+        isRead = false
+        wait = nil
+        hasReading = false
+        isDoubtful = false
+        fallenTo = .infinity
+        isLate = false
+        isTapAsked = false
+        hasLeft = false
+        hasBeenQuiet = false
+        sinceReading = 0
+        sinceHeard = 0
+        unheard = 0
+        visit = 0
+        doubts = 0
+        doubtSum = 0
+        crossed = 0
+        recentCount = 0
+        assert(!isComplete, "a run never ends without a reading from this visit")
+    }
+
+    /// The microphone stopped, so nobody knows what the engine did since. Returns true when a run that had
+    /// readings has to start over. One with both mags read ends instead (rule 8).
+    mutating func interrupt() -> Bool {
+        recentCount = 0
+        guard !isOver && closing == nil else { return false }
+        if isReady { endWithoutBoth(); return false }
+        var hadReading = lastBoth.isFinite      // a BOTH that is being read again was read before
+        for v in rpm where v.isFinite { hadReading = true }
+        lastBoth = .nan
+        guard hadReading else { return false }
+        for p in Position.allCases { forgetReading(p) }
+        position = nil
+        hasLostBoth = false
+        hasFallenFar = false
+        unfinished = nil
+        thrownOut = nil
+        forgetVisit()
+        assert(!isReady && !isComplete)
+        return true
+    }
+
+    private mutating func forgetReading(_ p: Position) {
+        rpm[p.rawValue] = .nan
+        bothRPM[p.rawValue] = .nan
+    }
+
+    /// The engine has not been heard for a while: it stopped, or something is louder.
+    var isUnheard: Bool { unheard >= MagCheckAssist.unheardWindows }
+
+    /// The switch has been on a mag for `overdueWindows`, and that mag is still not read.
+    var isOverdue: Bool { visit >= MagCheckAssist.overdueWindows && !hasReading && position != nil && position != .both }
+
+    /// RPM read in a position; NaN until there is a reading.
+    func rpm(_ p: Position) -> Double { rpm[p.rawValue] }
+
+    /// Both mags are read, each against a BOTH.
+    var isReady: Bool { bothRPM[1].isFinite && bothRPM[2].isFinite }
+
+    /// Both mags are read, and BOTH after them, or it cannot come any more: time to compare them and `finish()`.
+    var isComplete: Bool { closing != nil && !isOver }
+
+    /// The run is over: nothing can be selected or recorded any more.
+    mutating func finish() {
+        guard isComplete else { return }
+        assert(isReady)
+        position = nil
+        isOver = true
+        forgetVisit()
+        assert(!isComplete && !canSelect(.both))
+    }
+
+    // MARK: listening
+
+    /// Where to look for the engine now: run-up power for the first BOTH, just below BOTH for a mag. A BOTH after a
+    /// mag is where the one before it was, or the throttle moved, and then the pilot taps it once more. In the wide
+    /// range 3/4 of its RPM fits the sound of some engines as well.
+    func searchBand(redline: Double) -> ClosedRange<Double> {
+        assert(redline.isFinite && redline > 0)
+        let both = position != .both ? rpm[0] : (isInsisted ? .nan : lastBoth)
+        let share = both.isFinite ? MagCheckAssist.magShare : MagCheckAssist.runUpShare
+        let whole = both.isFinite ? both : redline
+        assert(whole > 0)
+        return share.lowerBound * whole...share.upperBound * whole
+    }
+
+    /// Record one window for the selected position. `lowest` is the lowest RPM that can be a run-up on this
+    /// engine. `frame`, when given, must already hold this window (`EngineAnalyzer.render`).
+    mutating func record(_ r: EngineWindowResult, lowest: Double = 0, frame: EngineDisplayFrame? = nil) {
+        guard let p = position, closing == nil else { return }
+        visit = min(visit + 1, MagCheckAssist.overdueWindows)
+        let usable = r.isMeasured && r.confidence >= RoughnessMonitor.minConfidence
+        let isIdle = usable && isReady && isIdle(r)
+        unheard = usable ? 0 : unheard + 1
+        if !usable && p != .both && r.fireDB < runUpDB - MagCheckAssist.silentDB { hasBeenQuiet = true }
+        if hasReading { sinceReading = min(sinceReading + 1, MagCheckAssist.refineWindows) }
+        if isReady { checkTheEnd(usable ? r.rpm : .nan, isIdle)
+        } else if p == .both && hasReading { checkIsHeard(usable ? r.rpm : .nan) }
+        guard usable, !isIdle, position != nil, closing == nil else { return }
+        let before = recentCount > 0 ? recentRPM[newest] : .nan
+        push(r, r.clipped ? nil : frame)
+        watch(p, before, r.rpm)
+        guard isSteady, position != nil, closing == nil else { return }
+        if rpm[0].isFinite ? !isPossible(mean) : mean < lowest {
+            if isReady { return }           // rule 8 ends the run
+            if !rpm[0].isFinite { wait = .tooLow } else if !isFinal { loseBoth(); hasFallenFar = p != .both }
+        } else if p == .both { considerBoth(mean) } else { considerMag(p, mean) }
+        assert(position != nil || hasLostBoth)
+    }
+
+    private mutating func push(_ r: EngineWindowResult, _ frame: EngineDisplayFrame?) {
+        assert(r.isMeasured)
+        newest = (newest + 1) % MagCheckAssist.steadyWindows
+        recentCount = min(recentCount + 1, MagCheckAssist.steadyWindows)
+        recentRPM[newest] = r.rpm
+        recentConfidence[newest] = frame == nil ? 0 : r.confidence
+        newestDB = r.fireDB
+        newestBetweenDB = r.horDB
+        for k in 0..<MagCheckAssist.slots {
+            recentComb[newest * MagCheckAssist.slots + k] = frame?.lineDB[k] ?? .nan
+            if let frame { combKinds[k] = frame.kinds[k] }
+        }
+        assert(newest < MagCheckAssist.steadyWindows && recentCount <= MagCheckAssist.steadyWindows)
+    }
+
+    private var isSteady: Bool {
+        guard recentCount == MagCheckAssist.steadyWindows else { return false }
+        var lo = recentRPM[0], hi = recentRPM[0]
+        for v in recentRPM { lo = min(lo, v); hi = max(hi, v) }
+        assert(lo.isFinite && hi >= lo)
+        return hi - lo <= steadySpan
+    }
+
+    private var mean: Double {
+        var sum = 0.0
+        for v in recentRPM { sum += v }
+        return sum / Double(MagCheckAssist.steadyWindows)
+    }
+
+    /// Rule 5.
+    private var isFinal: Bool { position != .both && hasReading && sinceReading >= MagCheckAssist.refineWindows }
+
+    // MARK: rules
+
+    /// Rules 3 and 6: what RPM does between readings. Two windows in a row, so one odd window decides nothing.
+    private mutating func watch(_ p: Position, _ before: Double, _ now: Double) {
+        guard before.isFinite else { return }
+        if abs(now - before) > steadySpan { wait = nil }      // something is being done about it
+        guard rpm[0].isFinite else { return }
+        let rise = min(before, now) - rpm[0], fall = rpm[0] - max(before, now)
+        assert(rise <= 0 || fall <= 0)
+        if p == .both {
+            if rise > move { loseBoth()
+            } else if fall > move { isRead = false; wait = .fell }
+        } else if !hasReading && !hasLeft {
+            if min(before, now) - fallenTo > nearBoth { hasLeft = true }
+            guard fall > nearBoth && isPossible(max(before, now)) else { return }
+            fallenTo = min(fallenTo, max(before, now))
+            // RPM that wanders around the line has not fallen late.
+            if doubts > 0 && doubtSum / Double(doubts) - max(before, now) > steadySpan { isLate = true }
         }
     }
 
-    /// The three averaged combs; nil until every position has `minSamples` windows. Builds new
-    /// arrays: call once per run-up (with `summary()`), not per window.
+    /// A mag can bring RPM this low. Half of BOTH is a window that was misread, or the throttle.
+    private func isPossible(_ onMag: Double) -> Bool { onMag >= MagCheckAssist.closedShare * rpm[0] }
+
+    /// Rule 6: BOTH does not count for long without being heard.
+    private mutating func checkIsHeard(_ now: Double) {
+        assert(position == .both && hasReading && rpm[0].isFinite)
+        let fits = now.isFinite && abs(now - rpm[0]) <= move
+        sinceHeard = fits ? 0 : sinceHeard + 1
+        if sinceHeard >= MagCheckAssist.bothLasts { loseBoth() }
+    }
+
+    /// Rule 8: with both mags read, only BOTH is missing. The windows need not follow each other, because an idle is
+    /// misread now and then. One whose RPM is not known says nothing: somebody talks.
+    private mutating func checkTheEnd(_ now: Double, _ isIdle: Bool) {
+        assert(isReady && closing == nil)
+        sinceMag += 1
+        if now.isFinite && !isRunUp(now) { wasOff = true }
+        if isIdle || (now.isFinite && !isRunUp(now)) { offSwitch += 1 }
+        if offSwitch >= MagCheckAssist.doubtWindows || sinceMag >= MagCheckAssist.lastBothLasts { endWithoutBoth() }
+    }
+
+    /// The switch is somewhere, and the throttle about where it was.
+    private func isRunUp(_ now: Double) -> Bool {
+        guard let lastMag else { return false }
+        let both = bothRPM[lastMag.rawValue], mag = rpm[lastMag.rawValue]
+        assert(both.isFinite && mag.isFinite)
+        return now >= mag - nearBoth && now <= MagCheckAssist.openedShare * both
+    }
+
+    /// Rule 8: the throttle was closed, whatever the RPM was read as. Sound that comes on top, like a voice, never makes the
+    /// firing tones quieter.
+    private func isIdle(_ r: EngineWindowResult) -> Bool {
+        assert(isReady)
+        return r.fireDB < runUpDB - MagCheckAssist.quieterDB && r.horDB > runUpBetweenDB + MagCheckAssist.idleDB
+    }
+
+    /// Rule 8: the result stands, and says that no BOTH confirmed it.
+    private mutating func endWithoutBoth() {
+        assert(isReady && closing == nil)
+        closing = otherBoth.isFinite ? .differs(otherBoth.rounded()) : .notHeard
+    }
+
+    /// Rule 6: the mags cannot be compared with this BOTH any more. A mag that is read already has its own.
+    private mutating func loseBoth() {
+        assert(rpm[0].isFinite)
+        if isReady { endWithoutBoth(); return }
+        leaveUnread()
+        forgetReading(.both)
+        position = nil
+        forgetVisit()
+        hasLostBoth = true
+        assert(!canSelect(.left) && !canSelect(.right))
+    }
+
+    /// The recent windows agree on `mean` while the switch should be on BOTH.
+    private mutating func considerBoth(_ mean: Double) {
+        assert(position == .both && mean.isFinite)
+        if hasReading && mean < rpm[0] - steadySpan {        // rule 6: a step, not drift
+            isRead = false
+            wait = .fell
+            doubts += 1
+            if doubts >= MagCheckAssist.bothLasts { loseBoth() }
+            return
+        }
+        if !hasReading && !isBack(mean, to: lastBoth) {        // rule 4
+            if isReady && !isRunUp(mean) { return }     // the check is over for the pilot: rule 8 ends the run
+            doubts += 1
+            guard isInsisted || doubts > MagCheckAssist.strangeWindows else { return }
+            otherBoth = mean
+            guard isInsisted else { wait = .notBack; return }
+        }
+        if !hasReading && otherBoth.isFinite, let lastMag { thrownOut = lastMag; forgetReading(lastMag) }
+        lastBoth = .nan
+        take(.both, mean)
+        if isReady { closing = .back }
+    }
+
+    /// Rule 4: is this the RPM of the BOTH `before` the last mag? It can be lower by half of that mag's drop at
+    /// most, or the mag's own RPM would pass for BOTH.
+    private func isBack(_ mean: Double, to before: Double) -> Bool {
+        guard before.isFinite, let lastMag else { return true }
+        assert(mean.isFinite)
+        let drop = before.rounded() - rpm[lastMag.rawValue].rounded()      // as `Summary` has it
+        let hasDrop = drop >= minDrop       // false too when that mag was not read
+        return mean - before <= nearBoth && before - mean <= (hasDrop ? min(nearBoth, drop / 2) : nearBoth)
+    }
+
+    /// The recent windows agree on `mean` while the switch should be on this mag.
+    private mutating func considerMag(_ p: Position, _ mean: Double) {
+        assert(p != .both && rpm[0].isFinite)
+        if hasReading && isDoubtful { return }
+        if isFinal {
+            // Rule 8. A mag can wander by `move`, so a small drop needs the tap. So does an RPM that was lower first.
+            let rise = mean - rpm[p.rawValue], drop = rpm[0] - rpm[p.rawValue]
+            let isUp = !wasOff && rise > max(move, MagCheckAssist.backShare * drop)
+            if isReady && isUp && isBack(mean, to: rpm[0]) { closing = .back }
+            return
+        }
+        if mean > rpm[0] + nearBoth { loseBoth(); return }        // rule 6
+        let likeBoth = mean > rpm[0] - nearBoth
+        if likeBoth && hasReading { throwOut(p) }        // refined, it is BOTH after all
+        if !hasReading && !isBelieved(mean, likeBoth) { return }
+        assert(!isDoubtful || doubts > MagCheckAssist.doubtWindows)
+        // In gusts a live mag can look like a small drop for seconds, so it takes all that was heard.
+        take(p, isDoubtful ? doubtSum / Double(doubts) : mean)
+    }
+
+    /// Rule 3, for the first reading of a visit.
+    private mutating func isBelieved(_ mean: Double, _ likeBoth: Bool) -> Bool {
+        assert(!hasReading && position != .both)
+        // Only the RPM that it left is this mag. Lower than that is the throttle closing.
+        if hasLeft && abs(mean - fallenTo) > nearBoth {
+            if !isOverdue { askForTap(.leftEarly) }     // else the screen has asked for BOTH by now
+            return false
+        }
+        guard likeBoth else {
+            if isLate { askForTap(.fellLate); return false }
+            guard isCrossed else { return true }
+            wait = .crossed
+            crossed += 1
+            return crossed > MagCheckAssist.doubtWindows
+        }
+        if hasBeenQuiet { askForTap(.leftEarly); return false }     // BOTH again, or the engine would still be quiet
+        askForTap(.noDrop)
+        // The switch was turned only now, to a mag with a small drop: what was heard before is not this mag.
+        if doubts > 0 && doubtSum / Double(doubts) - mean > minDrop { doubts = 0; doubtSum = 0 }
+        doubts += 1
+        doubtSum += mean
+        isDoubtful = doubts > MagCheckAssist.doubtWindows
+        return isDoubtful
+    }
+
+    /// Only the pilot knows where the switch is.
+    private mutating func askForTap(_ why: Wait) {
+        assert(position != .both && !hasReading)
+        wait = why
+        isTapAsked = true
+    }
+
+    /// Only a reading from this visit can be thrown out.
+    private mutating func throwOut(_ p: Position) {
+        assert(p != .both && hasReading)
+        forgetReading(p)
+        hasReading = false
+        isRead = false
+        sinceReading = 0
+        doubtSum = 0
+        assert(!isComplete)
+    }
+
+    private mutating func take(_ p: Position, _ mean: Double) {
+        assert(mean.isFinite)
+        let i = p.rawValue, slots = MagCheckAssist.slots
+        rpm[i] = mean
+        runUpDB = p == .both ? newestDB : min(runUpDB, newestDB)
+        runUpBetweenDB = p == .both ? newestBetweenDB : max(runUpBetweenDB, newestBetweenDB)
+        for k in 0..<slots { combDB[i * slots + k] = recentLine(k) }
+        if p != .both {     // rule 2
+            lastMag = p
+            thrownOut = nil
+            otherBoth = .nan        // it was about the BOTH before this mag, and `closing` is about the one after it
+            if unfinished == p { unfinished = nil }
+            sinceMag = 0
+            offSwitch = 0
+            wasOff = false
+            bothRPM[i] = rpm[0]
+            for k in 0..<slots { combDB[MagCheckAssist.reference(p) * slots + k] = combDB[k] }
+        }
+        hasReading = true
+        isRead = true
+        wait = nil
+        doubts = 0
+        assert(rpm[0].isFinite)
+    }
+
+    /// Power mean of one comb line over the recent windows that are clear (`clearShare`), dB; NaN when it was
+    /// never in band.
+    private func recentLine(_ k: Int) -> Double {
+        assert(k >= 0 && k < MagCheckAssist.slots)
+        var best = 0.0
+        for c in recentConfidence { best = max(best, c) }
+        guard best > 0 else { return .nan }         // every window was too loud
+        assert(best >= RoughnessMonitor.minConfidence, "only windows that can be trusted are kept")
+        var sum = 0.0, n = 0
+        for w in 0..<MagCheckAssist.steadyWindows where recentConfidence[w] >= MagCheckAssist.clearShare * best {
+            let db = recentComb[w * MagCheckAssist.slots + k]
+            if db.isFinite { sum += pow(10, db / 10); n += 1 }
+        }
+        return n > 0 ? 10 * log10(sum / Double(n)) : .nan
+    }
+
+    // MARK: result
+
+    /// Where `combDB` keeps the BOTH that a mag is compared with.
+    private static func reference(_ mag: Position) -> Int {
+        assert(mag != .both)
+        return mag.rawValue + 2
+    }
+
+    /// How far a mag's between-firing tones stand above the same tones on BOTH (or above `faintDB`), and on the
+    /// other mag too when `overOther`, dB: the mean of the three that rise most, up to order 4. NaN with
+    /// fewer than three. In tenths, as the screen shows it, so the verdict follows from its numbers.
+    ///
+    /// The three that rise most, because a missing cylinder lifts some tones and can cancel others.
+    /// Above the other mag too, because the RPM drop alone moves tones onto cabin resonances, and both
+    /// mags drop.
+    private func roughness(_ p: Position, overOther: Bool) -> Double {
+        assert(p != .both)
+        let mine = p.rawValue * MagCheckAssist.slots
+        let other = (p == .left ? Position.right : .left).rawValue * MagCheckAssist.slots
+        let both = MagCheckAssist.reference(p) * MagCheckAssist.slots
+        var first = -Double.infinity, second = -Double.infinity, third = -Double.infinity
+        for k in 0..<MagCheckAssist.roughSlots where combKinds[k] == .between {
+            let level = combDB[mine + k], onBoth = combDB[both + k], onOther = combDB[other + k]
+            guard level.isFinite, onBoth.isFinite, onOther.isFinite else { continue }
+            let rise = level - max(onBoth, overOther ? onOther : MagCheckAssist.faintDB, MagCheckAssist.faintDB)
+            if rise > first { third = second; second = first; first = rise
+            } else if rise > second { third = second; second = rise
+            } else if rise > third { third = rise }
+        }
+        assert(first >= second && second >= third)
+        return third.isFinite ? ((first + second + third) / 3 * 10).rounded() / 10 : .nan
+    }
+
+    /// `roughness` of both mags. NaN for both when either cannot be compared, so that one that was too loud
+    /// never makes the other one look like the only rough one.
+    private func rises(overOther: Bool) -> (left: Double, right: Double) {
+        let left = roughness(.left, overOther: overOther), right = roughness(.right, overOther: overOther)
+        guard left.isFinite && right.isFinite else { return (.nan, .nan) }
+        assert(isReady)
+        return (left, right)
+    }
+
+    /// Each mag is rougher than BOTH, and neither is rougher than the other. With a different cylinder fouled on
+    /// each mag, one can still stand out against the other, and then only that one is named (1 in 20 in
+    /// simulated cabins). Naming both there would blame a healthy mag about as often.
+    private var isBothRougher: Bool {
+        let one = rises(overOther: true), each = rises(overOther: false)
+        guard max(one.left, one.right) <= MagCheckAssist.roughnessRiseDB else { return false }
+        return min(each.left, each.right) > MagCheckAssist.bothRiseDB
+    }
+
+    /// The three combs; nil until `isReady`. BOTH is the power mean of the two that the mags are compared with.
+    /// Builds new arrays: call once per run-up (with `summary()`), not per window.
     func comb() -> Comb? {
-        guard counts.allSatisfy({ $0 >= MagCheckAssist.minSamples }) else { return nil }
-        var lines = [[Double]](repeating: [Double](repeating: .nan, count: EngineDisplayFrame.slots), count: 3)
-        var between = [Double](repeating: .nan, count: 3)
-        for p in 0..<3 {
-            var bSum = 0.0, bN = 0
-            for k in 0..<EngineDisplayFrame.slots where combN[p][k] > 0 {
-                lines[p][k] = 10 * log10(combSum[p][k] / Double(combN[p][k]))
-                if combKinds[k] == .between { bSum += lines[p][k]; bN += 1 }
+        guard isReady else { return nil }
+        let slots = MagCheckAssist.slots
+        var lines = [[Double]](repeating: [Double](repeating: .nan, count: slots), count: 3)
+        var references = lines
+        for k in 0..<slots {
+            for p in [Position.left, .right] {
+                lines[p.rawValue][k] = combDB[p.rawValue * slots + k]
+                references[p.rawValue][k] = combDB[MagCheckAssist.reference(p) * slots + k]
             }
-            if bN > 0 { between[p] = bSum / Double(bN) }
+            lines[0][k] = 10 * log10((pow(10, references[1][k] / 10) + pow(10, references[2][k] / 10)) / 2)
+            references[0][k] = lines[0][k]
         }
-        assert(lines.count == 3 && between.count == 3)
-        return Comb(kinds: combKinds, lineDB: lines, betweenDB: between)
+        assert(lines.count == 3 && references.count == 3)
+        let isBoth = isBothRougher, rise = rises(overOther: !isBoth)
+        return Comb(kinds: combKinds, lineDB: lines, referenceDB: references, riseDB: [.nan, rise.left, rise.right],
+                    isBothRougher: isBoth)
     }
 
-    func sampleCount(_ p: Position) -> Int { counts[p.rawValue] }
-
-    /// nil until every position has `minSamples` windows.
+    /// nil until `isComplete`. In whole RPM, as the screen shows them, so its numbers add up and the verdict
+    /// follows from them.
     func summary() -> Summary? {
-        guard counts.allSatisfy({ $0 >= MagCheckAssist.minSamples }) else { return nil }
-        let both = median(rpm[0], counts[0])
-        let dropL = both - median(rpm[1], counts[1])
-        let dropR = both - median(rpm[2], counts[2])
-        var findings: [Finding] = []
-        appendDropFindings(dropL, .left, &findings)
-        appendDropFindings(dropR, .right, &findings)
-        if abs(dropL - dropR) > limits.maxDifferenceRPM { findings.append(.differenceExceeds(differenceRPM: abs(dropL - dropR))) }  // p10: alloc-ok once per run-up, not per window
-        let horBoth = median(hor[0], counts[0])
-        for p in [Position.left, .right] {
-            let rise = median(hor[p.rawValue], counts[p.rawValue]) - horBoth
-            if rise > limits.roughnessRiseDB { findings.append(.rougherOn(p, riseDB: rise)) }  // p10: alloc-ok once per run-up, not per window
-        }
-        assert(findings.count <= 6)
-        return Summary(rpmBoth: both, dropLeft: dropL, dropRight: dropR, findings: findings)
+        guard isReady, let closing, let lastMag else { return nil }
+        let left = MagReading(both: bothRPM[1].rounded(), rpm: rpm[1].rounded())
+        let right = MagReading(both: bothRPM[2].rounded(), rpm: rpm[2].rounded())
+        let difference = abs(left.drop - right.drop)
+        var findings: [Finding] = [], hasMoved = false
+        if case .differs = closing { hasMoved = true }      // the last mag's drop does not count, so it is no finding either
+        if !(hasMoved && lastMag == .left) { appendDropFindings(left.drop, .left, &findings) }
+        if !(hasMoved && lastMag == .right) { appendDropFindings(right.drop, .right, &findings) }
+        if let limits, !hasMoved, difference > limits.maxDifferenceRPM { findings.append(.differenceExceeds(differenceRPM: difference)) }  // p10: alloc-ok once per run-up, not per window
+        if MagCheckAssist.comparesSound(engine) { appendRoughFindings(&findings) }
+        assert(findings.count <= 5)
+        return Summary(left: left, right: right, last: lastMag, closing: closing, limits: limits, findings: findings, engine: engine)
     }
 
     private func appendDropFindings(_ drop: Double, _ p: Position, _ out: inout [Finding]) {
-        if drop > limits.maxDropRPM { out.append(.dropExceeds(p, dropRPM: drop)) }  // p10: alloc-ok once per run-up, not per window
-        if drop < limits.minDropRPM { out.append(.noDrop(p)) }  // p10: alloc-ok once per run-up, not per window
+        if let limits, drop > limits.maxDropRPM { out.append(.dropExceeds(p, dropRPM: drop)) }  // p10: alloc-ok once per run-up, not per window
+        if drop < minDrop && MagCheckAssist.judgesNoDrop(engine) { out.append(.noDrop(p)) }  // p10: alloc-ok once per run-up, not per window
     }
 
-    /// Median of the first `n` values (copy is fine here: called once per run-up, not per window).
-    private func median(_ v: [Double], _ n: Int) -> Double {
-        guard n > 0 else { return .nan }
-        let s = v.prefix(n).sorted()  // p10: alloc-ok once per run-up, not per window
-        return n % 2 == 1 ? s[n / 2] : 0.5 * (s[n / 2 - 1] + s[n / 2])
+    private func appendRoughFindings(_ out: inout [Finding]) {
+        assert(isReady)
+        if isBothRougher {
+            let each = rises(overOther: false)
+            out.append(.bothRougher(riseDB: min(each.left, each.right)))  // p10: alloc-ok once per run-up, not per window
+            return
+        }
+        let one = rises(overOther: true)
+        if one.left > MagCheckAssist.roughnessRiseDB { out.append(.rougherOn(.left, riseDB: one.left)) }  // p10: alloc-ok once per run-up, not per window
+        if one.right > MagCheckAssist.roughnessRiseDB { out.append(.rougherOn(.right, riseDB: one.right)) }  // p10: alloc-ok once per run-up, not per window
     }
 }

@@ -4,19 +4,22 @@ import Foundation
 /// awake is the battery cost, not the FFTs, so this decides listening windows; the DSP is cheap.
 ///
 /// Budget: at most ~3%/h of iPad battery on top of normal EFB use. How:
-///  - Mag check: listen continuously, but only while the run-up sheet is open (~1 min).
+///  - Mag check: listen continuously, but only until its result shows (~1 min).
 ///  - In flight: duty-cycle 8 s of every 30 s, switching to continuous only after a suspicious
 ///    window, and back once it clears.
 ///  - Not airborne and no mag check: do not listen at all.
 ///  - Back off entirely in Low Power Mode, at thermal state `.serious` or worse (an iPad on a sunny
 ///    glareshield), or below 20% battery while unplugged. The UI shows "paused" with the reason so
-///    the pilot never mistakes silence for "engine normal".
+///    the pilot never mistakes silence for "engine normal". Only heat stops a run-up: it takes minutes, and a check that
+///    breaks off leaves the switch on one mag.
 ///
 /// Pure value logic so it can be unit-tested without a device.
 struct ListenerPowerPolicy {
     static let dutyListenSeconds = 8.0
     static let dutyPeriodSeconds = 30.0
     static let minBatteryUnplugged: Float = 0.20
+    /// So long is a run-up at most. After this somebody forgot it, and then the battery counts again.
+    static let runUpSeconds = 900.0
 
     struct Inputs: Equatable {
         var lowPowerMode = false
@@ -25,14 +28,21 @@ struct ListenerPowerPolicy {
         var batteryLevel: Float = -1
         var charging = false
         var airborne = false
-        var magCheckOpen = false
+        /// A mag check without a result, or a test run.
+        var runUpOpen = false
+        /// The sound screen.
+        var soundOpen = false
         /// The last window was suspicious: stay on continuously until it clears.
         var suspicious = false
-        /// Seconds since monitoring started, for the duty cycle.
+        /// Seconds since the screen was opened or monitoring started.
         var elapsed: TimeInterval = 0
     }
 
-    enum PauseReason: Equatable { case lowPowerMode, hot, lowBattery }
+    enum PauseReason: Equatable {
+        case lowPowerMode, hot, lowBattery
+        /// For the list of what was not recorded.
+        var words: String { self == .hot ? "the device was too hot" : self == .lowBattery ? "the battery was below 20%" : "Low Power Mode was on" }
+    }
 
     enum Decision: Equatable {
         case listen
@@ -43,10 +53,11 @@ struct ListenerPowerPolicy {
     }
 
     static func decide(_ i: Inputs) -> Decision {
-        if i.lowPowerMode { return .paused(.lowPowerMode) }
+        let mayPause = !(i.runUpOpen && i.elapsed < runUpSeconds)
+        if i.lowPowerMode && mayPause { return .paused(.lowPowerMode) }
         if i.thermal == .serious || i.thermal == .critical { return .paused(.hot) }
-        if !i.charging && i.batteryLevel >= 0 && i.batteryLevel < minBatteryUnplugged { return .paused(.lowBattery) }
-        if i.magCheckOpen { return .listen }
+        if !i.charging && i.batteryLevel >= 0 && i.batteryLevel < minBatteryUnplugged && mayPause { return .paused(.lowBattery) }
+        if i.runUpOpen || i.soundOpen { return .listen }
         guard i.airborne else { return .idle }
         if i.suspicious { return .listen }
         let phase = i.elapsed.truncatingRemainder(dividingBy: dutyPeriodSeconds)

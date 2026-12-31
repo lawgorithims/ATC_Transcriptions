@@ -59,7 +59,7 @@ final class AircraftProfileTests: XCTestCase {
     func testPowerplantRoundTrip() {
         var bonanza = seneca()
         bonanza.powerplant = PowerplantSpec(engineCount: 2, cylinders: 6, propBlades: 3,
-                                            gearRatio: 1.0, rpmMin: 600, rpmMax: 2_700, induction: .injected)
+                                            gearRatio: 1.0, rpmMin: 600, rpmMax: 2_700, induction: .injected, ignition: .oneElectronic)
         AircraftStore.save([bonanza])
         XCTAssertEqual(AircraftStore.load().first?.powerplant, bonanza.powerplant)
     }
@@ -71,6 +71,7 @@ final class AircraftProfileTests: XCTestCase {
         XCTAssertEqual(spec.propBlades, 2)
         XCTAssertEqual(spec.gearRatio, 1.0)
         XCTAssertEqual(spec.induction, .carbureted)
+        XCTAssertEqual(spec.ignition, .magnetos)
     }
 
     func testPowerplantValidation() {
@@ -84,6 +85,18 @@ final class AircraftProfileTests: XCTestCase {
         XCTAssertEqual(PowerplantSpec(gearRatio: .nan).problems(), [.gearRatio])
         XCTAssertEqual(PowerplantSpec(rpmMin: 2_700, rpmMax: 2_700).problems(), [.rpmRange])
         XCTAssertEqual(PowerplantSpec(engineCount: 3).problems(), [.engineCount])
+    }
+
+    /// Typed "2.43:1", as the Rotax manual prints it, used to be saved as direct drive without a word.
+    func testGearRatioAsTyped() throws {
+        XCTAssertEqual(PowerplantSpec.gearRatio(from: "  "), 1.0, "blank is direct drive")
+        for typed in ["2.43:1", "1:2.43", "2.43", " 2,43 : 1 ", "0.41152263"] {
+            XCTAssertEqual(try XCTUnwrap(PowerplantSpec.gearRatio(from: typed), typed), 1 / 2.43, accuracy: 1e-6, typed)
+        }
+        XCTAssertEqual(PowerplantSpec.gearRatio(from: "0.667 "), 0.667)
+        for typed in ["geared", "2.43:", ":1", "1:2:3", "0", "-2", "2.43:0"] {
+            XCTAssertNil(PowerplantSpec.gearRatio(from: typed), typed)
+        }
     }
 
     func testPowerplantOrders() {

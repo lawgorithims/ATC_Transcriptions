@@ -12,6 +12,8 @@ struct EngineWindowResult: Equatable {
     /// raises the floor rather than the lines.
     let floorDB: Double
     let clipped: Bool
+    /// Mean power of the firing lines, dB. It says how loud the engine is, so only differences mean anything.
+    var fireDB = Double.nan
 
     var isMeasured: Bool { rpm.isFinite && horDB.isFinite && floorDB.isFinite }
 }
@@ -38,21 +40,21 @@ final class RoughnessFeatures {
         assert(orders.fire > 0)
     }
 
-    /// (horDB, floorDB) at `rpm`; (NaN, NaN) when no firing line or floor bin is in band.
-    func measure(_ power: UnsafeBufferPointer<Float>, rpm: Double) -> (horDB: Double, floorDB: Double) {
-        guard power.count == PowerplantDSP.specCount, rpm.isFinite, rpm > 0 else { return (.nan, .nan) }
+    /// The features at `rpm`; all NaN when no firing line or floor bin is in band.
+    func measure(_ power: UnsafeBufferPointer<Float>, rpm: Double) -> (horDB: Double, floorDB: Double, fireDB: Double) {
+        guard power.count == PowerplantDSP.specCount, rpm.isFinite, rpm > 0 else { return (.nan, .nan, .nan) }
         for i in 0..<mask.count { mask[i] = true }
         let e = rpm / 60
         let tol = PowerplantDSP.lineTolOrder * e
         let lines = sumLines(power, crankHz: e, tol: tol)
         let floorMean = meanFloor(power)
-        guard lines.nFire > 0, lines.nNon > 0, floorMean.isFinite else { return (.nan, .nan) }
-        let eps = Double(PowerplantDSP.eps)
+        guard lines.nFire > 0, lines.nNon > 0, floorMean.isFinite else { return (.nan, .nan, .nan) }
+        let eps = Double(PowerplantDSP.eps), fire = lines.fire / Double(lines.nFire) + eps
         let hor = lines.horSum / Double(lines.nNon)
         let lineBins = 2 * tol / PowerplantDSP.binHz + 1
-        let floor = 10 * log10((floorMean * lineBins + eps) / (lines.fire / Double(lines.nFire) + eps))
-        assert(hor.isFinite && floor.isFinite)
-        return (hor, floor)
+        let floor = 10 * log10((floorMean * lineBins + eps) / fire)
+        assert(hor.isFinite && floor.isFinite && fire > 0)
+        return (hor, floor, 10 * log10(fire))
     }
 
     /// FFT bins within `tol` Hz of `f`, clamped to the spectrum. Shared with `EngineDisplayFrame`.
@@ -129,6 +131,7 @@ final class RoughnessFeatures {
 /// Spectrum -> RPM -> features for one window. One instance per aircraft spec and analysis queue.
 final class EngineAnalyzer {
     let orders: EngineOrders
+    private let isTwin: Bool
     private let spectrum = EngineSpectrum()
     private let tracker: RPMTracker
     private let features: RoughnessFeatures
@@ -136,23 +139,51 @@ final class EngineAnalyzer {
     init?(spec: PowerplantSpec) {
         guard let o = EngineOrders(spec) else { return nil }
         orders = o
+        isTwin = spec.engineCount == 2
         tracker = RPMTracker(orders: o)
         features = RoughnessFeatures(orders: o)
         assert(tracker.orders == features.orders)
     }
 
+    /// With a range to look in, RPM from the search over everything counts only when it fits better by this much
+    /// (log10 units). An engine that turns slower than the range fits it about as well at 1.5 or 2 times its RPM,
+    /// and a faster one at 2/3 or 3/4, but its own RPM fits clearly better. In 7,500 simulated run-ups
+    /// (2026-12-30) 0.3% were misread this way, 0.4% with the range alone, and 1.2% without a range. The weak spot is
+    /// a rare kind of engine: six cylinders, a 2:1 gearbox and 2 or 4 blades often fit 1.5 times their RPM clearly
+    /// better, and about 7% of their healthy mag checks go wrong.
+    static let clearlyBetter = 0.4
+    /// Except at 2/3 of the RPM found in the range, where any lead will do. A slow engine often fits 1.5 times its
+    /// RPM too, but in 31,000 simulated windows no run-up and no mag was ever taken for 2/3 of its own. Without
+    /// this, 2% of the mags that drop by a third passed for ones with a small drop. With it, 0.2%.
+    /// Not on a twin: its other engine idles at about 2/3 of run-up RPM. That one was taken for the mag, and hid
+    /// 19 of 420 live ones.
+    static let twoThirds = 0.64...0.70
+
     /// Analyse one 2 s, 4 kHz window. `clipped` comes from the capture side, which sees the raw
-    /// samples before resampling smooths a clipped peak away.
+    /// samples before resampling smooths a clipped peak away. With a `band`, RPM is searched there and everywhere.
+    /// The band wins, unless the other one fits clearly better: the throttle moved, or a mag drops very far.
     func analyze(_ window: UnsafeBufferPointer<Float>, previousRPM: Double,
-                 clipped: Bool) -> EngineWindowResult {
+                 band: ClosedRange<Double>? = nil, clipped: Bool) -> EngineWindowResult {
         let bad = EngineWindowResult(rpm: .nan, confidence: 0, horDB: .nan, floorDB: .nan, clipped: clipped)
         guard window.count == PowerplantDSP.windowLength, spectrum.analyze(window) else { return bad }
-        let est = spectrum.logPower.withUnsafeBufferPointer { tracker.track($0, previousRPM: previousRPM) }
+        let est = search(previousRPM: previousRPM, band: band)
         guard est.rpm.isFinite else { return bad }
         let f = spectrum.power.withUnsafeBufferPointer { features.measure($0, rpm: est.rpm) }
         assert(est.confidence.isFinite)
         return EngineWindowResult(rpm: est.rpm, confidence: est.confidence, horDB: f.horDB,
-                                  floorDB: f.floorDB, clipped: clipped)
+                                  floorDB: f.floorDB, clipped: clipped, fireDB: f.fireDB)
+    }
+
+    private func search(previousRPM: Double, band: ClosedRange<Double>?) -> RPMEstimate {
+        assert(spectrum.logPower.count == PowerplantDSP.specCount)
+        return spectrum.logPower.withUnsafeBufferPointer {
+            let found = tracker.track($0, previousRPM: previousRPM, band: band)
+            guard band != nil else { return found }
+            let anywhere = tracker.track($0, previousRPM: previousRPM)
+            let isTwoThirds = !isTwin && EngineAnalyzer.twoThirds.contains(anywhere.rpm / found.rpm)
+            let lead = isTwoThirds ? 0 : EngineAnalyzer.clearlyBetter
+            return anywhere.confidence > found.confidence + lead ? anywhere : found
+        }
     }
 
     /// Fill the display frame from the window just analysed (call right after `analyze`; the

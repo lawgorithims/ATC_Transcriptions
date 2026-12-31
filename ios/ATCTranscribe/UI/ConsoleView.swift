@@ -74,7 +74,7 @@ struct ConsoleView: View {
             // where `homeArea`'s Resume banner owns the screen and nothing is meant to be live.
             if !model.standby {
                 MapChrome(widgets: widgets, topInset: max(topChromeHeight, 96),
-                          live: scenePhase != .background && !model.showRouteMap && model.selectedTab == .map)
+                          live: scenePhase != .background && !model.isMapCovered && model.selectedTab == .map)
                     .environmentObject(model)
             }
         }
@@ -1474,6 +1474,8 @@ struct FlightPlanBar: View {
     @State private var altitudeText = ""
     @State private var alternateText = ""
     @State private var editingAircraft: AircraftProfile?
+    @State private var checkingMags: AircraftProfile?
+    @State private var showEngineTest = false
     @State private var showHangar = false
     @State private var confirmClear = false
     @State private var showGlideGaps = false
@@ -1517,6 +1519,15 @@ struct FlightPlanBar: View {
         .onChange(of: alternateFocused) { _, focused in if !focused { commitAlternate() } }
         .task(id: model.flightPlan) { fplURL = await model.writeFPLFile() }
         .sheet(item: $editingAircraft) { AircraftSheet(profile: $0).environmentObject(model) }
+        .fullScreenCover(item: $checkingMags) { MagCheckSheet(aircraft: $0).environmentObject(model) }
+        .fullScreenCover(isPresented: $showEngineTest) {
+            NavigationStack {
+                EngineTestView().environmentObject(model)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showEngineTest = false } } }
+            }
+            .tint(model.palette.accent)
+            .preferredColorScheme(model.theme.colorScheme)
+        }
         // The hangar supplies no chrome of its own (Settings pushes it), so the stack + Done are here.
         .sheet(isPresented: $showHangar) {
             NavigationStack {
@@ -1584,6 +1595,8 @@ struct FlightPlanBar: View {
     /// The callsign box: shows the filed aircraft; tapping picks another saved aircraft or adds one.
     private func aircraftChip(_ p: Palette) -> some View {
         Menu {
+            // At the run-up area the way through Settings is too long. First, because the rows below file another aircraft.
+            if Features.engineListener { engineEntries }
             ForEach(model.aircraftProfiles) { profile in
                 Button {
                     Haptics.impact(.light)
@@ -1639,6 +1652,19 @@ struct FlightPlanBar: View {
         }
         .accessibilityIdentifier("plan-aircraft")
         .accessibilityLabel("Aircraft")
+    }
+
+    @ViewBuilder
+    private var engineEntries: some View {
+        if let a = model.selectedAircraft, a.powerplant?.isValid == true {
+            Button { checkingMags = a } label: { Label("Mag check (beta), \(a.callsign)…", systemImage: "waveform") }
+                .accessibilityIdentifier("aircraft-magcheck")
+        }
+        if Features.engineRecorder {
+            Button { showEngineTest = true } label: { Label("Engine test…", systemImage: "record.circle") }
+                .accessibilityIdentifier("aircraft-engine-test")
+        }
+        Divider()
     }
 
     /// The cruise-altitude box, e.g. "16000 ft". Commits on focus loss / collapse / Send (the

@@ -4,11 +4,13 @@ Pipeline, per analysis window (2 s of 4 kHz mono audio, hop 0.5 s):
   1. Hann-windowed power spectrum, zero-padded to 16384 points (0.244 Hz bins).
   2. RPM without a tach: grid-search crank rate E over the aircraft's RPM range, scoring
         mean log-power on the firing + prop harmonic template
-      - mean log-power at the midpoints between firing harmonics (sub-harmonic penalty).
-     The penalty stops the pick landing an octave too high; a too-low pick scores worse because
-     half its template lines land on gaps. Parabolic refinement of the best grid point.
+      - mean log-power on the quarter-order gaps, where no engine line can be, healthy or not.
+     A pick that is too low scores worse, because many of its template lines land on nothing. One that
+     is too high can score as well as the truth: see `track_rpm` for what is done about it. Parabolic
+     refinement of the best grid point.
   3. Features at the tracked E, over lines between F_MIN (mic roll-off) and F_MAX:
-        HOR_dB   = 10 log10( power on non-firing half-order lines / power on firing lines )
+        HOR_dB   = mean over the non-firing half-order lines of
+                   10 log10( the line's power / mean power of the firing lines either side of it )
                    (prop-only lines, e.g. a geared engine's k*B*ratio orders, are excluded)
         floor_dB = between-line spectral floor relative to the mean firing line
                    (random/intermittent misfire raises the floor, not the lines)
@@ -45,6 +47,7 @@ class Powerplant:
     gear_ratio: float = 1.0
     rpm_min: float = 500.0
     rpm_max: float = 2900.0
+    engines: int = 1
 
 
 @dataclass
@@ -84,6 +87,12 @@ def line_power(P: np.ndarray, f: float, tol_hz: float) -> float:
     return float(np.sum(P[lo:hi + 1]))
 
 
+def prop_off_grid(pp: Powerplant) -> bool:
+    """True when the prop's lines do not land on the firing grid (geared engines, odd blade counts)."""
+    ratio = pp.blades * pp.gear_ratio / (pp.cylinders / 2.0)
+    return abs(ratio - round(ratio)) > 1e-6
+
+
 def is_prop_order(order: float, pp: Powerplant) -> bool:
     step = pp.blades * pp.gear_ratio
     k = round(order / step)
@@ -105,7 +114,7 @@ def template_score(P: np.ndarray, E: float, pp: Powerplant) -> float:
     Every engine line, healthy or faulty, sits on the 0.5E grid, so the quarter orders between
     them ((m + 0.5) * 0.5E) are gaps for the TRUE E whatever the fault. A too-low candidate puts
     half its firing template on gaps or weaker fault lines and loses. A too-high candidate (2E) can
-    tie on a healthy engine; `track_rpm` resolves that by preferring the lowest near-best peak.
+    tie on a healthy engine: see `track_rpm`.
     """
     fire = pp.cylinders / 2.0
     step = pp.blades * pp.gear_ratio
@@ -115,7 +124,7 @@ def template_score(P: np.ndarray, E: float, pp: Powerplant) -> float:
             break
         if _band(k * fire * E):
             on.append(peak_log_power(P, k * fire * E))
-    if abs(step / fire - round(step / fire)) > 1e-6:          # prop lines off the firing grid
+    if prop_off_grid(pp):
         for k in range(1, 64):
             if _top(k * step, E):
                 break
@@ -133,11 +142,22 @@ def template_score(P: np.ndarray, E: float, pp: Powerplant) -> float:
 
 
 PEAK_HALF_WIDTH = 0.05     # a grid point is a peak if it is the max within +/-5% in E
-OCTAVE_MARGIN = 0.5        # lower peaks within this score (log10) of the best are octave suspects
-EXTRA_LINE_DROP = 0.5      # a lower peak's extra firing lines must be within 5 dB of the shared ones
+EXTRA_LINE_DROP = 0.5      # a lower peak's extra lines must be within 5 dB of the shared ones
 FAULT_LINE_DROP = 0.75     # extra lines > 7.5 dB weaker than shared ones are fault lines: move up
 UP_MULTIPLES = (2, 3)      # dead cylinder: a 4-cyl looks like E/2 or E/4, a 6-cyl like E/2 or E/3
 TRACK_WINDOW = 0.15        # once locked, search only +/-15% of the previous RPM
+
+
+@dataclass(frozen=True)
+class Rules:
+    """How to decide between an RPM and its multiples, in log10 units (x10 = dB)."""
+    octave_margin: float    # lower peaks within this score of the best are octave suspects
+    climb_margin: float     # move up only to an RPM that scores within this
+    by_kind: bool           # compare lines of the same kind only
+
+
+BAND_RULES = Rules(0.5, math.inf, False)
+WIDE_RULES = Rules(0.3, 0.2, True)
 
 
 def _peaks(grid: np.ndarray, scores: np.ndarray):
@@ -161,12 +181,39 @@ def _refine(grid: np.ndarray, scores: np.ndarray, i: int) -> float:
     return E
 
 
-def _extra_vs_shared(P: np.ndarray, low: float, high: float, pp: Powerplant) -> float:
-    """Mean log-power of `low`'s firing lines that `high` does not explain, minus the shared ones.
+def _near_firing(order: float, fire: float) -> bool:
+    ratio = order / fire
+    return round(ratio) >= 1 and abs(ratio - round(ratio)) < 0.02
 
-    Healthy engine, low = E, high = 2E: the extra lines are real firing lines (about 0).
+
+def _extra_lines(P: np.ndarray, low: float, high: float, pp: Powerplant, rules: Rules) -> float:
+    """How much stronger `low`'s lines are where `high` has none than where it has one, in log10 units.
+    NaN, which decides nothing, when there is nothing to compare.
+
+    Healthy engine, low = E, high = 2E: the extra lines are real (about 0).
     Dead cylinder, low = E/2, high = E: the extra lines are the weaker half-order fault lines (< -0.95).
     """
+    return (_extra_vs_shared_by_kind if rules.by_kind else _extra_vs_shared)(P, low, high, pp)
+
+
+def _extra_vs_shared_by_kind(P: np.ndarray, low: float, high: float, pp: Powerplant) -> float:
+    """Every line of `low`, firing and prop, against the shared ones of its kind: exhaust, prop or both."""
+    fire, step = pp.cylinders / 2.0, pp.blades * pp.gear_ratio
+    kinds = [([], []) for _ in range(3)]                    # (extra, shared) of each kind
+    lines = [(k * fire, 2 if is_prop_order(k * fire, pp) else 0) for k in range(1, 64)]
+    lines += [(k * step, 1) for k in range(1, 64) if not _near_firing(k * step, fire)]
+    for order, kind in lines:
+        if _top(order, low) or not _band(order * low):
+            continue
+        at_high = order * low / high
+        shared = _near_firing(at_high, fire) or is_prop_order(at_high, pp)
+        kinds[kind][1 if shared else 0].append(peak_log_power(P, order * low))
+    diffs = [x - np.mean(shared) for extra, shared in kinds if shared for x in extra]
+    return float(np.mean(diffs)) if diffs else math.nan
+
+
+def _extra_vs_shared(P: np.ndarray, low: float, high: float, pp: Powerplant) -> float:
+    """`low`'s firing lines only, whatever the prop does."""
     fire = pp.cylinders / 2.0
     shared, extra = [], []
     for k in range(1, 64):
@@ -175,23 +222,21 @@ def _extra_vs_shared(P: np.ndarray, low: float, high: float, pp: Powerplant) -> 
         f = k * fire * low
         if not _band(f):
             continue
-        ratio = f / (fire * high)
-        (shared if abs(ratio - round(ratio)) < 0.02 and round(ratio) >= 1 else extra).append(
-            peak_log_power(P, f))
+        (shared if _near_firing(f / high, fire) else extra).append(peak_log_power(P, f))
     if not shared or not extra:
-        return -math.inf
+        return math.nan
     return float(np.mean(extra) - np.mean(shared))
 
 
-def _choose(P: np.ndarray, grid: np.ndarray, scores: np.ndarray, peaks, pp: Powerplant) -> int:
+def _choose(P: np.ndarray, grid: np.ndarray, scores: np.ndarray, peaks, pp: Powerplant, rules: Rules) -> int:
     """Best peak, unless a lower near-best peak is the true fundamental (octave-up guard)."""
     best = max(peaks, key=lambda i: scores[i])
     for i in sorted(peaks, key=lambda i: grid[i]):
         if i == best or grid[i] >= grid[best]:
             break
-        if scores[i] < scores[best] - OCTAVE_MARGIN:
+        if scores[i] < scores[best] - rules.octave_margin:
             continue
-        if _extra_vs_shared(P, grid[i], grid[best], pp) >= -EXTRA_LINE_DROP:
+        if _extra_lines(P, grid[i], grid[best], pp, rules) >= -EXTRA_LINE_DROP:
             return i
     return best
 
@@ -204,13 +249,15 @@ def _near_best(grid: np.ndarray, scores: np.ndarray, target: float) -> int:
     return int(near[np.argmax(scores[near])])
 
 
-def _move_up(P: np.ndarray, grid: np.ndarray, scores: np.ndarray, i: int, pp: Powerplant) -> int:
+def _move_up(P: np.ndarray, grid: np.ndarray, scores: np.ndarray, i: int, pp: Powerplant, rules: Rules) -> int:
     """Climb out of a sub-harmonic: a rough engine's half-order lines can make E/2 or E/3 win."""
     for _ in range(3):                         # bounded: at most 3 climbs (E/4 -> E/2 -> E)
         moved = False
         for m in UP_MULTIPLES:
             j = _near_best(grid, scores, m * grid[i])
-            if j >= 0 and _extra_vs_shared(P, grid[i], grid[j], pp) < -FAULT_LINE_DROP:
+            if j < 0 or scores[j] < scores[i] - rules.climb_margin:
+                continue
+            if _extra_lines(P, grid[i], grid[j], pp, rules) < -FAULT_LINE_DROP:
                 i, moved = j, True
                 break
         if not moved:
@@ -218,13 +265,22 @@ def _move_up(P: np.ndarray, grid: np.ndarray, scores: np.ndarray, i: int, pp: Po
     return i
 
 
-def track_rpm(P: np.ndarray, pp: Powerplant, prev_rpm: float = math.nan):
+def track_rpm(P: np.ndarray, pp: Powerplant, prev_rpm: float = math.nan, band=None):
     """Return (rpm, confidence). Confidence is the chosen line-over-gap contrast in log10 (x10 = dB).
 
     With a previous confident RPM the search is limited to +/-15% around it (RPM cannot jump that far
     in one hop), which also keeps a sudden rough engine from pulling the track onto a sub-harmonic.
+    With a `band` (low, high RPM) it is limited to that: the mag check knows where RPM can be.
+
+    From idle to redline, without a band, WIDE_RULES compare each line with others of its kind only. At idle
+    the prop is louder than the exhaust, so the firing lines between its own look like a rough engine's. Of
+    5,200 simulated windows (2026-12-30) 20% read 1/2, 2/3, 1.5, 2 or 3 times the RPM with BAND_RULES, and
+    4% with WIDE_RULES. In the mag check's range it is the other way round, 0.3% against 0.7%, so
+    `search_rpm` asks both.
     """
     e_lo, e_hi = pp.rpm_min / 60.0, pp.rpm_max / 60.0
+    if band is not None:
+        e_lo, e_hi = max(e_lo, band[0] / 60.0), min(e_hi, band[1] / 60.0)
     if math.isfinite(prev_rpm):
         e_lo = max(e_lo, prev_rpm / 60.0 * (1 - TRACK_WINDOW))
         e_hi = min(e_hi, prev_rpm / 60.0 * (1 + TRACK_WINDOW))
@@ -233,8 +289,33 @@ def track_rpm(P: np.ndarray, pp: Powerplant, prev_rpm: float = math.nan):
     peaks = _peaks(grid, scores)
     if not peaks:
         return math.nan, 0.0
-    chosen = _move_up(P, grid, scores, _choose(P, grid, scores, peaks, pp), pp)
+    rules = WIDE_RULES if band is None else BAND_RULES
+    chosen = _move_up(P, grid, scores, _choose(P, grid, scores, peaks, pp, rules), pp, rules)
     return _refine(grid, scores, chosen) * 60.0, float(scores[chosen])
+
+
+CLEARLY_BETTER = 0.4      # RPM from the search over everything has to fit this much better, log10 units
+TWO_THIRDS = (0.64, 0.70)  # except here, as a share of the RPM found in the band: any lead will do on a single
+
+
+def search_rpm(P: np.ndarray, pp: Powerplant, prev_rpm: float = math.nan, band=None):
+    """`track_rpm` in `band` and everywhere. The band wins, unless the other one fits clearly better.
+
+    An engine that turns slower than the band fits it at 1.5 or 2 times its RPM, and a faster one at 2/3 or
+    3/4. In a mag check that is the throttle moving, or a mag that drops very far, and it must not pass for a
+    run-up or for a small drop. In 7,500 simulated run-ups 0.3% were misread this way, 0.4% with the band
+    alone, and 1.2% without a band.
+
+    At 2/3 of the band's RPM any lead will do: a slow engine often fits 1.5 times its RPM too, but in 31,000
+    simulated windows no run-up and no mag was ever taken for 2/3 of its own. Not on a twin: its other engine
+    idles at about 2/3 of run-up RPM."""
+    found = track_rpm(P, pp, prev_rpm, band)
+    if band is None:
+        return found
+    anywhere = track_rpm(P, pp, prev_rpm)
+    is_two_thirds = pp.engines == 1 and TWO_THIRDS[0] <= anywhere[0] / found[0] <= TWO_THIRDS[1]
+    lead = 0.0 if is_two_thirds else CLEARLY_BETTER
+    return anywhere if anywhere[1] > found[1] + lead else found
 
 
 def _neighbour_firing(P: np.ndarray, order: float, E: float, tol: float, fire: float) -> float:
@@ -290,10 +371,10 @@ def features(P: np.ndarray, rpm: float, pp: Powerplant):
 
 
 def analyze_window(x: np.ndarray, pp: Powerplant, prev_rpm: float = math.nan,
-                   full_scale: float = 1.0) -> WindowResult:
+                   full_scale: float = 1.0, band=None) -> WindowResult:
     clipped = bool(np.max(np.abs(x)) >= 0.999 * full_scale)
     P = power_spectrum(x)
-    rpm, conf = track_rpm(P, pp, prev_rpm)
+    rpm, conf = search_rpm(P, pp, prev_rpm, band)
     if not math.isfinite(rpm):
         return WindowResult(rpm, 0.0, math.nan, math.nan, clipped)
     hor, floor = features(P, rpm, pp)

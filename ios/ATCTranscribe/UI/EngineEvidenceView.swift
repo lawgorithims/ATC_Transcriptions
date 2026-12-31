@@ -1,11 +1,13 @@
 import SwiftUI
 
-/// The verdict and the conditions behind it. Every line is something the detector actually checks,
-/// in the order it checks them, so the pilot can see which one decided the outcome, including why
-/// it is NOT judging right now.
+/// The verdict and the conditions behind it. Every line is something the detector actually checks, so
+/// the pilot can see which one decided the outcome, including why it is NOT judging right now. While the
+/// microphone is off, only the reason for that is shown. Without in-flight listening there is no learned
+/// normal to judge against, so the verdict says that and the lines about it are left out.
 struct EngineEvidenceView: View {
     @ObservedObject var listener: EngineListener
     let frame: EngineDisplayFrame
+    let gearRatio: Double
     let palette: Palette
 
     enum Mark { case ok, flag, info }
@@ -21,35 +23,47 @@ struct EngineEvidenceView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: v.icon)
-                Text(v.text).font(.dsLabelBold)
+                Text(v.text).font(EngineType.strong)
             }
             .foregroundStyle(v.color)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("engine-sound-verdict")
-            VStack(alignment: .leading, spacing: 5) {
-                ForEach(lines) { l in row(l) }
-            }
-            persistence
-            if frame.horDeltaDB.isFinite {
-                gauge("Between-firing tones", z: frame.zHOR, deltaDB: frame.horDeltaDB)
-                gauge("Noise floor", z: frame.zFloor, deltaDB: frame.floorDeltaDB)
-            }
+            if listener.status == .listening { evidence } else { MicrophoneSettingsButton(id: "engine-sound-microphone") }
+        }
+    }
+
+    @ViewBuilder private var evidence: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(lines) { l in row(l) }
+        }
+        if frame.hasLock {      // in simulated cabins (2026-12-30) 1 in 8 airplanes did at idle
+            Text("Compare the RPM with your tach. At idle it can read 1.5, 2 or 3 times too high.")
+                .font(EngineType.small).foregroundStyle(palette.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if Features.engineInFlightListening { persistence }
+        if frame.horDeltaDB.isFinite {
+            gauge("Between-firing tones", z: frame.zHOR, deltaDB: frame.horDeltaDB)
+            gauge("Noise floor", z: frame.zFloor, deltaDB: frame.floorDeltaDB)
         }
     }
 
     // MARK: verdict
 
     private var verdict: (text: String, icon: String, color: Color) {
-        if listener.status != .listening && frame.rowsFilled == 0 {
-            return (listener.status.pilotText(listening: "Listening."), "mic.slash", palette.textDim)
+        if listener.status != .listening {
+            return (listener.status.pilotText(listening: "Listening."), "mic.slash", palette.warn)
         }
         switch listener.assessment {
         case .differsFromBaseline:
             return ("Differs from this engine's normal", "exclamationmark.triangle", palette.warn)
         case .normal:
             return ("Sounds like this engine's normal", "checkmark.circle", palette.good)
+        case .noAssessment(.noBaseline) where !Features.engineInFlightListening:
+            return ("Engine heard. This screen shows its sound and does not judge it.", "waveform", palette.text)
         case .noAssessment(let why):
-            return ("Not judging: " + Self.reason(why), "pause.circle", palette.textDim)
+            return ((Features.engineInFlightListening ? "Not judging: " : "Waiting: ") + Self.reason(why),
+                    "pause.circle", palette.textDim)
         case nil:
             return ("Listening for the engine…", "waveform", palette.textDim)
         }
@@ -70,19 +84,20 @@ struct EngineEvidenceView: View {
 
     private var lines: [Line] {
         var out: [Line] = []
-        let r = listener.latest
+        guard let r = listener.latest else { return out }
         if frame.hasLock {
-            out.append(Line(id: 0, mark: .ok, text: String(format: "Engine found at %@ RPM, tones %.0f dB above the gaps",
-                                                           MagCheckSheet.rpm(frame.rpm), frame.confidence * 10)))
+            out.append(Line(id: 0, mark: .ok, text: String(format: "Engine found at %@, tones %.0f dB above the gaps",
+                                                           MagCheckWords.engineRPM(frame.rpm, gearRatio), frame.confidence * 10)))
         } else {
             out.append(Line(id: 0, mark: .flag, text: "Engine tones not found yet"))
         }
-        let changing = listener.assessment == .noAssessment(.rpmChanging)
-        out.append(Line(id: 1, mark: changing ? .flag : .ok, text: changing ? "RPM changing: waits for it to settle" : "RPM steady"))
-        let loud = r?.clipped == true
-        out.append(Line(id: 2, mark: loud ? .flag : .ok, text: loud ? "Input too loud: move the device off the glareshield"
-                                                                   : "Input level fine"))
-        out.append(baselineLine)
+        if frame.hasLock && !r.clipped {
+            let changing = listener.assessment == .noAssessment(.rpmChanging)
+            out.append(Line(id: 1, mark: changing ? .flag : .ok, text: changing ? "RPM changing: waits for it to settle" : "RPM steady"))
+        }
+        out.append(Line(id: 2, mark: r.clipped ? .flag : .ok, text: r.clipped ? "Input too loud: move the device off the glareshield"
+                                                                             : "Input level fine"))
+        if Features.engineInFlightListening { out.append(baselineLine) }
         if frame.horDeltaDB.isFinite {
             out.append(Line(id: 4, mark: frame.zHOR > RoughnessMonitor.zAlert ? .flag : .ok,
                             text: String(format: "Between-firing tones %+.1f dB from normal", frame.horDeltaDB)))
@@ -95,7 +110,7 @@ struct EngineEvidenceView: View {
     private var baselineLine: Line {
         let n = frame.baselineWindows, need = PowerplantBaseline.minWindows
         if n >= need {
-            return Line(id: 3, mark: .ok, text: "Normal learned from \(n) windows near \(MagCheckSheet.rpm(frame.rpm)) RPM")
+            return Line(id: 3, mark: .ok, text: "Normal learned from \(n) windows near \(MagCheckWords.rpm(frame.rpm)) RPM")
         }
         return Line(id: 3, mark: .info, text: "Normal at this RPM: \(n) of \(need) windows learned. "
                     + "It is learned in flight, so ground checks are not judged against it.")
@@ -104,10 +119,10 @@ struct EngineEvidenceView: View {
     private func row(_ l: Line) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: l.mark == .ok ? "checkmark" : (l.mark == .flag ? "exclamationmark.triangle" : "info.circle"))
-                .font(.dsLabelS)
+                .font(EngineType.reading)
                 .foregroundStyle(l.mark == .ok ? palette.good : (l.mark == .flag ? palette.warn : palette.textDim))
-                .frame(width: 14)
-            Text(l.text).font(.dsLabelS).foregroundStyle(palette.text)
+                .frame(width: EngineType.isLarge ? 20 : 14)
+            Text(l.text).font(EngineType.reading).foregroundStyle(palette.text)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

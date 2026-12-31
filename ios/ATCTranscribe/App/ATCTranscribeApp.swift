@@ -21,9 +21,6 @@ struct ATCTranscribeApp: App {
     // premature.
     @StateObject private var account = AccountStore()
     @StateObject private var cloudSync = CloudSyncHost()      // logbook + notes across the pilot's devices
-    // Engine-sound listener (mag check + in-flight roughness advisory). Inert unless the
-    // OBELISK_ENGINE_LISTENER gate is compiled in: every entry point checks Features.engineListener.
-    @StateObject private var engineListener = EngineListener.shared
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -34,6 +31,7 @@ struct ATCTranscribeApp: App {
         // Before any map exists: the only moment no reader can hold a superseded copy open, so it is
         // also when superseded copies are deleted (AvoidMapStore.reload).
         AvoidMapStore.shared.reload()
+        EngineRecording.deleteZip()             // what was shared last has the voices from a cabin, and no list shows it
     }
 
     /// The MapLibre map is now the app's PRIMARY Map-tab engine (toggle: Settings → General → Map engine),
@@ -77,8 +75,12 @@ struct ATCTranscribeApp: App {
                 .environmentObject(account)             // optional sign-in (Settings -> Account)
                 .onAppear {
                     sayStoreProblems()
-                    engineListener.context = model
-                    engineListener.tick()
+                    // Engine-sound listener (mag check + engine sound screen). Inert unless the
+                    // OBELISK_ENGINE_LISTENER gate is compiled in: every entry point checks
+                    // Features.engineListener. Not observed here: it publishes several times a second while
+                    // it listens, and the whole app would be evaluated again each time.
+                    EngineListener.shared.context = model
+                    EngineListener.shared.tick()
                     // Tag each battery sample with what the app is doing (transcription/map/GPS/Stratux).
                     battery.snapshotProvider = { [weak model] in model?.batterySnapshot ?? .placeholder }
                     // So an involuntary sign-out can wait for the wheels to stop — see
@@ -88,7 +90,7 @@ struct ATCTranscribeApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     battery.setForegrounded(phase == .active)
-                    engineListener.setForeground(phase == .active)
+                    EngineListener.shared.setForeground(phase != .background)     // Control Center must not end a mag check
                     // An edit a full disk refused, or a file that would not open, is tried again.
                     model.logbook.retry()
                     notes.retry()

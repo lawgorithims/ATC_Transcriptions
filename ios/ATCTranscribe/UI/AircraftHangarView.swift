@@ -27,6 +27,11 @@ struct AircraftHangarView: View {
     /// tells the two apart by whether the id is already in the hangar.
     @State private var editing: AircraftProfile?
 
+    /// What a test build recorded before this one was installed. They have everybody's voices, so the pilot must be able to share and
+    /// delete them in a build that has nothing else to do with engines.
+    @State private var recordings = EngineRecordingList()
+    private func findRecordings() { if !Features.engineRecorder { recordings = .now() } }
+
     /// At the cap `AppModel.saveAircraft` rejects a new profile outright and says nothing. That was
     /// survivable while the hangar was invisible; on a screen that lists the airplanes, a button
     /// that silently does nothing is worse than one that is plainly unavailable.
@@ -54,6 +59,7 @@ struct AircraftHangarView: View {
                 addButton(p)
                 OwnshipIconPickerCard()
                 if Features.engineListener { EngineSoundHangarCard() }
+                if !Features.engineRecorder && recordings.isAnything { EngineRecordingsCard(list: recordings, changed: findRecordings) }
                 Card(title: "What these numbers do") {
                     Text("Cruise speed and fuel burn drive the flight-plan strip's ETE, ETA and fuel. "
                          + "Glide ratio ranks the nearest airports after an engine failure. Approach "
@@ -70,6 +76,7 @@ struct AircraftHangarView: View {
         .navigationTitle("Aircraft")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("aircraft-hangar")
+        .onAppear(perform: findRecordings)
         // ⚠️ `filesOnSave: false` is the whole reason this screen is safe to open mid-flight: a
         // correction made here must not re-file the plan for whichever airplane the pilot tapped.
         .sheet(item: $editing) { a in
