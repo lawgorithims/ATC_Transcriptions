@@ -51,7 +51,10 @@ echo "== simulator runtimes"
 xcrun simctl list runtimes
 echo "== simulators"
 xcrun simctl list devices available
-python3 ci/scripts/pick_sim.py >> "$GITHUB_ENV"
+python3 ci/scripts/pick_sim.py | tee "$RUNNER_TEMP/sim.env" >> "$GITHUB_ENV"
+# A cold boot takes minutes here. Start it now, without waiting, so it happens during the build.
+udid="$(sed -n 's/^SIM_UDID=//p' "$RUNNER_TEMP/sim.env")"
+xcrun simctl boot "$udid" > /dev/null 2>&1 || true
 
 # ---- where the build puts things, and which files this push changed ---------------------------
 {

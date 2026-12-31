@@ -17,7 +17,7 @@ echo "@@RUN asked for: ${only[*]}"
 export TEST_RUNNER_CI_PROBE_OUT="$RUNNER_TEMP/metal-probe.txt"
 rm -f "$TEST_RUNNER_CI_PROBE_OUT"
 
-bash ci/scripts/xcb.sh RUN test-without-building "${only[@]}" \
+CI_SCHEME=CIUnitTests bash ci/scripts/xcb.sh RUN test-without-building "${only[@]}" \
   -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/unit-$$.xcresult"
 status=$?
 

@@ -4,7 +4,10 @@
 #     ATCTranscribeTests/SomeTestClass/testOneMethod
 #
 # Keep it to tests that need nothing but the code: no network, no downloaded charts, no models.
-# The whole unit suite is hundreds of classes and is not what this job is for.
+# The whole unit suite is hundreds of classes and is not what this job is for. Every unit test is
+# still COMPILED, whatever is listed here.
 ATCTranscribeTests/TrafficAltitudeTests
+ATCTranscribeTests/TrafficAltitudeMapTests
+ATCTranscribeTests/TrafficDetailsTests
 ATCTranscribeTests/OwnshipMotionTests
 ATCTranscribeTests/DemoTrafficTests

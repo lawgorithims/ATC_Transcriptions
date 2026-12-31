@@ -3,6 +3,8 @@
 #
 #   xcb.sh LABEL <xcodebuild action and further arguments>
 #
+# CI_SCHEME chooses the scheme: the project's own `ATCTranscribe` unless set (prepare.sh adds
+# `CIUnitTests`, the app and the unit tests without the UI tests).
 # The summary lines start with `@@LABEL` (see summarize.py). The exit status is xcodebuild's own.
 set -uo pipefail
 
@@ -10,7 +12,7 @@ label="$1"; shift
 log="$RUNNER_TEMP/xcodebuild-$label.log"
 started=$(date +%s)
 
-common=(-project ios/ATCTranscribe.xcodeproj -scheme ATCTranscribe
+common=(-project ios/ATCTranscribe.xcodeproj -scheme "${CI_SCHEME:-ATCTranscribe}"
         -clonedSourcePackagesDirPath "$CI_SPM"
         -skipPackagePluginValidation -skipMacroValidation)
 

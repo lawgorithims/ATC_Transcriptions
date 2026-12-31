@@ -25,17 +25,26 @@ meant to be merged anywhere.
    - **CI-only sources**: `shims/app/*.swift` are copied into the app target and
      `shims/tests/*.swift` into the unit tests. `shims/app` is where a declaration would go if the
      app ever used something only the fork has. It is empty when nothing is needed.
-   - The app's own files are never edited. The job prints `git status` after this step to show it.
-3. Builds the app for the simulator, then the test targets, then runs the tests listed in
-   `only-testing.txt` plus `CIMetalProbeTests` (`scripts/xcb.sh`, `scripts/run_tests.sh`).
-4. Installs the app in the simulator, starts it once for every line of `screenshots.txt`, and prints
+   - **A scheme of its own**, `CIUnitTests`: the app and its unit tests, without the UI tests, so
+     that a UI test that does not compile cannot keep the unit tests from running.
+   - No source file of the app or its tests is edited; `ios/project.yml` is, as said above, and
+     only in the job's own checkout. The job prints `git status` after this step to show it.
+3. Builds the app for the simulator (`scripts/xcb.sh`). Swift and Metal sources alike.
+4. Compiles every unit test, then runs the ones listed in `only-testing.txt` plus
+   `CIMetalProbeTests`, which says what Metal the simulator has (`scripts/run_tests.sh`).
+5. Installs the app in the simulator, starts it once for every line of `screenshots.txt`, and prints
    the screen (`scripts/screenshots.sh`).
+6. Compiles the UI tests. They are never run.
+
+The job is red when step 3 or 4 fails. Steps 5 and 6 are reported in the `@@VERDICT` line and do not
+change the colour.
 
 ## Reading a run
 
 The job uploads no artifacts and uses no caches. Everything it has to say is in the log:
 
-- lines that start with `@@` — `@@APP`, `@@TESTS`, `@@RUN`, `@@METAL`, `@@SHOT`, `@@VERDICT`, …
+- lines that start with `@@` — `@@ENV`, `@@PREP`, `@@APP` (the app), `@@TESTS` (compiling the unit
+  tests), `@@RUN` (running them), `@@METAL`, `@@SHOT`, `@@CRASH`, `@@UITESTS`, `@@VERDICT`.
   Compiler errors are `@@APP error: path:line:col: error: message`, paths relative to the repository.
 - screenshots, as JPEG in base64 between `=====BEGIN-SHOT <name>=====` and `=====END-SHOT <name>=====`.
 
@@ -43,6 +52,18 @@ The job uploads no artifacts and uses no caches. Everything it has to say is in 
 screenshots to files. By hand:
 
     gh run view <run-id> --log | cut -f3- | sed -E 's/^[^ ]*Z //' | grep '^@@'
+
+    gh run view <run-id> --log | cut -f3- | sed -E 's/^[^ ]*Z //' \
+      | sed -n '/^=====BEGIN-SHOT map-baseline=====$/,/^=====END-SHOT map-baseline=====$/p' \
+      | grep -v '^=====' | base64 -d > map-baseline.jpg
+
+## Which Xcode
+
+The `macos-26` image and Xcode 26.6, the version the app's own documents name. It matters: with
+Xcode 26.3, the newest on the `macos-15` image, the same commit does not compile (the type checker
+gives up on one expression in `FAAChartCompiler.swift`, and `cos` is ambiguous in
+`AirportSymbolRenderer.swift`). Those are differences between compilers, not errors this job is
+meant to find, so the Xcode is pinned in the workflow's `env:` block.
 
 ## What to change
 

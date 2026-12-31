@@ -25,6 +25,9 @@ echo "@@PREP maplibre stand-in version=$version slices=$slices"
 # ---- llama: nothing in its place; the project stops asking for it ----------------------------
 python3 ci/scripts/strip_llama.py ios/project.yml
 
+# ---- a scheme for the unit tests alone -------------------------------------------------------
+python3 ci/scripts/add_ci_scheme.py ios/project.yml
+
 # ---- CI-only sources -------------------------------------------------------------------------
 # ci/shims/app/*.swift   -> the app target   (declarations the stand-in MapLibre lacks)
 # ci/shims/tests/*.swift -> the unit tests   (the Metal probe)

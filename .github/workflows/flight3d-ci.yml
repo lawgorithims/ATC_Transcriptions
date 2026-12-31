@@ -27,7 +27,9 @@ env:
   MAPLIBRE_URL: https://github.com/maplibre/maplibre-native/releases/download/ios-v6.27.0/MapLibre.dynamic.xcframework.zip
   MAPLIBRE_SHA256: 57c610ca85c47a82deb24317e33dc72bb481024d99505cd5f8bd552048676c6b
   # The newest installed Xcode whose version starts with this. Empty = whatever the runner selects.
-  XCODE_PREFERENCE: "26."
+  # 26.6 is the Xcode the app's own documents name. With 26.3 (the newest on the macos-15 image) the
+  # app does not compile: see ci/README.md.
+  XCODE_PREFERENCE: "26.6"
   # Simulators to look for, best first, as regular expressions on the device name.
   SIM_PREFERENCE: '^iPad Pro 13-inch \(M\d+\)$|^iPad Pro 13-inch|^iPad Pro 11-inch|^iPad Air 13-inch|^iPad|^iPhone \d+ Pro$|^iPhone'
   # Longest side of a screenshot in the log, in pixels, and its JPEG quality.
@@ -36,12 +38,8 @@ env:
 
 jobs:
   ios:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    runs-on: macos-26
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,12 +62,15 @@ jobs:
         timeout-minutes: 40
         run: bash ci/scripts/xcb.sh APP build
 
-      # 2. The test targets, then the tests named in ci/only-testing.txt.
-      - name: Build the tests
+      # 2. Every unit test is compiled, then the ones named in ci/only-testing.txt are run.
+      #    CIUnitTests is a scheme the job adds: the app and its unit tests, without the UI tests.
+      - name: Build the unit tests
         id: testbuild
         if: steps.app.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 25
+        env:
+          CI_SCHEME: CIUnitTests
         run: bash ci/scripts/xcb.sh TESTS build-for-testing
 
       - name: Run the chosen unit tests
@@ -84,11 +85,20 @@ jobs:
         id: shots
         if: steps.app.outcome == 'success'
         continue-on-error: true
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: bash ci/scripts/screenshots.sh
 
-      # The job is red when the app or the tests do not build, or a chosen test fails. A screenshot
-      # that could not be taken is reported here and does not change the colour.
+      # 4. The UI tests are only compiled, never run, and last: they are the least of what this job
+      #    is for. The project's own scheme builds them along with what is built already.
+      - name: Compile the UI tests
+        id: uitests
+        if: steps.app.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 15
+        run: bash ci/scripts/xcb.sh UITESTS build-for-testing
+
+      # The job is red when the app or the unit tests do not build, or a chosen test fails.
+      # Screenshots and the UI tests' compilation are reported here and do not change the colour.
       - name: Verdict
         if: always()
         env:
@@ -96,6 +106,7 @@ jobs:
           TESTBUILD: ${{ steps.testbuild.outcome }}
           TESTS: ${{ steps.tests.outcome }}
           SHOTS: ${{ steps.shots.outcome }}
+          UITESTS: ${{ steps.uitests.outcome }}
         run: |
-          echo "@@VERDICT app-build=${APP:-not-run} tests-build=${TESTBUILD:-not-run} tests-run=${TESTS:-not-run} screenshots=${SHOTS:-not-run} commit=${GITHUB_SHA} runner=${{ matrix.os }}"
+          echo "@@VERDICT app-build=${APP:-not-run} unit-tests-build=${TESTBUILD:-not-run} unit-tests-run=${TESTS:-not-run} screenshots=${SHOTS:-not-run} ui-tests-build=${UITESTS:-not-run} commit=${GITHUB_SHA}"
           [ "$APP" = success ] && [ "$TESTBUILD" = success ] && [ "$TESTS" = success ]
