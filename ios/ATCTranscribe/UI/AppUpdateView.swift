@@ -78,6 +78,7 @@ struct AppUpdateCard: View {
     static func sentence(_ o: AppUpdateOffer, version: String, build: Int) -> String {
         let out = o.source == .appStore ? "Obelisk \(o.name) is in the App Store. You have \(version)."
                                         : "Obelisk \(o.name) is in TestFlight. You have build \(build)."
-        return out + " Update on the ground, before your next flight. Your charts and logbook stay."
+        // This version cannot know which FAA cycle the next one brings, and a new cycle ends the saved plates.
+        return out + " Update on the ground, before your next flight. Your logbook and chart packs stay. Then look in Downloads: saved plates may have to be downloaded again."
     }
 }

@@ -318,6 +318,8 @@ final class GlobePlacementRenderTests: XCTestCase {
             apply(s, to: c)
             map.setCenter(center, zoomLevel: z, animated: false)
             try await pause(4); try await settle()
+            // A busy Mac draws late. What is never drawn still fails below.
+            for _ in 0..<10 where try await ink(of: ["tfr-fill"], map: map).isEmpty { try await pause(2) }
             if let shots { try picture().image.pngData()?.write(to: URL(fileURLWithPath: "\(shots)/\(name)-\(Int(size.width))-z\(z).png")) }
             let edge = screenLine(ring + [ring[0]], zoom: z)
             let path = CGMutablePath(); path.addLines(between: edge); path.closeSubpath()

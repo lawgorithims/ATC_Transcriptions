@@ -113,6 +113,15 @@ struct GPSStatusPopover: View {
                                        isApproximate: model.gpsIntegrity.isApproximate,
                                        isDisplaced: model.isGPSDisplaced))
                 .font(.callout).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
+            if model.isGPSDisplaced {
+                Button { Haptics.impact(.light); model.confirmGPSPosition() } label: {
+                    Text("I checked, it is right").font(.callout.weight(.semibold)).foregroundStyle(p.text)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(p.surfaceAlt, in: RoundedRectangle(cornerRadius: DS.Radius.r2))
+                }
+                .buttonStyle(.plainHaptic)
+                .accessibilityIdentifier("gps-position-right")
+            }
             Divider()
             Text(alertLine).font(.caption).foregroundStyle(p.textDim).fixedSize(horizontal: false, vertical: true)
             Button {

@@ -94,7 +94,7 @@ struct GPSAlertPolicy: Equatable, Sendable {
 
     /// `live` is nil when no source gives a GPS position. `goodSky`: the predicted satellites are good.
     /// `displaced`: the integrity monitor has confirmed a position that stepped away and stayed away. `unproven`:
-    /// it is watching one that may. `unresolved`: it stepped away earlier and never came back, so an alert already
+    /// it is watching one that may, or knows its speed is not the aircraft's. `unresolved`: it stepped away earlier and never came back, so an alert already
     /// open about it does not close by itself. The speed and height of a false position are false too, and the best known
     /// kind puts the aircraft at an airport, standing still. So neither may say the flight has ended.
     mutating func update(live: Live?, goodSky: Bool, displaced: Bool, unproven: Bool = false,
@@ -114,7 +114,8 @@ struct GPSAlertPolicy: Equatable, Sendable {
             noteLost(dt: dt + lateForS)
             lateForS = 0
         }
-        if displaced { goodForS = 0 }              // or the same false position counts as steady GPS and speaks again
+        // Or the same false position counts as steady GPS and speaks again.
+        if displaced { goodForS = 0 } else if unresolved { goodForS = min(goodForS, config.recoveredS) }
         if goodForS >= config.rearmS { spoken = nil }
 
         if let found = candidate(goodSky: goodSky, displaced: displaced) {
@@ -136,8 +137,9 @@ struct GPSAlertPolicy: Equatable, Sendable {
         return now.timeIntervalSince(last) >= (unresolved ? config.unknownS : config.landedS)
     }
 
-    /// Silenced on the ground, it is for the flight to come, not the one before.
-    mutating func noteSilenced() { if !wasFlying { lastFlyingAt = nil } }
+    /// Silenced on the ground, it is for the flight to come, so the landing before it does not end it.
+    private(set) var isSilenceForNextFlight = false
+    mutating func noteSilenced() { isSilenceForNextFlight = !wasFlying }
 
     /// A new flight: anything may speak again.
     mutating func startAfresh() { self = GPSAlertPolicy(config: config) }
@@ -172,7 +174,10 @@ struct GPSAlertPolicy: Equatable, Sendable {
             flyingForS += dt
             notFlyingForS = 0
             unknownForS = 0
-            if flyingForS >= config.flyingForS { wasFlying = true }
+            if flyingForS >= config.flyingForS {
+                if !wasFlying { isSilenceForNextFlight = false }
+                wasFlying = true
+            }
         case false?:
             flyingForS = 0
             notFlyingForS += dt

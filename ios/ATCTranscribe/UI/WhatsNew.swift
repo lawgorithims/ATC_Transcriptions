@@ -77,7 +77,7 @@ enum WhatsNew {
                 WhatsNewHighlight(
                     icon: "exclamationmark.circle",
                     title: "Obelisk tells you when it is out of date",
-                    detail: "When a newer version is out, a small exclamation mark appears on the logo, or on the Settings gear on an iPhone. Tap it to see what is new and to update. The app checks about once a day and sends nothing about you."),
+                    detail: "When a newer version is out, a small exclamation mark appears on the logo, or on the Settings gear on an iPhone. Tap it to see which version is out and to update. The app checks about once a day and sends nothing about you."),
             ]),
         ReleaseNote(
             build: 120, version: "1.0.1", headline: "Download your plates again, and fixes to the map, the FAR/AIM and the logbook",

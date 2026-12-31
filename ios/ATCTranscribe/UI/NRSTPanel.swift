@@ -155,6 +155,10 @@ struct NRSTPanelView: View {
             if let old = model.lastPositionNote() {
                 Text("\(old). Distances are from there.").font(.dsLabelBold).foregroundStyle(p.warn)
                     .accessibilityIdentifier("nrst-old-position")
+            } else if model.isGPSDisplaced {
+                Text("GPS position doubtful. Distances may be wrong.").font(.dsLabelBold).foregroundStyle(p.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("nrst-doubtful-position")
             }
             if let a = model.nrstAssessment, !a.situation.isReachKnown {
                 Text(Self.noAltitudeNotice(isOld: model.presentPositionIsOld))

@@ -1067,7 +1067,7 @@ struct TopBar: View {
                 .accessibilityValue(updates.offer != nil ? "Update available" : "")
             }
         }
-        .task(id: scenePhase) { if scenePhase == .active { await updates.checkIfDue() } }
+        .onChange(of: scenePhase, initial: true) { _, phase in if phase == .active { updates.check() } }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .background(p.surface)
     }

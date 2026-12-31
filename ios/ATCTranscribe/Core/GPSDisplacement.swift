@@ -122,25 +122,9 @@ struct GPSDisplacement: Equatable, Sendable {
         var frozenS = 5.0
         /// How long the position is called doubtful once confirmed. After that it is only `isUnresolved`.
         var holdS = 300.0
-        /// The way back is known across a gap up to this long. A false position often ends with a lost signal.
-        var maxReturnGapS = 120.0
-    }
-
-    /// Metres north and east.
-    private struct Offset: Equatable, Sendable {
-        var north: Double, east: Double
-        init(from a: Coord, to b: Coord) {
-            north = (b.lat - a.lat) * 111_320
-            east = (b.lon - a.lon) * 111_320 * cos(a.lat * .pi / 180)
-        }
-        var length: Double { (north * north + east * east).squareRoot() }
-        /// `drift`: how far the aircraft may be from where it was expected, after a gap. Never more than half way,
-        /// or staying put would count as going back.
-        func undoes(_ o: Offset, drift: Double = 0) -> Bool {
-            let n = north + o.north, e = east + o.east
-            let near = GPSPath.nearM + 0.25 * o.length + drift
-            return (n * n + e * e).squareRoot() <= (drift > 0 ? min(near, 0.5 * o.length) : near)
-        }
+        /// A false position that was here before is told again after this long.
+        var againS = 10.0
+        var againFixes = 5
     }
 
     static let maxTrail = 32
@@ -158,7 +142,12 @@ struct GPSDisplacement: Equatable, Sendable {
     private var watchedAt = Date.distantPast
     private var fixesSince = 0
     private var confirmedUntil: Date?
-    private var offset: Offset?
+    /// The last fix before the step being watched, and whether the step is one seen before.
+    private var steppedFrom: DeviceFix?
+    private var isAgain = false
+    private var lastGood: DeviceFix?
+    private var doubt: GPSDoubt?
+    private var memory: GPSDoubtMemory?
     private(set) var displacedM: Double?
 
     init(config: Config = .init()) { self.config = config }
@@ -166,11 +155,14 @@ struct GPSDisplacement: Equatable, Sendable {
     /// A step has been seen and is being watched.
     var isWatching: Bool { path != nil }
 
-    func isConfirmed(at now: Date) -> Bool { confirmedUntil.map { now < $0 } ?? false }
+    /// Not while it seems to be coming back: then it is only unresolved.
+    func isConfirmed(at now: Date) -> Bool { doubt?.back == nil && (confirmedUntil.map { now < $0 } ?? false) }
 
     /// The position stepped away and has not been seen to come back. Time alone does not make it right, so this
-    /// lasts until it does come back, or the flight is over.
-    var isUnresolved: Bool { offset != nil }
+    /// lasts until it does come back, or the flight is over, or the pilot says it is right.
+    var isUnresolved: Bool { doubt != nil }
+    /// See `GPSDoubt.isFalseRest`.
+    var isFalseRest: Bool { doubt?.isFalseRest ?? false }
 
     /// Take the next fix. `jumped`: it is further from the last one than the aircraft could have flown. `odd`:
     /// that, or a speed that cannot be right. `before`: what the aircraft was doing until now.
@@ -178,34 +170,39 @@ struct GPSDisplacement: Equatable, Sendable {
         let now = fix.timestamp
         let dt = prev.map { now.timeIntervalSince($0.timestamp) } ?? .infinity
         let good = fix.horizontalAccuracyM <= config.goodM
+        if let until = confirmedUntil, now >= until { confirmedUntil = nil }
+        defer { if good { lastGood = fix } }
+        if doubt != nil {
+            if good { noteDoubt(fix) }
+            return
+        }
         let joined = good && dt > 0 && dt <= config.maxGapS
         let wasWatching = isWatching
         if wasWatching {
             watch(fix, good: good, jumped: jumped)
+        } else if good, let last = lastGood, memory?.isAgain(from: last, to: fix) == true {
+            startWatch(from: last, fix: fix, before: before, again: true)
         } else if joined, jumped, let prev {
             noteStep(prev: prev, fix: fix, dt: dt, before: before)
-        } else if good, !joined, dt > 0, dt <= config.maxReturnGapS, let prev {
-            noteReturn(prev: prev, fix: fix, dt: dt)
         }
         // An odd reading that is not being watched starts the minute again. A wild one would otherwise be taken
         // for the path, and the true track, coming back, for the step.
         let upset = isFrozen(fix) || (odd && !wasWatching && !isWatching)
         steadySince = !good ? nil : (joined && !upset ? (steadySince ?? now) : now)
-        if good, !isWatching { addToTrail(fix) }
-        if let until = confirmedUntil, now >= until { confirmedUntil = nil }
+        if good, !isWatching, doubt == nil { addToTrail(fix) }
     }
 
-    /// The way back, across a gap. It says nothing else: any other step after a gap means nothing.
-    private mutating func noteReturn(prev: DeviceFix, fix: DeviceFix, dt: Double) {
-        guard let offset, let mps = prev.groundSpeedMps else { return }
-        let start = GPSPath(from: prev.coord, before: GPSVelocity(mps: mps, courseDeg: prev.courseDeg ?? 0, at: prev.timestamp), for: dt)
-        if Offset(from: start.straight, to: fix.coord).undoes(offset, drift: GPSPath.driftShare * mps * dt) { resolve() }
-    }
-
-    private mutating func resolve() {
-        offset = nil
+    private mutating func noteDoubt(_ fix: DeviceFix) {
+        guard var d = doubt else { return }
+        let isBack = d.note(fix)
+        doubt = isBack ? nil : d
+        guard isBack else { return }
+        memory = GPSDoubtMemory(d, now: fix.timestamp)
         confirmedUntil = nil
         displacedM = nil
+        steadySince = fix.timestamp.addingTimeInterval(-(d.back?.steadyS ?? 0))
+        addToTrail(fix)
+        assert(!isUnresolved && !isWatching, "it has come back")
     }
 
     /// The feed was stopped for a moment. A confirmed displacement is still one; everything else starts again.
@@ -219,14 +216,18 @@ struct GPSDisplacement: Equatable, Sendable {
     private mutating func noteStep(prev: DeviceFix, fix: DeviceFix, dt: Double, before: GPSVelocity?) {
         guard let before, fix.timestamp.timeIntervalSince(before.at) <= config.steadyForS else { return }
         let start = GPSPath(from: prev.coord, before: before, for: dt)
-        let step = Offset(from: start.straight, to: fix.coord)
-        if let offset, step.undoes(offset) {                  // the way back from a step already told
-            resolve()
-            return
-        }
+        let step = GPSOffset(from: start.straight, to: fix.coord)
         guard let since = steadySince, prev.timestamp.timeIntervalSince(since) >= config.steadyForS,
               step.length >= config.stepM, !couldHaveFlown(to: fix) else { return }
-        path = start
+        startWatch(from: prev, fix: fix, before: before, again: false)
+    }
+
+    private mutating func startWatch(from last: DeviceFix, fix: DeviceFix, before: GPSVelocity?, again: Bool) {
+        let dt = fix.timestamp.timeIntervalSince(last.timestamp)
+        assert(dt > 0 && !isUnresolved, "a watch starts with a step")
+        path = GPSPath(from: last.coord, before: before ?? GPSVelocity(mps: 0, courseDeg: 0, at: last.timestamp), for: dt)
+        steppedFrom = last
+        isAgain = again
         startedAt = fix.timestamp
         steppedAt = fix.timestamp
         watchedAt = fix.timestamp
@@ -246,9 +247,11 @@ struct GPSDisplacement: Equatable, Sendable {
         }
         if jumped { steppedAt = now; fixesSince = 0 }          // still leaping about, not a track
         fixesSince += 1
-        guard now.timeIntervalSince(steppedAt) >= config.confirmS, fixesSince >= config.confirmFixes else { return }
+        guard now.timeIntervalSince(steppedAt) >= (isAgain ? config.againS : config.confirmS),
+              fixesSince >= (isAgain ? config.againFixes : config.confirmFixes), let from = steppedFrom else { return }
         displacedM = p.away(fix)
-        offset = Offset(from: p.reported, to: fix.coord)
+        let fastest = trail.reduce(from.groundSpeedMps ?? 0) { max($0, $1.groundSpeedMps ?? 0) }
+        doubt = GPSDoubt(offset: GPSOffset(from: p.reported, to: fix.coord), anchor: from, anchorMps: fastest, at: fix)
         confirmedUntil = now.addingTimeInterval(config.holdS)
         path = nil
         trail.removeAll()                                      // the old track is no place to have flown from

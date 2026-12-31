@@ -527,9 +527,9 @@ final class AppModel: ObservableObject {
         } else {
             let displaced = isGPSDisplaced && gpsIntegrity.state == .suspect
             gpsAlertPolicy.update(live: gpsAlertSource(), goodSky: gpsGoodSky, displaced: displaced,
-                                  unproven: !stratuxOwnshipTrusted && gpsIntegrity.isJumpUnproven,
+                                  unproven: !stratuxOwnshipTrusted && (gpsIntegrity.isJumpUnproven || gpsIntegrity.isFalseRest),
                                   unresolved: isGPSDisplaced, now: now)
-            if gpsAlertPolicy.hasLanded(unresolved: isGPSDisplaced) { endGPSFlight() }
+            if gpsAlertPolicy.hasLanded(unresolved: isGPSDisplaced) { endGPSFlight(keepsSilence: gpsAlertPolicy.isSilenceForNextFlight) }
         }
         #if DEBUG
         let shown = Self.forcedGPSAlert ?? gpsAlertPolicy.current
@@ -540,10 +540,17 @@ final class AppModel: ObservableObject {
     }
 
     /// Silence, and a position that stepped away, were for the flight that is now over.
-    private func endGPSFlight() {
-        if gpsAlertsSilenced { gpsAlertsSilenced = false }
+    private func endGPSFlight(keepsSilence: Bool = false) {
+        if gpsAlertsSilenced, !keepsSilence { gpsAlertsSilenced = false }
         gpsAlertPolicy.startAfresh()
-        deviceLocation.forgetDisplacement()
+        deviceLocation.forgetDisplacement(now: gpsClock())
+    }
+
+    /// The pilot has checked the position against something else. Their word ends the doubt.
+    func confirmGPSPosition() {
+        deviceLocation.forgetDisplacement(now: gpsClock())
+        gpsAlertPolicy.close()
+        gpsAlert = nil
     }
 
     private func gpsAlertSource() -> GPSAlertPolicy.Live? {

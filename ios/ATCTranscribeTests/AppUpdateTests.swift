@@ -48,20 +48,22 @@ final class AppUpdateTests: XCTestCase {
         XCTAssertEqual(R.store(from: store), .init(version: "1.0", minimumOsVersion: "17.0"))
         let site = Data(#"{"platform":"ios","version":"1.0","build":114,"minIOS":"17.0","channel":"TestFlight","releaseNotes":null,"testflightUrl":"https://testflight.apple.com/join/REPLACE_ME","appStoreUrl":null,"releasedAt":"2026-11-08T01:25:13.978Z"}"#.utf8)
         XCTAssertEqual(R.site(from: site)?.build, 114)
-        for bad in ["", "<html>", "[]", "{}", #"{"results":[]}"#] {
-            XCTAssertNil(R.store(from: Data(bad.utf8)), bad)
+        XCTAssertEqual(R.store(from: Data(#"{"results":[]}"#.utf8)), .some(nil), "not in the store is an answer")
+        for bad in ["", "<html>", "[]", "{}"] {
+            XCTAssertTrue(R.store(from: Data(bad.utf8)) == nil, bad)
             XCTAssertNil(R.site(from: Data(bad.utf8)), bad)
         }
     }
 
     // MARK: when it asks
 
-    private final class Net { var asked = 0; var store: String?; var up = true }
+    private final class Net { var asked = 0; var siteAsked = 0; var store: String?; var isGone = false; var site: String?; var up = true }
     private func checker(_ d: UserDefaults, _ net: Net, _ i: AppUpdateRule.Installed) -> AppUpdateChecker {
         AppUpdateChecker(installed: i, defaults: d) { url in
             guard net.up else { net.asked += 1; return nil }
-            guard url.host == "itunes.apple.com" else { return nil }
+            guard url.host == "itunes.apple.com" else { net.siteAsked += 1; return net.site.map { Data($0.utf8) } }
             net.asked += 1
+            if net.isGone { return Data(#"{"resultCount":0,"results":[]}"#.utf8) }
             return net.store.map { Data(#"{"results":[{"version":"\#($0)"}]}"#.utf8) }
         }
     }
@@ -86,6 +88,36 @@ final class AppUpdateTests: XCTestCase {
         XCTAssertNil(checker(d, net, have("1.0.2", 130)).offer, "and gone once it is installed")
         await c.checkIfDue(now: t0.addingTimeInterval(200_000))
         XCTAssertEqual(c.offer?.name, "1.0.2", "no answer today does not take yesterday's back")
+    }
+
+    func testWhoeverDidNotAnswerIsAskedAgain() async throws {
+        let d = try XCTUnwrap(UserDefaults(suiteName: "AppUpdateTests2")); d.removePersistentDomain(forName: "AppUpdateTests2")
+        defer { d.removePersistentDomain(forName: "AppUpdateTests2") }
+        let net = Net(), t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        net.store = "1.0.1"
+        let c = checker(d, net, have(beta: true))
+        await c.checkIfDue(now: t0)
+        XCTAssertNil(c.offer)
+        net.site = #"{"version":"1.0.1","build":122,"channel":"TestFlight"}"#
+        await c.checkIfDue(now: t0.addingTimeInterval(4_000))
+        XCTAssertEqual(c.offer?.source, .testFlight)
+        XCTAssertEqual(net.asked, 1, "Apple answered, so it is not asked again")
+        XCTAssertEqual(net.siteAsked, 2)
+    }
+
+    /// Taken out of the store: nobody may be sent there.
+    func testAnAppTakenOutOfTheStoreIsNotOffered() async throws {
+        let d = try XCTUnwrap(UserDefaults(suiteName: "AppUpdateTests3")); d.removePersistentDomain(forName: "AppUpdateTests3")
+        defer { d.removePersistentDomain(forName: "AppUpdateTests3") }
+        let net = Net(), t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        net.store = "1.0.2"
+        let c = checker(d, net, have())
+        await c.checkIfDue(now: t0)
+        XCTAssertNotNil(c.offer)
+        net.isGone = true
+        await c.checkIfDue(now: t0.addingTimeInterval(90_000))
+        XCTAssertNil(c.offer)
+        XCTAssertNil(checker(d, net, have()).offer)
     }
 
     func testTheLinksAreOurs() {

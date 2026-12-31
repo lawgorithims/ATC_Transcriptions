@@ -414,9 +414,10 @@ final class FlightPacker: ObservableObject {
 
     // MARK: The notice
 
-    private var dismissed: FlightPackNotice.Dismissed? {
-        get { defaults.data(forKey: Self.dismissedKey).flatMap { try? JSONDecoder().decode(FlightPackNotice.Dismissed.self, from: $0) } }
-        set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.dismissedKey) }
+    /// Read once and kept: a dismissal holds for this run of the app whether or not it could be stored.
+    private lazy var dismissed: FlightPackNotice.Dismissed? = defaults.data(forKey: Self.dismissedKey)
+        .flatMap { try? JSONDecoder().decode(FlightPackNotice.Dismissed.self, from: $0) } {
+        didSet { defaults.set(dismissed.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.dismissedKey) }
     }
 
     func dismissNotice() {

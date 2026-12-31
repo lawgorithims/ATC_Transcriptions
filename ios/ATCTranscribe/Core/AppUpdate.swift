@@ -81,9 +81,11 @@ enum AppUpdateRule {
         return p.compactMap { $0 }
     }
 
-    static func store(from data: Data) -> Store? {
+    /// nil: no answer. `.some(nil)`: Apple says the app is not in the store, and that is an answer.
+    static func store(from data: Data) -> Store?? {
         struct Reply: Decodable { var results: [Store] }
-        return (try? JSONDecoder().decode(Reply.self, from: data))?.results.first
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return nil }
+        return .some(reply.results.first)
     }
     static func site(from data: Data) -> Site? { try? JSONDecoder().decode(Site.self, from: data) }
 }
@@ -101,13 +103,16 @@ final class AppUpdateChecker: ObservableObject {
     private struct Saved: Codable {
         var store: AppUpdateRule.Store?
         var site: AppUpdateRule.Site?
-        var askedAt: Date?
+        var storeAt: Date?
+        var siteAt: Date?
     }
     nonisolated static let everyS: TimeInterval = 24 * 3600
-    /// After a check that got no answer at all.
+    /// Whoever did not answer is asked again after this.
     nonisolated static let retryS: TimeInterval = 3600
     nonisolated static let maxBytes = 512 * 1024
     private static let key = "atc.appUpdate"
+    private static let storeURL = URL(string: "https://itunes.apple.com/lookup?bundleId=com.flycommsight.atctranscribe")!
+    private static let siteURL = URL(string: "https://obeliskaerospace.com/api/version")!
 
     private let installed: AppUpdateRule.Installed
     private let defaults: UserDefaults
@@ -125,19 +130,27 @@ final class AppUpdateChecker: ObservableObject {
         judge()
     }
 
+    /// In a task of its own, so that leaving the app for a moment does not cut the question short.
+    func check() { Task { await checkIfDue() } }
+
     func checkIfDue(now: Date = Date()) async {
         // A clock that was set back must not stop the checks for good.
-        func waiting(_ since: Date?, _ s: TimeInterval) -> Bool { since.map { abs(now.timeIntervalSince($0)) < s } ?? false }
-        guard !isAsking, !waiting(saved.askedAt, Self.everyS), !waiting(triedAt, Self.retryS) else { return }
+        func due(_ since: Date?, _ s: TimeInterval) -> Bool { since.map { abs(now.timeIntervalSince($0)) >= s } ?? true }
+        guard !isAsking, due(triedAt, Self.retryS) else { return }
+        let askStore = due(saved.storeAt, Self.everyS), askSite = due(saved.siteAt, Self.everyS)
+        guard askStore || askSite else { return }
         isAsking = true
         defer { isAsking = false }
         triedAt = now
-        let store = await fetch(URL(string: "https://itunes.apple.com/lookup?bundleId=com.flycommsight.atctranscribe")!)
-            .flatMap(AppUpdateRule.store(from:))
-        let site = await fetch(URL(string: "https://obeliskaerospace.com/api/version")!).flatMap(AppUpdateRule.site(from:))
-        guard store != nil || site != nil else { return }
-        // One of them not answering says nothing about it: what it said last still holds.
-        saved = Saved(store: store ?? saved.store, site: site ?? saved.site, askedAt: now)
+        // One of them not answering says nothing: what it said last still holds, and it is asked again sooner.
+        if askStore, let store = await fetch(Self.storeURL).flatMap({ AppUpdateRule.store(from: $0) }) {
+            saved.store = store
+            saved.storeAt = now
+        }
+        if askSite, let site = await fetch(Self.siteURL).flatMap(AppUpdateRule.site(from:)) {
+            saved.site = site
+            saved.siteAt = now
+        }
         if let d = try? JSONEncoder().encode(saved) { defaults.set(d, forKey: Self.key) }
         judge()
     }

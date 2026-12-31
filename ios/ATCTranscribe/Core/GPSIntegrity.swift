@@ -72,6 +72,8 @@ struct GPSIntegrityAssessment: Equatable, Sendable {
     var isMoving: Bool?
     /// How far the position stepped away, in metres, once that is confirmed and until it comes back.
     var displacedM: Double?
+    /// The position leapt to a place where it stands still. Its speed and height may not say the flight is over.
+    var isFalseRest = false
     /// The fix is coarse because Precise Location is off, not because of the signal.
     var isApproximate = false
 
@@ -289,7 +291,7 @@ final class GPSIntegrityMonitor {
         assessment = GPSIntegrityAssessment()
     }
 
-    /// The flight in which the position stepped away is over.
+    /// The flight in which the position stepped away is over, or the pilot says the position is right.
     func forgetDisplacement() { displacement = GPSDisplacement() }
 
     /// The feed was stopped with a position on screen. Whatever comes next is compared with nothing, and until
@@ -391,6 +393,11 @@ final class GPSIntegrityMonitor {
             state = max(state, .degraded)
             reasons.append(contentsOf: doubtReasons.filter { !reasons.contains($0) })
         }
+        // It stepped, and half a minute will tell. Until then it is not called good.
+        if displacement.isWatching {
+            state = max(state, .degraded)
+            if !reasons.contains(.positionJump) { reasons.append(.positionJump) }
+        }
         let displaced = displacement.isConfirmed(at: now)
         let simulated = simulatedSince.map { now.timeIntervalSince($0) >= config.simulatedForS } ?? false
         if displaced || simulated {
@@ -409,6 +416,7 @@ final class GPSIntegrityMonitor {
         next.isJumpUnproven = jumpHold.isHolding || displacement.isWatching
         next.isMoving = motion.isMoving
         next.displacedM = displacement.displacedM
+        next.isFalseRest = displacement.isFalseRest
         next.isApproximate = fix.isApproximate
         // Speed, course and climb go by their own accuracy, not by the state: a wide position fix often comes
         // with a good speed. They stop only when the fixes do, because then they are about the past.
