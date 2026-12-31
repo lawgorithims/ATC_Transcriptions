@@ -93,7 +93,7 @@ final class GPSJammingFalseAlarmTests: XCTestCase {
     func testChangingTheSettingIsNotSpoofing() {
         let d = DeviceLocation()
         func deliver(_ lat: Double, accuracy: Double, ago: Double) {
-            d.locationManager(CLLocationManager(), didUpdateLocations: [
+            d.locationManager(GPSAlertTraceTests.manager, didUpdateLocations: [
                 CLLocation(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: -71), altitude: 900,
                            horizontalAccuracy: accuracy, verticalAccuracy: 8, course: 90, speed: 60,
                            timestamp: Date().addingTimeInterval(-ago))])
@@ -206,7 +206,7 @@ final class BundledAlmanacTests: XCTestCase {
     }
 
     private func deliver(to m: AppModel, ago: Double, speed: Double, accuracy: Double = 6) {
-        m.deviceLocation.locationManager(CLLocationManager(), didUpdateLocations: [
+        m.deviceLocation.locationManager(GPSAlertTraceTests.manager, didUpdateLocations: [
             CLLocation(coordinate: CLLocationCoordinate2D(latitude: 42.47 - max(speed, 0) * ago / 111_320, longitude: -71.29),
                        altitude: 1500, horizontalAccuracy: accuracy, verticalAccuracy: 8, course: 0, speed: speed,
                        timestamp: Date().addingTimeInterval(-ago))])

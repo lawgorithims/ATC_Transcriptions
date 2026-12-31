@@ -38,10 +38,14 @@ final class GPSAlertTraceTests: XCTestCase {
         super.tearDown()
     }
 
+    /// One for all. Each one made takes iOS a while to take down again, on the main thread: with one per fix, a later test
+    /// waited minutes, and by then the app rightly refused its fixes as old.
+    static let manager = CLLocationManager()
+
     static func deliver(_ r: Reading, at t: Date, to m: AppModel, from start: Coord) {
         let lat = start.lat + r.north / 111_320
         let lon = start.lon + r.east / (111_320 * cos(start.lat * .pi / 180))
-        m.deviceLocation.locationManager(CLLocationManager(), didUpdateLocations: [
+        m.deviceLocation.locationManager(manager, didUpdateLocations: [
             CLLocation(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon), altitude: r.altitude,
                        horizontalAccuracy: r.accuracy, verticalAccuracy: r.verticalAccuracy ?? min(r.accuracy * 1.5, 40),
                        course: r.course, courseAccuracy: 3, speed: r.speed, speedAccuracy: r.speedAccuracy,

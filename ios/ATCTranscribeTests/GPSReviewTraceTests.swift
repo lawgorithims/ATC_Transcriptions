@@ -242,6 +242,7 @@ final class GPSReviewTraceTests: XCTestCase {
         let m = paused()
         m.convectiveAlertsEnabled = true
         fly(m, 0..<80) { self.cruise($0) }
+        XCTAssertNotNil(m.presentPosition)
         let lat = start.lat + 79 * 60 / 111_320.0 + 34 / 60.0 + 0.2
         let now = Date()
         func ring(_ d: Double) -> [Coord] {
@@ -252,7 +253,7 @@ final class GPSReviewTraceTests: XCTestCase {
                                    baseFtMSL: nil, observedAt: now, validUntil: now.addingTimeInterval(3600),
                                    severity: nil, movingFromDeg: nil, motionKt: nil)
         m.applyConvective([storm], snapshotAt: now)
-        for _ in 0..<1_500 where m.convectiveThreats.isEmpty { try? await Task.sleep(nanoseconds: 20_000_000) }
+        for _ in 0..<150 where m.convectiveThreats.isEmpty { try? await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertFalse(m.convectiveThreats.isEmpty, "the storm is ahead on a good fix")
         for lost in [false, true] {
             fly(m, 80..<83) { self.bare($0) }
