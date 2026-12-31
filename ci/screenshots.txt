@@ -1,4 +1,9 @@
 # One screenshot per line:   name | seconds to wait after launch | launch arguments
+#                       or:   name | seconds | launch arguments | crop X Y WIDTH HEIGHT
+#
+# The second form adds a picture named <name>-detail: that rectangle of the same screen at full
+# resolution (the screen is 2064 x 2752 pixels, counted from the top left), for what the scaled-down
+# whole screen blurs.
 #
 # The app is installed fresh, started with these arguments, left alone for the given time, and the
 # screen is then printed to the job log as a JPEG in base64. ci/results.py turns it back into a file.
@@ -13,4 +18,5 @@ map-baseline | 45 | -atc.onboardingDismissed YES --reset-widgets --start-tab map
 # The winds-aloft particles: the app's existing Metal view, a sibling of the map, drawn with the
 # app's own shaders. The forecast comes from the network, so no particles can also mean it did not
 # arrive. The held position is what frames the map: zoomed out, the particles are switched off.
-map-wind | 60 | -atc.onboardingDismissed YES --reset-widgets --start-tab map --hold-ownship 32.9 -97.0 18000 270 250 -atc.map.engine.maplibre YES -atc.map.wind YES -atc.map.windLevel 5
+# The particles are thin streaks; the detail shows them at the screen's own resolution.
+map-wind | 60 | -atc.onboardingDismissed YES --reset-widgets --start-tab map --hold-ownship 32.9 -97.0 18000 270 250 -atc.map.engine.maplibre YES -atc.map.wind YES -atc.map.windLevel 5 | crop 620 1250 900 900

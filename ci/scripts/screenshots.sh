@@ -59,7 +59,7 @@ for key, value in found.items():
 PY
 
 # The list is read on descriptor 3, so nothing started in the loop can swallow the rest of it.
-while IFS='|' read -r -u 3 name wait_s arguments || [ -n "${name:-}" ]; do
+while IFS='|' read -r -u 3 name wait_s arguments detail || [ -n "${name:-}" ]; do
   name="$(printf '%s' "${name%%#*}" | tr -d '[:space:]')"
   [ -n "$name" ] || continue
   wait_s="$(printf '%s' "${wait_s:-45}" | tr -d '[:space:]')"
@@ -93,6 +93,26 @@ while IFS='|' read -r -u 3 name wait_s arguments || [ -n "${name:-}" ]; do
   else
     echo "@@SHOT name=$name app-alive=$alive no screenshot could be taken"
     failures=$((failures + 1))
+  fi
+
+  # An optional fourth field, `crop X Y WIDTH HEIGHT`: that rectangle of the same screenshot at full
+  # resolution, as a second picture named <name>-detail. For what the scaled-down screen blurs.
+  # shellcheck disable=SC2086   # the field is meant to be split on spaces
+  set -- ${detail:-}
+  if [ "${1:-}" = crop ] && [ $# -eq 5 ]; then
+    cut="$out/$name-detail.jpg"
+    if [ -f "$png" ] && how="$(bash ci/scripts/crop.sh "$png" "$cut" "$2" "$3" "$4" "$5" "$SHOT_JPEG_QUALITY")"; then
+      size="$(sips -g pixelWidth -g pixelHeight "$cut" | awk '/pixel/ {printf "%s%s", sep, $2; sep="x"}')"
+      echo "@@SHOT name=$name-detail region=x$2,y$3,${4}x$5 of the ${full:-?} screen, cut with $how jpeg=$size bytes=$(stat -f %z "$cut") sha256=$(shasum -a 256 "$cut" | cut -d' ' -f1)"
+      echo "=====BEGIN-SHOT $name-detail====="
+      base64 -b 120 -i "$cut"
+      echo "=====END-SHOT $name-detail====="
+    else
+      echo "@@SHOT name=$name-detail the region could not be cut out"
+      failures=$((failures + 1))
+    fi
+  elif [ $# -gt 0 ]; then
+    echo "@@SHOT name=$name the fourth field is not understood: ${detail:-}"
   fi
 
   if [ "$alive" = no ]; then

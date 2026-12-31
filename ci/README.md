@@ -100,6 +100,8 @@ A run takes about 20 minutes when everything builds, and about 7 when the app do
 |---|---|
 | run other unit tests | `only-testing.txt` |
 | take other screenshots (other launch arguments) | `screenshots.txt` |
+| see part of a screen at full resolution | a fourth field, `crop X Y WIDTH HEIGHT`, on its line of `screenshots.txt` |
+| make every screenshot larger or smaller | `SHOT_MAX_PX` and `SHOT_JPEG_QUALITY` in the workflow's `env:` block |
 | add a declaration the stand-in MapLibre lacks | a Swift file in `shims/app/` |
 | use another Xcode, simulator, or MapLibre release | the `env:` block of the workflow |
 | say what the checked branch is stacked on | `BASE_COMMIT` in the same block |
