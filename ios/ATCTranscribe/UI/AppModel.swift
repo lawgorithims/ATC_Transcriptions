@@ -527,9 +527,9 @@ final class AppModel: ObservableObject {
         } else {
             let displaced = isGPSDisplaced && gpsIntegrity.state == .suspect
             gpsAlertPolicy.update(live: gpsAlertSource(), goodSky: gpsGoodSky, displaced: displaced,
-                                  unproven: !stratuxOwnshipTrusted && (gpsIntegrity.isJumpUnproven || gpsIntegrity.isFalseRest),
+                                  unproven: !stratuxOwnshipTrusted && gpsIntegrity.isJumpUnproven,
                                   unresolved: isGPSDisplaced, now: now)
-            if gpsAlertPolicy.hasLanded(unresolved: isGPSDisplaced) { endGPSFlight(keepsSilence: gpsAlertPolicy.isSilenceForNextFlight) }
+            if !isGPSDisplaced, gpsAlertPolicy.hasLanded { endGPSFlight(keepsSilence: gpsAlertPolicy.isSilenceForNextFlight) }
         }
         #if DEBUG
         let shown = Self.forcedGPSAlert ?? gpsAlertPolicy.current

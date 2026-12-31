@@ -262,7 +262,14 @@ final class GlobePlacementRenderTests: XCTestCase {
             if let shots { try picture().image.pngData()?.write(to: URL(fileURLWithPath: "\(shots)/z\(z).png")) }
 
             func check(_ name: String, _ ids: [String], _ lines: [[CLLocationCoordinate2D]], astray: Double, covered: Double) async throws {
-                let f = fit(try await ink(of: ids, map: map), to: lines.flatMap { screenLine($0, zoom: z) })
+                let line = lines.flatMap { screenLine($0, zoom: z) }
+                var f = fit(try await ink(of: ids, map: map), to: line)
+                // A busy Mac draws late, and names still loading blink. What is in the wrong place stays there.
+                for _ in 0..<6 where f.astray > astray || f.covered < covered {
+                    print(String(format: "GLOBE z%.1f %@ again: ink %d astray %.1f covered %.0f%%", z, name, f.ink, f.astray, f.covered * 100))
+                    try await pause(2)
+                    f = fit(try await ink(of: ids, map: map), to: line)
+                }
                 print(String(format: "GLOBE z%.1f %@ ink %d astray %.1f covered %.0f%%", z, name, f.ink, f.astray, f.covered * 100))
                 XCTAssertLessThanOrEqual(f.astray, astray, "\(name) at zoom \(z) is drawn away from its place")
                 XCTAssertGreaterThanOrEqual(f.covered, covered, "\(name) at zoom \(z) has parts missing")
@@ -369,6 +376,8 @@ final class GlobePlacementRenderTests: XCTestCase {
             XCTAssertEqual(on.count, 1, "zoom \(z) is drawn by \(on.map(\.identifier))")
         }
         XCTAssertLessThan(try XCTUnwrap(map.style).layers.count, 230, "near the limit the raster theme asserts")
+        // A chart that sharpens after the zoom is not a TFR that went out.
+        for chart in map.style?.layers ?? [] where chart is MLNRasterStyleLayer { chart.isVisible = false }
         for edge in GlobeOverlay.bands.map(\.from) where edge > 5 { for (from, to) in [(edge - 0.05, edge + 0.05), (edge + 0.05, edge - 0.05)] {
             var s = Scene()
             let ring = [place(-300, -300, zoom: edge), place(300, -300, zoom: edge), place(300, 300, zoom: edge), place(-300, 300, zoom: edge)]

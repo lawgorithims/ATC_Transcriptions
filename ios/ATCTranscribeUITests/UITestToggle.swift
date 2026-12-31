@@ -26,9 +26,9 @@ import XCTest
 /// neighbouring row flips THAT switch, which this helper cannot see, so callers assert the
 /// neighbours they care about: the exact list of paused categories, the other download setting.
 enum UITestToggle {
-    /// Taps before giving up. In the recordings a dropped tap was followed by one that landed; three
-    /// is margin, and keeps a switch that is genuinely dead failing in ~15 s rather than hanging.
-    static let attempts = 3
+    /// Taps before giving up. Three were dropped in a row twice on 2026-12-30, with four simulators running; the
+    /// same test alone passed every time. A switch that is genuinely dead still fails in about 30 s.
+    static let attempts = 6
     /// How long one tap gets to change the value. A tap that lands flips the value before XCUITest
     /// even reports the app idle; this is slack for a loaded simulator, not for a slow app.
     static let settle: TimeInterval = 3

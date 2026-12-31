@@ -50,7 +50,9 @@ final class GPSFalsePositionStaysTests: XCTestCase {
         fly(m, 900..<3_800, east: 3_700)
         XCTAssertNil(m.gpsBanner, "closed is closed")
         XCTAssertEqual(word(m), "GPS doubtful")
-        fly(m, 3_800..<3_830)
+        fly(m, 3_800..<4_090)
+        XCTAssertEqual(word(m), "GPS doubtful", "it leapt somewhere else, and has to hold there")
+        fly(m, 4_090..<4_110)
         XCTAssertEqual(word(m), "Good", "it came back")
         XCTAssertNil(m.gpsBanner)
         XCTAssertEqual(m.profileFixMark, .good)
@@ -63,7 +65,7 @@ final class GPSFalsePositionStaysTests: XCTestCase {
             fly(m, 0..<200)
             fly(m, 200..<600, east: 3_700)
             fly(m, 600..<(600 + gap), gps: false)
-            fly(m, (600 + gap)..<(640 + gap))
+            fly(m, (600 + gap)..<(910 + gap))
             XCTAssertEqual(word(m), "Good", "\(gap) s")
             XCTAssertNil(m.gpsBanner, "\(gap) s")
         }
@@ -74,7 +76,7 @@ final class GPSFalsePositionStaysTests: XCTestCase {
             fly(m, 0..<200)
             fly(m, 200..<600, east: east)
             fly(m, 600..<(600 + gap), gps: false)
-            fly(m, (600 + gap)..<(640 + gap), east: east)
+            fly(m, (600 + gap)..<(1_000 + gap), east: east)
             XCTAssertEqual(word(m), "GPS doubtful", "\(gap) s, \(east) m")
         }
     }
@@ -97,7 +99,7 @@ final class GPSFalsePositionStaysTests: XCTestCase {
         let coarse = AppModel()                                 // the first true fix is a coarse one
         fly(coarse, 0..<200); fly(coarse, 200..<600, east: 3_700)
         read(coarse, 600..<601) { s in var r = self.cruise(s); r.accuracy = 60; return r }
-        fly(coarse, 601..<640)
+        fly(coarse, 601..<910)
         XCTAssertEqual(word(coarse), "Good")
 
         for away in [60, 600, 1_800] {                          // back from a fixed place, miles further on
@@ -105,10 +107,10 @@ final class GPSFalsePositionStaysTests: XCTestCase {
             fly(m, 0..<200)
             read(m, 200..<(200 + away)) { _ in self.airport }
             XCTAssertEqual(word(m), "GPS doubtful")
-            fly(m, (200 + away)..<(200 + away + 170))
-            if away > 60 { XCTAssertEqual(word(m), "GPS doubtful", "possible, not yet proven") }
+            fly(m, (200 + away)..<(200 + away + 280))
+            XCTAssertEqual(word(m), "GPS doubtful", "possible, not yet proven")
             XCTAssertNotNil(m.presentPosition)
-            fly(m, (200 + away + 170)..<(200 + away + 220))
+            fly(m, (200 + away + 280)..<(200 + away + 310))
             XCTAssertEqual(word(m), "Good", "\(away)")
             XCTAssertNil(m.gpsBanner)
         }
@@ -123,7 +125,7 @@ final class GPSFalsePositionStaysTests: XCTestCase {
         glance.handleScenePhase(.background)
         glance.gpsClock = { self.t0.addingTimeInterval(612) }
         glance.handleScenePhase(.active)
-        fly(glance, 612..<650)
+        fly(glance, 612..<920)
         XCTAssertEqual(word(glance), "Good")
     }
 
@@ -156,10 +158,70 @@ final class GPSFalsePositionStaysTests: XCTestCase {
         fly(m, 0..<200); fly(m, 200..<600, east: 3_700); fly(m, 600..<1_500, east: 7_400)
         XCTAssertEqual(word(m), "GPS doubtful")
         let n = AppModel()
+        n.silenceGPSAlerts()
         fly(n, 0..<200)
         read(n, 200..<600) { _ in self.airport }
         read(n, 600..<1_500) { _ in var r = self.airport; r.east = -160_000; return r }
         XCTAssertEqual(word(n), "GPS doubtful")
+        XCTAssertFalse(n.gpsAlertsOn, "nor is it a landing")
+    }
+
+    /// The way back starts again at every leap, but a receiver that freezes for a moment has not leapt.
+    func testSmallHiccupsDoNotKeepTheDoubt() {
+        let m = AppModel()
+        fly(m, 0..<200)
+        read(m, 200..<800) { _ in self.airport }
+        read(m, 800..<1_130) { s in self.cruise(s % 90 < 8 ? s - s % 90 : s) }
+        XCTAssertEqual(word(m), "Good")
+    }
+
+    /// Jamming and then a false position: the signal is lost, or coarse, just before the step.
+    func testAFalsePositionAfterALostSignalIsTold() {
+        for gap in [6, 40, 120] {
+            let m = AppModel()
+            fly(m, 0..<200)
+            read(m, (200 + gap)..<(400 + gap)) { _ in self.airport }
+            XCTAssertEqual(m.gpsBanner, .alert(.falsePosition), "\(gap) s")
+            fly(m, (400 + gap)..<(710 + gap))
+            XCTAssertEqual(word(m), "Good", "\(gap) s")
+        }
+        let coarse = AppModel()
+        fly(coarse, 0..<200)
+        read(coarse, 200..<201) { s in var r = self.cruise(s); r.accuracy = 60; return r }
+        read(coarse, 201..<400) { _ in self.airport }
+        XCTAssertEqual(coarse.gpsBanner, .alert(.falsePosition))
+    }
+
+    /// Ahead of the aircraft, it is easily taken for the aircraft itself, a little later.
+    func testAFalsePositionAheadIsFollowed() {
+        for flicker in [1, 15] {
+            let m = AppModel()
+            fly(m, 0..<200)
+            read(m, 200..<1_400) { s in
+                (400..<(400 + flicker)).contains(s) ? self.cruise(s) : .init(north: Double(s) * 60 + 2_000)
+            }
+            XCTAssertEqual(word(m), "GPS doubtful", "seen true for \(flicker) s")
+        }
+        let m = AppModel()                                      // and it drifts, so the way back is not the way there
+        fly(m, 0..<200)
+        read(m, 200..<500) { s in .init(north: Double(s) * 60 + 2_000 + Double(s - 200) * 2.3) }
+        XCTAssertEqual(word(m), "GPS doubtful")
+        fly(m, 500..<810)
+        XCTAssertEqual(word(m), "Good")
+    }
+
+    /// Believed again, the same false airport is known at once, also after a look at another app.
+    func testAFalseAirportIsRemembered() {
+        let m = AppModel()
+        fly(m, 0..<200)
+        read(m, 200..<260) { _ in self.airport }
+        fly(m, 260..<700)
+        XCTAssertEqual(word(m), "Good")
+        read(m, 700..<702) { _ in self.airport }
+        XCTAssertEqual(word(m), "GPS doubtful")
+        read(m, 702..<709) { _ in nil }
+        read(m, 709..<1_700) { _ in self.airport }
+        XCTAssertEqual(word(m), "GPS doubtful")
     }
 
     /// Two hours in the air with GPS that says it is parked at an airport. That is not a landing.
@@ -197,17 +259,20 @@ final class GPSFalsePositionStaysTests: XCTestCase {
 
     // MARK: Silence is for one flight
 
-    /// Silence on the ramp is for the next flight, and leaves the end of the last one alone.
-    func testSilenceAfterLandingDoesNotKeepTheDoubt() {
+    /// A doubted position cannot say the flight is over. The pilot can.
+    func testADoubtedPositionDoesNotEndTheFlight() {
         let m = AppModel()
         fly(m, 0..<200); fly(m, 200..<700, east: 3_700)
-        let p = GPSAlertTraceTests.Reading(north: 42_000, east: 3_700, speed: 0, course: -1, altitude: 45)
-        read(m, 700..<760) { s in var r = p; r.speed = Double(760 - s); r.course = 0; r.north = 42_000 - Double((760 - s) * (760 - s)) / 2; return r }
-        read(m, 760..<800) { _ in p }
         m.silenceGPSAlerts()
-        read(m, 800..<2_700) { _ in p }
-        XCTAssertEqual(word(m), "Good", "a flight that is over")
-        XCTAssertFalse(m.gpsAlertsOn, "silenced for the next one")
+        let p = GPSAlertTraceTests.Reading(north: 42_000, east: 3_700, speed: 0, course: -1, altitude: 45)
+        read(m, 700..<760) { s in var r = p; r.speed = Double(760 - s); r.course = 0; r.north = 42_000 + 1_800 - Double((760 - s) * (760 - s)) / 2; return r }
+        read(m, 760..<3_000) { _ in var r = p; r.north = 43_800; return r }
+        XCTAssertEqual(word(m), "GPS doubtful")
+        XCTAssertFalse(m.gpsAlertsOn)
+        m.confirmGPSPosition()
+        read(m, 3_000..<3_700) { _ in var r = p; r.north = 43_800; return r }
+        XCTAssertEqual(word(m), "Good")
+        XCTAssertTrue(m.gpsAlertsOn, "it has landed")
     }
 
     func testSilenceEndsAfterTheLanding() {

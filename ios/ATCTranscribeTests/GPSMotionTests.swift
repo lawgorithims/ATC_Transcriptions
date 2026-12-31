@@ -112,9 +112,10 @@ final class GPSMotionTests: XCTestCase {
     /// The way back from a step ends the doubt. It is not a second step.
     func testTheWayBackEndsTheDoubt() {
         let m = GPSIntegrityMonitor()
-        for s in 0..<400 {
+        for s in 0..<560 {
             m.ingest(fix(Double(s), north: Double(s) * 60, east: (100..<250).contains(s) ? 3_700 : 0, speed: 60, course: 0))
             if s == 200 { XCTAssertEqual(m.assessment.state, .suspect) }
+            if s == 500 { XCTAssertEqual(m.assessment.state, .degraded, "it has to hold for five minutes") }
         }
         XCTAssertEqual(m.assessment.state, .nominal)
         XCTAssertNil(m.assessment.displacedM)
