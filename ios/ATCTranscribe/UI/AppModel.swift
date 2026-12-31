@@ -350,6 +350,10 @@ final class AppModel: ObservableObject {
     @Published var showRouteMap = false {
         didSet { if didFinishInit, showRouteMap != oldValue { syncEONET(); syncTFRs(); syncConvective(); syncRadarCells() } }
     }
+    /// A full-screen page of the engine listener is open. It must not get hot: that closes the microphone.
+    @Published var isEngineScreenOpen = false
+    /// Nobody can see the moving map, so it is not drawn.
+    var isMapCovered: Bool { showRouteMap || isEngineScreenOpen }
     /// Debug/UI-test only: present the Airport Climate sheet on launch with synthetic data
     /// (`--demo-climate`). Not persisted; never set outside the launch-arg path.
     @Published var showDemoClimate = false
@@ -775,6 +779,7 @@ final class AppModel: ObservableObject {
     private var efbCancellable: AnyCancellable?
     private var deviceCoordCancellable: AnyCancellable?   // re-centers online ADS-B as the aircraft moves
     private var windFieldCancellable: AnyCancellable?     // re-runs the storm alert when a wind field lands
+    private var microphoneCancellable: AnyCancellable?    // and when the engine listener lets go of the microphone
     /// Cached EFB command grounding (fixes/airports/SIDs/STARs), keyed on the (airport ident, plan)
     /// it was built for, so `interpretForEFB` doesn't hit CIFP (SQLite) on the main actor per
     /// transmission (L4). Rebuilt off-main by `refreshEFBGrounding` on the setupLive commit and on
@@ -1535,6 +1540,8 @@ final class AppModel: ObservableObject {
     private var stormAnnouncer = StormAnnouncer()
     /// The sound, haptic and VoiceOver line for a new storm warning. A test listens here instead.
     var stormSignal: @MainActor (String) -> Void = { StormSignal.play($0) }
+    /// The engine listener has the microphone open. A test answers for it.
+    var isMicrophoneOpen: @MainActor () -> Bool = { EngineListener.shared.status == .listening }
     private var convectiveEpoch = 0
     /// Ownship position at the last recompute — the movement dedup anchor.
     private var lastConvectiveCenter: Coord?
@@ -2226,6 +2233,10 @@ final class AppModel: ObservableObject {
         // the old field.
         windFieldCancellable = windAloft.$fieldSet
             .sink { [weak self] _ in Task { @MainActor in self?.refreshConvectiveAlert() } }
+        // A storm that came up while the microphone was open has not been signalled yet (`announceNewStorm`). Deferred for the
+        // same reason.
+        microphoneCancellable = EngineListener.shared.$status.map { $0 == .listening }.removeDuplicates().filter { !$0 }.dropFirst()
+            .sink { [weak self] _ in Task { @MainActor in self?.refreshConvectiveAlert() } }
         observeGPSIntegrity()   // mirror the integrity verdict + stamp it onto the transcript log
         observePlates()
         // Bring the traffic providers in line with the restored state: the Stratux link is decoupled
@@ -2288,6 +2299,7 @@ final class AppModel: ObservableObject {
         else { parts.append("tab:\(selectedTab.rawValue)") }
         if stratuxStatus == .connected { parts.append("stratux") }
         if deviceLocation.coord != nil { parts.append("gps") }
+        if EngineListener.shared.status == .listening { parts.append("engine") }
         if thermalSerious { parts.append("HOT") }
         // WHY the map engine is what it is (mk == classic MKMapView, the idle-CPU suspect): a chosen toggle
         // vs a latched render-stall fallback vs MapLibre actually running. Rides in the exported activity CSV.
@@ -5589,9 +5601,10 @@ final class AppModel: ObservableObject {
     }
 
     /// Signal a warning the pilot has not been told about. Only with the app on screen: behind another app
-    /// there is no banner to look at, and the signal would be spent on nobody.
+    /// there is no banner to look at, and the signal would be spent on nobody. While the microphone is open iOS plays neither
+    /// the sound nor the haptic, so then it waits. VoiceOver does speak.
     @MainActor private func announceNewStorm(_ threats: [ConvectiveThreat], now: Date) {
-        guard scenePhaseActive,
+        guard scenePhaseActive, !isMicrophoneOpen() || UIAccessibility.isVoiceOverRunning,
               let new = stormAnnouncer.newWarning(in: threats, live: convectiveCells + radarCells, now: now) else { return }
         stormSignal(ConvectiveAlertText.spoken(new))
     }

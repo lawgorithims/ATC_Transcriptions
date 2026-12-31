@@ -219,7 +219,7 @@ struct MapHostView: View {
         // independently (started once in onAppear, read directly), so pausing the render doesn't stop them;
         // the camera restores from lastMapCamera on return. Still never gated on THERMAL — heat is handled
         // by flattening terrain, not by blanking the map on the pilot.
-        scenePhase != .background && !model.showRouteMap && model.selectedTab == .map
+        scenePhase != .background && !model.isMapCovered && model.selectedTab == .map
     }
 
     var body: some View {
@@ -227,7 +227,7 @@ struct MapHostView: View {
             if live {
                 mapContent
             } else {
-                // Not live only when backgrounded or the full-screen route map is covering us — both
+                // Not live only when backgrounded or a full-screen page (`isMapCovered`) is covering us — both
                 // transient, nothing to show. (The map is never intentionally blanked anymore.)
                 model.palette.bg
             }

@@ -169,6 +169,23 @@ final class StormWarningModelTests: XCTestCase {
         return m
     }
 
+    /// iOS plays no sound while the engine listener has the microphone. Such a storm must not count as announced.
+    func testAStormWaitsForTheMicrophoneToClose() async throws {
+        var heard: [String] = [], isOpen = true
+        let m = pausedModel { heard.append($0) }
+        m.isMicrophoneOpen = { isOpen }
+        fly(m, track: 0)
+        m.applyConvective([storm("7C", lat: 40)], snapshotAt: Date())
+        await waitUntil("the banner") { !m.convectiveThreats.isEmpty }
+        XCTAssertEqual(heard.count, 0)
+        isOpen = false
+        m.refreshConvectiveAlert()
+        await waitUntil("the signal") { !heard.isEmpty }
+        m.refreshConvectiveAlert()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(heard.count, 1)
+    }
+
     func testAmberClosedThenTurningInShowsRedAndSignalsOnceEach() async throws {
         var heard: [String] = []
         let m = pausedModel { heard.append($0) }
