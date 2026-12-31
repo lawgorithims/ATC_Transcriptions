@@ -18,6 +18,7 @@ enum FeedNumber {
     static func altitudeFt(_ v: Double?) -> Int? { within(v, altitudeRangeFt).map { Int($0) } }
 
     static func speedKt(_ v: Double?) -> Double? { within(v, 0...5_000) }
+    static func verticalRateFpm(_ v: Double?) -> Double? { within(v, -50_000...50_000) }
     static func trackDeg(_ v: Double?) -> Double? { within(v, 0...360) }
     /// Half way round the earth is the furthest anything can be.
     static func distanceNm(_ v: Double?) -> Double? { within(v, 0...10_800) }

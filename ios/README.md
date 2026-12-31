@@ -135,6 +135,12 @@ and feeds the in-range callsigns/N-numbers to the corrector so a mis-heard calls
 onto a plane actually on frequency. They also surface on the notification carousel's traffic page and
 drive the green in-range ✈ badge on matching transcript callsigns.
 
+Tap an aircraft on the map for its registration, type, altitude, vertical speed, speed, track, squawk and ICAO
+address. US registrations link to the FAA registry record. **Settings → Live traffic → Show traffic altitude
+relative to you** (off by default) puts a small number beside each aircraft, in hundreds of feet: `+5` is 500 ft
+above you, `-70` is 7,000 ft below. GPS height is compared with GPS height, or pressure altitude with pressure
+altitude, never one with the other. An aircraft that cannot be compared has no number.
+
 The hard requirement is **stale data is never used**, enforced in layers:
 
 - The **load-bearing gate is at the corrector read site** — `ATCContext` consumes the injected

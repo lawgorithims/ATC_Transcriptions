@@ -171,7 +171,8 @@ struct MapObjectView: View {
         case .vor:       return NavMeta.navaid(o.ident)?.typeLabel ?? "Navaid"
         case .fix:       return "Fix"
         case .airspace:  return o.airspace.map { Self.airspaceTypeName($0.cls) }
-        case .traffic:   return "Traffic"
+        case .traffic:   return ["Traffic", trafficContact(o)?.aircraft.typeCode.flatMap(AircraftTypeNames.name)]
+                                .compactMap { $0 }.joined(separator: " · ")
         case .userPoint: return "Dropped point"
         case .hazard:    return o.hazard?.category.label ?? "Hazard"
         case .tfr:       return o.tfr?.type.label ?? "TFR"
@@ -918,7 +919,7 @@ struct MapObjectView: View {
         // Class B/C/D names are airport-derived words ("BOSTON" → "Boston"); SUA names are FAA
         // identifiers/acronyms ("ABEL EAST MOA", "W-102H") that .capitalized would mangle — keep verbatim.
         case .airspace:  return o.airspace.map { ["B", "C", "D"].contains($0.cls) ? $0.name.capitalized(with: .current) : $0.name }
-        case .traffic:   return "Live traffic"
+        case .traffic:   return trafficContact(o)?.aircraft.typeCode.flatMap(AircraftTypeNames.name) ?? "Live traffic"
         case .fix:       return "Reporting point / RNAV fix"
         case .userPoint: return "Custom point on the map"
         case .hazard:    return "Satellite-observed — NASA EONET"
@@ -962,12 +963,29 @@ struct MapObjectView: View {
                     }
                 }
             case .traffic:
-                if let ac = model.aircraft.first(where: { ($0.label ?? $0.callsign) == o.ident }) {
-                    KV("Altitude", ac.altBaroFt.map { "\($0) ft" } ?? (ac.onGround ? "On the ground" : "Not known"))
-                    if let gs = ac.gsKt { KV("Ground speed", String(format: "%.0f kt", gs)) }
-                    if let t = ac.trackDeg { KV("Track", String(format: "%03.0f°T", t)) }
+                let contact = trafficContact(o)
+                let at = contact?.aircraft.coordinate ?? o.coord
+                if let contact {
+                    // A contact that dropped out keeps what it last sent. It is not measured against you: both have moved.
+                    ForEach(TrafficDetails.rows(for: contact.aircraft, own: contact.isLive ? model.ownAltitudes : OwnAltitudes())) { row in
+                        KV(row.label, row.value)
+                    }
                 }
-                KV("Position", coordText(o.coord))
+                KV("Position", coordText(at))
+                if contact?.isLive == true {
+                    bearingRow(at)
+                } else {
+                    Text("This aircraft is no longer being received. These are the last values it sent.")
+                        .font(.dsLabelS).foregroundStyle(p.textDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let url = TrafficDetails.faaRegistryURL(contact?.aircraft.registration) {
+                    Link(destination: url) {
+                        Label("Owner, year and serial at faa.gov", systemImage: "arrow.up.forward.square")
+                            .font(.callout)
+                    }
+                    .accessibilityIdentifier("traffic-registry-link")
+                }
             case .hazard:
                 if let ev = o.hazard {
                     KV("Category", ev.category.label)
@@ -1244,6 +1262,15 @@ struct MapObjectView: View {
     }
 
     private static let relative = RelativeDateTimeFormatter()
+
+    /// The tapped aircraft as it is now, so an open card keeps up with it; else as it was when tapped.
+    /// Matched by ICAO address. A callsign can change in flight, and two aircraft can lack one.
+    private func trafficContact(_ o: IdentifiedObject) -> (aircraft: Aircraft, isLive: Bool)? {
+        if let now = model.aircraft.first(where: { ac in o.traffic.map { $0.hex == ac.hex } ?? (ac.label == o.ident) }) {
+            return (now, true)
+        }
+        return o.traffic.map { ($0, false) }
+    }
 
     /// Bearing + distance FROM ownship TO the object — omitted when there's no position, and named for
     /// what it is measured from when that is no longer where the aircraft is.

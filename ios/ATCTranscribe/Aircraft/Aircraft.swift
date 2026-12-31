@@ -21,7 +21,12 @@ struct Aircraft: Identifiable, Equatable, Sendable {
     var typeCode: String? = nil         // `t`
     var lat: Double? = nil
     var lon: Double? = nil
-    var altBaroFt: Int? = nil           // nil when on the ground
+    var altBaroFt: Int? = nil           // PRESSURE altitude (29.92 set); nil when on the ground
+    /// Height above the WGS-84 ellipsoid, from the aircraft's own GPS. A different reference from
+    /// `altBaroFt`, often by hundreds of feet: see `TrafficAltitude` before subtracting anything from either.
+    var altGeomFt: Int? = nil
+    var verticalRateFpm: Double? = nil  // positive is climbing
+    var category: String? = nil         // ADS-B emitter category the aircraft sends, "A1"…"C3"
     var onGround: Bool = false
     var gsKt: Double? = nil
     var trackDeg: Double? = nil
@@ -66,7 +71,7 @@ struct Aircraft: Identifiable, Equatable, Sendable {
         func one(_ hex: String, _ callsign: String, _ type: String, _ lat: Double, _ lon: Double,
                  _ altFt: Int, _ track: Double, _ gs: Double, _ seen: Double) -> Aircraft {
             Aircraft(hex: hex, callsign: callsign, registration: nil, typeCode: type,
-                     lat: lat, lon: lon, altBaroFt: altFt, onGround: false, gsKt: gs,
+                     lat: lat, lon: lon, altBaroFt: altFt, altGeomFt: altFt, onGround: false, gsKt: gs,
                      trackDeg: track, squawk: nil, distanceNm: nil, fetchedAt: now,
                      seenSec: seen, seenPosSec: seen)
         }
@@ -116,12 +121,20 @@ private struct ADSBResponse: Decodable {
         let seen: Double?
         let seenPos: Double?
         let dst: Double?
+        // Shown on the traffic card. Lenient, so an odd value in one of them costs only itself.
+        let altGeom: Lenient<Double>?
+        let baroRate: Lenient<Double>?
+        let geomRate: Lenient<Double>?
+        let category: Lenient<String>?
 
         // Explicit keys: ADS-B uses short snake_case keys; do NOT rely on a global
         // `.convertFromSnakeCase` strategy (it would mangle keys like `r`/`t`).
         enum CodingKeys: String, CodingKey {
-            case hex, flight, r, t, lat, lon, gs, track, squawk, seen, dst
+            case hex, flight, r, t, lat, lon, gs, track, squawk, seen, dst, category
             case altBaro = "alt_baro"
+            case altGeom = "alt_geom"
+            case baroRate = "baro_rate"
+            case geomRate = "geom_rate"
             case seenPos = "seen_pos"
         }
 
@@ -136,6 +149,9 @@ private struct ADSBResponse: Decodable {
                 typeCode: t?.nilIfEmpty,
                 lat: position?.lat, lon: position?.lon,
                 altBaroFt: altBaro?.feet,
+                altGeomFt: FeedNumber.altitudeFt(altGeom?.value),
+                verticalRateFpm: FeedNumber.verticalRateFpm(baroRate?.value) ?? FeedNumber.verticalRateFpm(geomRate?.value),
+                category: category?.value?.nilIfEmpty,
                 onGround: altBaro?.isGround ?? false,
                 gsKt: FeedNumber.speedKt(gs), trackDeg: FeedNumber.trackDeg(track),
                 squawk: squawk?.nilIfEmpty,
@@ -147,6 +163,12 @@ private struct ADSBResponse: Decodable {
                 seenPosSec: seenPos.map { max(0, $0) })
         }
     }
+}
+
+/// A value that is nil when it cannot be read, instead of failing the whole response around it.
+private struct Lenient<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
 }
 
 /// `alt_baro` is either a number (feet) or the string "ground". Tolerant: anything else is unknown, never
