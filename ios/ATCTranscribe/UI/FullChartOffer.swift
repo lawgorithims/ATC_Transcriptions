@@ -49,10 +49,22 @@ struct FullChartOffer: Equatable {
 
 struct FullChartOfferAlert: ViewModifier {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var account: AccountStore
 
     func body(content: Content) -> some View {
+        // The offer waits for the sign-in screen. That screen is an overlay, not a presentation, so
+        // `somethingIsPresented` cannot see it, and an alert would come up over the sign-in form. The
+        // offer itself is kept, and is shown when the gate opens.
         content.alert("Download every US chart?",
-                      isPresented: Binding(get: { model.fullChartOffer != nil }, set: { _ in }),
+                      isPresented: Binding(get: {
+                                               // In a launch that began behind the sign-in screen, the
+                                               // offer also waits for a stop: that screen can go away
+                                               // because the aircraft started to move, and the offer's
+                                               // own quiet-moment check ran before that.
+                                               model.fullChartOffer != nil && account.gateIsOpen
+                                                   && !(account.askedAtLaunch && model.isRealAircraftMoving)
+                                           },
+                                           set: { _ in }),
                       presenting: model.fullChartOffer) { _ in
             Button("Download") { model.answerFullChartOffer(true) }
             Button("Not now", role: .cancel) { model.answerFullChartOffer(false) }

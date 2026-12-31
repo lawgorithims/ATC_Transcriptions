@@ -15,10 +15,11 @@ struct ATCTranscribeApp: App {
     // observed here so the view tree re-renders on a change — see EntitlementStore for why it is
     // deliberately NOT hung off AppModel.
     @StateObject private var entitlements = EntitlementStore.shared
-    // The pilot's (optional) account on obeliskaerospace.com. Not a singleton, unlike
-    // EntitlementStore: nothing outside the view tree reads it, and it deliberately does NOT feed
-    // the entitlement gate yet — see the note in AccountStore for why joining them now would be
-    // premature.
+    // The pilot's account on obeliskaerospace.com, required from this build: it also decides, once
+    // and in its init, whether the sign-in screen is up at launch (see AccountGateLayer). Not a
+    // singleton, unlike EntitlementStore: nothing outside the view tree reads it, and it
+    // deliberately does NOT feed the entitlement gate yet — see the note in AccountStore for why
+    // joining them now would be premature.
     @StateObject private var account = AccountStore()
     @StateObject private var cloudSync = CloudSyncHost()      // logbook + notes across the pilot's devices
     // Engine-sound listener (mag check + in-flight roughness advisory). Inert unless the
@@ -40,8 +41,16 @@ struct ATCTranscribeApp: App {
     /// so the old full-screen standalone globe screen is a debug-only harness reachable ONLY via the explicit
     /// `--maplibre` launch arg. The former `atc.experimentalMapLibreGlobe` UserDefault trigger is retired so a
     /// value left over from an earlier test can't hijack the whole app instead of showing the tab UI.
+    ///
+    /// ⚠️ `#if DEBUG` ONLY. The harness replaces `appRoot`, and `appRoot` is where the account screen
+    /// lives (`AccountGateLayer`). In a release build a launch argument must not be a second way into
+    /// the app that never meets it, so there this is always false.
     private var showMapLibrePrototype: Bool {
-        ProcessInfo.processInfo.arguments.contains("--maplibre")
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains("--maplibre")
+        #else
+        return false
+        #endif
     }
 
     var body: some Scene {
@@ -63,6 +72,11 @@ struct ATCTranscribeApp: App {
 
     private var appRoot: some View {
             RootTabView()                               // Transcript · Map · Plates · Airports · Notes · Logbook
+                // The sign-in screen for a device that has not registered an account. An overlay
+                // on this always-mounted root, never a cover and never a swap of the root: the
+                // map, the stores and everything below in this chain keep running under it. Here,
+                // before the environment objects, so that it reads them like any other view.
+                .modifier(AccountGateLayer(whenItOpens: { sayStoreProblems() }))
                 .environmentObject(model)
                 .environmentObject(model.widgetStore)   // isolated widget-layout/probe store (see WidgetStore)
                 .environmentObject(model.flightRecorder) // REC control + GPS bar + map breadcrumb observe this
@@ -74,17 +88,21 @@ struct ATCTranscribeApp: App {
                 .environmentObject(tafs)                // TAF (Terminal Aerodrome Forecast) sub-tab
                 .environmentObject(battery)             // battery/energy diagnostics
                 .environmentObject(entitlements)        // tier/capability gate (see EntitlementStore)
-                .environmentObject(account)             // optional sign-in (Settings -> Account)
+                .environmentObject(account)             // the pilot's account (sign-in screen, Settings -> Account)
                 .onAppear {
-                    sayStoreProblems()
+                    // Under the sign-in screen nobody would see these; the layer says them when it opens.
+                    if account.gateIsOpen { sayStoreProblems() }
                     engineListener.context = model
                     engineListener.tick()
                     // Tag each battery sample with what the app is doing (transcription/map/GPS/Stratux).
                     battery.snapshotProvider = { [weak model] in model?.batterySnapshot ?? .placeholder }
                     // So an involuntary sign-out can wait for the wheels to stop — see
-                    // AccountStore.discardCredentialWhenStopped(). A recording flight counts as moving,
+                    // AccountStore.discardCredentialWhenStopped() — and so the pilot's own Sign out and
+                    // Delete account are refused until they do. A recording flight counts as moving,
                     // and so does one whose GPS has not answered yet since the app came back.
-                    account.isMovingProvider = { [weak model] in model?.isAircraftMoving ?? false }
+                    // The REAL aircraft: a flight the desk tools are simulating must not refuse a
+                    // pilot, or an App Review tester, their own Delete account.
+                    account.isMovingProvider = { [weak model] in model?.isRealAircraftMoving ?? false }
                 }
                 .onChange(of: scenePhase) { _, phase in
                     battery.setForegrounded(phase == .active)
@@ -98,7 +116,8 @@ struct ATCTranscribeApp: App {
                         entitlements.refresh()
                         // Re-read the account too: a subscription can start, lapse or be cancelled
                         // on the website while the app sits in a flight bag. Silent and fail-open —
-                        // only a definite 401 signs anyone out.
+                        // only a definite 401 signs anyone out, and a sign-out never brings the
+                        // sign-in screen back over a running app.
                         Task { await account.refresh() }
                         // And a sync pass, because the other device's edits land while this one was
                         // in the bag. A no-op unless Features.cloudSync is on.
@@ -112,7 +131,8 @@ struct ATCTranscribeApp: App {
                 }
                 .task {
                     // One refresh at launch for a pilot who is already signed in. No-ops with no
-                    // credential, so a pilot who never signed in makes no network call at all.
+                    // credential. (A device that has not registered does make a call of its own: the
+                    // sign-in screen asks the account host whether it is there. See AccountGateView.)
                     await account.refresh()
                 }
                 // "Open in Obelisk" from ForeFlight's share sheet (a Garmin .fpl) imports the route.

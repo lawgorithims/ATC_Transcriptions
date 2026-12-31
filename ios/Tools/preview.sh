@@ -125,7 +125,14 @@ xcrun simctl boot "$DEVICE" 2>/dev/null || true
 open "$(xcode-select -p)/Applications/Simulator.app"
 xcrun simctl bootstatus "$DEVICE" -b >/dev/null 2>&1 || true
 xcrun simctl install booted "$APP"
-xcrun simctl launch booted "$BUNDLE_ID" --model-dir "$MODEL_DIR" --audio-dir "$AUDIO_DIR" "${LAUNCH_SRC[@]}" --correct
+# --account-gate open: an account is required now, and a signed build on a simulator that has never
+# registered opens on the sign-in screen. This preview (and --shot) is of the app behind it, so the
+# flag keeps that screen down whatever this simulator's registration record says. It is Debug-only,
+# which is the build $APP points at.
+# To preview the sign-in screen itself, change `open` to `closed`. Dropping the flag is not enough:
+# the build `setup.sh --build` makes is unsigned, its Keychain does not answer, and the app reads
+# "did not answer" as a reason to open, so that build never raises the screen by itself.
+xcrun simctl launch booted "$BUNDLE_ID" --model-dir "$MODEL_DIR" --audio-dir "$AUDIO_DIR" "${LAUNCH_SRC[@]}" --correct --account-gate open
 
 cat <<EOF
 

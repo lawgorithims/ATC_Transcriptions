@@ -483,6 +483,9 @@ import SQLite3
 
     /// data-12: the reply lands after the pilot signed out.
     func testALateRefreshDoesNotSignThePilotBackIn() async throws {
+        // The token below is evidence for the launch back-fill, so the store built here writes
+        // "registered" to this simulator's real latch. Declared first so that it runs last.
+        defer { RegistrationLatch.resetDeviceForTests() }
         AccountStore().clearLocalCredential()
         keychain.set("session-token", string: "old")
         try XCTSkipIf(keychain.string("session-token") == nil, "no keychain on this host")
@@ -499,6 +502,7 @@ import SQLite3
 
     /// data-12, the other way round: a late no for an old session leaves the new one alone.
     func testALateRefusalOfAnOldSessionKeepsTheNewOne() async throws {
+        defer { RegistrationLatch.resetDeviceForTests() }      // as above; runs after the defer below
         AccountStore().clearLocalCredential()
         defer { AccountStore().clearLocalCredential() }
         keychain.set("session-token", string: "old")

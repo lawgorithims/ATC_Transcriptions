@@ -146,8 +146,11 @@ final class Fix121AircraftTests: XCTestCase {
         let body = Data(#"{"error":"Incorrect email or password."}"#.utf8)
         XCTAssertEqual(AccountAPI.failure(status: 401, data: body, hadToken: false), .message("Incorrect email or password."))
         XCTAssertEqual(AccountAPI.failure(status: 401, data: body, hadToken: true), .unauthorized)
-        XCTAssertEqual(AccountAPI.failure(status: 401, data: Data(), hadToken: false), .message("Something went wrong (401)."))
-        XCTAssertEqual(AccountAPI.failure(status: 500, data: Data(), hadToken: true), .message("Something went wrong (500)."))
+        // From `AccountAPI.failure`, only the server's own words are a `.message`. A refusal with no
+        // readable body, and any 5xx, is "the server did not answer", which lets the pilot continue
+        // without signing in.
+        XCTAssertEqual(AccountAPI.failure(status: 401, data: Data(), hadToken: false), .badResponse)
+        XCTAssertEqual(AccountAPI.failure(status: 500, data: Data(), hadToken: true), .badResponse)
         XCTAssertNil(AccountAPI.failure(status: 204, data: Data(), hadToken: true))
     }
 }

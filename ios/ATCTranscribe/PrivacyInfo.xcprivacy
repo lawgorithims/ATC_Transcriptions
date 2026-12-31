@@ -30,9 +30,21 @@
     <key>NSPrivacyCollectedDataTypes</key>
     <array>
         <!--
-          Account data, and ONLY when a pilot chooses to sign in. An account is optional: the app
-          is fully usable without one and makes no network call to us until someone signs in.
-          Linked to the pilot by definition — the whole point is to recognise them next time.
+          Account data, sent when a pilot signs in or creates an account. An Obelisk account is
+          required, because the pilot's plan is held on it, so expect nearly every install to
+          send these three. The declarations are the same ones the optional account had; only
+          this reason changed. Linked to the pilot by definition — the whole point is to
+          recognise them next time.
+
+          A pilot who continues without signing in sends none of the three. The sign-in screen
+          offers that when the app cannot reach the account server, cannot confirm the device is
+          stopped, the aircraft is moving or was within the hour, or signing in did not go through.
+
+          This comment used to say the app makes no network call to us until someone signs in.
+          That is no longer true: the daily update check (Core/AppUpdate.swift) and the sign-in
+          screen's check that the account server is answering (AccountAPI.hostAnswers) both GET
+          /api/version on obeliskaerospace.com. Neither sends a token, an account, a device id or
+          a position, so neither adds to this list.
         -->
         <dict>
             <key>NSPrivacyCollectedDataType</key>

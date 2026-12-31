@@ -105,11 +105,14 @@ struct SettingsSheet: View {
         return filed.map { "\(plural) · \($0) filed" } ?? plural
     }
 
-    /// Signed out, say what an account is *for* rather than just "Sign in" — the honest answer is
-    /// that it carries a subscription between devices, and nothing else.
+    /// Who is signed in, or what to do about it.
+    ///
+    /// A device that has registered an account and is now signed out says so here. Short of opening
+    /// the Account page, this row is the only place that does: the sign-in screen at launch reads
+    /// the registration, never the session, so a session the server ended raises nothing else.
     private var accountSubtitle: String {
         if let email = account.user?.email { return email }
-        return "Sign in or create an account · optional"
+        return account.isDeviceRegistered ? "Signed out · sign in again" : "Sign in or create an account"
     }
 
     // MARK: Category navigation

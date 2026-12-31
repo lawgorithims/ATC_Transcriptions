@@ -97,7 +97,7 @@ struct ConsoleView: View {
             SettingsSheet().environmentObject(model).environmentObject(downloads)
                 .environmentObject(account)
         }
-        .sheet(isPresented: $model.showWhatsNew) {
+        .sheet(isPresented: whatsNewPresented) {
             WhatsNewSheet().environmentObject(model)
         }
         .sheet(isPresented: $model.showMicCalibration) {
@@ -218,6 +218,30 @@ struct ConsoleView: View {
     }
 
     private var hairline: some View { Rectangle().fill(model.palette.border).frame(height: 1) }
+
+    /// What's New waits for the sign-in screen to go.
+    ///
+    /// That screen (`AccountGateView`) is an overlay in the view tree, and a sheet presents above
+    /// the whole tree, so without this an update's first launch on a device with no account would
+    /// put the release notes over the sign-in form. Same rule as the onboarding cover in `body`:
+    /// the condition goes in the presenter's getter, and `showWhatsNew` itself is left alone, so the
+    /// notes are still owed and come up once the gate has opened (and, in a launch that began
+    /// behind it, once the aircraft is not moving; see below). Only ever a delay: the gate cannot
+    /// close again once it is open.
+    ///
+    /// A computed property, not an inline `Binding(...)`, so `body`'s modifier chain is no longer
+    /// than it was. See `NextCycleDialogs` in `DownloadsView.swift` for what one more link can cost.
+    private var whatsNewPresented: Binding<Bool> {
+        // The sign-in screen can take itself away at thirty knots, and can be continued past as soon
+        // as the aircraft moves. In a launch that began behind it, the notes must not land on the map
+        // at that moment, so they also wait for a stop. A launch that never showed the sign-in screen
+        // is untouched: the notes come up when they always did.
+        Binding(get: {
+                    model.showWhatsNew && account.gateIsOpen
+                        && !(account.askedAtLaunch && model.isRealAircraftMoving)
+                },
+                set: { model.showWhatsNew = $0 })
+    }
 
     /// Stands in for `InputBar` as the render site of `model.detail` in the EFB-only build.
     ///

@@ -79,14 +79,25 @@ struct AccountSession: Codable, Equatable, Sendable {
 /// `HANDOFF_MONETIZATION.md`): *a network failure must never downgrade an entitlement.* A dropped
 /// connection at 8,000 feet must not sign a pilot out of their own app, so only `.unauthorized` —
 /// a definite negative from the server — is allowed to clear the Keychain.
+///
+/// There is a second distinction now that an account is required, and the sign-in screen reads it
+/// through `AccountGate.leavesSignInUnanswered`: was the pilot given an answer they can act on?
+/// Only `.message` says so. `.offline` and `.badResponse` say the pilot tried and the service did
+/// not meet them, and that hands them "Continue without signing in". So a case must not be widened
+/// casually: turning a server fault into `.message` would hold a pilot at a wall the server put up.
+/// (`AccountStore` bounds even that: three refusals in a launch offer the way past.)
 enum AccountError: Error, LocalizedError, Equatable {
     /// No usable connection, or the server could not be reached. Credential is kept.
     case offline
     /// The server said this session is not valid. Credential must be cleared.
     case unauthorized
-    /// The server refused with a message meant for a human (wrong password, email taken…).
+    /// A refusal with a message meant for a human (wrong password, email taken…). From the server
+    /// it is its own words, out of its own `{ "error": ... }` body. `AppleSignIn.mapError` and
+    /// `WebOAuthSignIn.mapServerError` also make this case, in the app's words, for a sign-in that
+    /// Apple or the provider did not complete; there the email form is still a way in.
     case message(String)
-    /// The server answered, but not with anything we understand.
+    /// Something answered, but not with anything we understand: a 5xx, a rate limit, a proxy's or
+    /// a captive portal's page, a body that does not decode.
     case badResponse
     /// The pilot backed out of a sign-in sheet. Not an error to report.
     case cancelled
@@ -94,7 +105,7 @@ enum AccountError: Error, LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .offline:
-            return "No connection. Your account will sync when you're back online."
+            return "No connection. Try again when you're back online."
         case .unauthorized:
             return "You've been signed out. Please sign in again."
         case .message(let text):
@@ -209,10 +220,53 @@ struct AccountAPI: Sendable {
                                method: "POST", token: token, body: nil) as APIAck
     }
 
-    /// Delete the account outright. Required in-app by App Store guideline 5.1.1(v).
+    /// Delete the account outright. Required in-app by the App Store review guidelines: an app
+    /// that lets people create an account must let them delete it. (No subsection number is given
+    /// here on purpose; `APP_STORE_LISTING.md` §5 says why.)
     func deleteAccount(token: String) async throws {
         _ = try await request("/api/auth/native/account",
                               method: "DELETE", token: token, body: nil) as APIAck
+    }
+
+    /// Whether the account host is answering, right now, as itself.
+    ///
+    /// The sign-in screen may only insist on an account while it holds proof that signing in is
+    /// possible (`AccountGate.ExitWatch`), and "the device has a network path" is not that proof: a
+    /// Stratux's Wi-Fi, an FBO portal and a dead server all have a path. So this asks the host a
+    /// real question, `GET /api/version`, a public route the app already reads once a day
+    /// (`AppUpdateRule.Site`), and counts only an answer nothing else could have given:
+    ///
+    /// - HTTP 200, and not a 200 from somewhere else: the response's final URL has to be on
+    ///   `baseURL`'s host, which is what a portal that redirects to its own login page fails;
+    /// - a body of a sane size that decodes as the version record, which is what a portal that
+    ///   rewrites the page in place fails.
+    ///
+    /// Everything else is false, including every thrown error, a timeout and a cancelled task.
+    /// False is the safe answer here: it offers the pilot the exit.
+    ///
+    /// Six seconds, not the session's twenty, because the pilot is looking at a screen that is
+    /// waiting on this. No token and nothing about the pilot or the device goes with it. It does
+    /// not go through `NetworkActivity`: that can be paused, and a paused probe would say nothing.
+    func hostAnswers() async -> Bool {
+        guard let expectedHost = baseURL.host,
+              let url = URL(string: "/api/version", relativeTo: baseURL) else { return false }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 6
+        // The session is ephemeral, so nothing should be cached anyway. Said out loud because a
+        // cached 200 is exactly the false proof this must not give.
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        guard let (data, response) = try? await session.data(for: req),
+              let http = response as? HTTPURLResponse,
+              http.statusCode == 200,
+              let answeredBy = http.url?.host,
+              answeredBy.lowercased() == expectedHost.lowercased(),
+              data.count <= AppUpdateChecker.maxBytes,
+              AppUpdateRule.site(from: data) != nil else { return false }
+        return true
     }
 
     // MARK: Transport
@@ -266,13 +320,31 @@ struct AccountAPI: Sendable {
     ///
     /// Only a request that CARRIED a session can lose one. A 401 on sign-in is a wrong password, and
     /// "you have been signed out" is the wrong thing to say about it.
+    ///
+    /// # `.message` is the server's own refusal, and only that
+    ///
+    /// `.message` is the one failure that keeps the sign-in wall standing
+    /// (`AccountGate.leavesSignInUnanswered`), for the first two in a launch (`AccountStore` offers the
+    /// way past at the third), because it means the server heard the pilot and told
+    /// them what to change. So it is given only to a 4xx whose body is the server's own
+    /// `{ "error": "..." }`. Everything else is `.badResponse`, which hands the pilot the exit:
+    ///
+    /// - a 5xx: the server is broken, and that is not the pilot's to fix;
+    /// - 408 and 429: a timeout or a rate limit, where trying again is the thing being refused;
+    /// - a 4xx with a body that is not ours: a WAF's or a proxy's page, not our server talking.
+    ///
+    /// This used to answer `.message("Something went wrong (502).")` for all of those. That was
+    /// harmless while an account was optional. Now it would hold every new pilot at the wall for as
+    /// long as a bad deploy lasted.
     static func failure(status: Int, data: Data, hadToken: Bool) -> AccountError? {
         guard !(200..<300).contains(status) else { return nil }
         if status == 401, hadToken { return .unauthorized }
+        guard (400..<500).contains(status), status != 408, status != 429 else { return .badResponse }
         // Show the server's own message rather than a status code — see `APIFailure`; these strings are
-        // written for the pilot.
-        let message = (try? decoder.decode(APIFailure.self, from: data))?.error
-        return .message(message ?? "Something went wrong (\(status)).")
+        // written for the pilot. An empty one tells the pilot nothing, so it does not count as an answer.
+        guard let message = (try? decoder.decode(APIFailure.self, from: data))?.error,
+              !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .badResponse }
+        return .message(message)
     }
 
     /// `Date.toISOString()` on the server emits fractional seconds, which `.iso8601` does not parse.
