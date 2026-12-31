@@ -22,6 +22,13 @@ enum UITestFeatures {
     static let transcription = false
     #endif
 
+    /// A test build for a real engine. `ios/engine-test.yml` sets the condition for the whole project, so for this target too.
+    #if OBELISK_ENGINE_LISTENER
+    static let engineListener = true
+    #else
+    static let engineListener = false
+    #endif
+
     /// Skip a test whose subject is compiled out of this build.
     static func requireTranscription(
         _ what: String, file: StaticString = #filePath, line: UInt = #line

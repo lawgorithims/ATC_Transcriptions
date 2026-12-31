@@ -52,6 +52,14 @@ for fw in MapLibre.xcframework llama.xcframework; do
   fi
 done
 
+# This script does not generate the project, and a test for the other kind of build skips itself: the wrong kind would come out green.
+WANT="${OBELISK_ENGINE_TEST:-NO}" HAVE=NO
+plutil -extract NSMicrophoneUsageDescription raw ATCTranscribe/Info.plist >/dev/null 2>&1 && HAVE=YES
+if [ "$HAVE" != "$WANT" ]; then
+  echo "!! The project was generated with OBELISK_ENGINE_TEST=$HAVE. Run first: OBELISK_ENGINE_TEST=$WANT xcodegen generate"
+  exit 1
+fi
+
 ONLY=()
 for t in "$@"; do ONLY+=(-only-testing:"$t"); done
 if [ ${#ONLY[@]} -eq 0 ]; then ONLY=(-only-testing:ATCTranscribeUITests); fi

@@ -59,7 +59,7 @@ xcodebuild -project ATCTranscribe.xcodeproj -scheme ATCTranscribe \
 ```bash
 # on the M4, in ios/, with the ASC env from the memory note + the NEXT build number:
 ASC_KEY_ID=... ASC_ISSUER_ID=... ASC_KEY_PATH=/Users/m1/AuthKey_*.p8 TEAM_ID=... \
-BUILD_NUMBER=9 bash Tools/ship_testflight.sh
+BUILD_NUMBER=9 OBELISK_ENGINE_TEST=NO bash Tools/ship_testflight.sh
 ```
 `ship_testflight.sh` is the **headless-correct** recipe (archive UNSIGNED → sign-for-distribution at
 export). `Tools/testflight.sh` does NOT work over SSH. **LEAN=1** (default) ships model-less; the app

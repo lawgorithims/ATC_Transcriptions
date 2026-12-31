@@ -254,7 +254,10 @@ were removed.
   or is keyed to an AIRPORT's published coordinate rather than the pilot's — `power.larc.nasa.gov`
   takes a lat/lon, and it is the airport's, from `PowerClimateStore.stats(ident:coord:)`.
 - **No audio.** Transcription is compiled out of this build (`Core/Features.swift`), so nothing is
-  captured. If that gate is ever flipped, this section and the manifest both change.
+  captured. If that gate is ever flipped, this section and the manifest both change. The same goes for the
+  engine listener: a build for the App Store is made with `OBELISK_ENGINE_TEST=NO` (`RELEASING.md` §3) and
+  never asks for the microphone. Before a release with it, this section, the review notes below and the
+  privacy policy on the website need a sentence about the microphone.
 - **No CloudKit in build 116.** Logbook and notes sync is behind `COMMSIGHT_CLOUDSYNC`, which is
   commented out in `project.yml` and ships without the entitlement, so no `CKContainer` is ever
   instantiated. If it is enabled later it writes to the pilot's OWN private database, which Apple
@@ -396,6 +399,6 @@ has its own release-notes history in `UI/WhatsNew.swift` if you want to draw on 
    Sign-In Information stays unchecked; see §5. An earlier revision of this file called it the
    last prerequisite, which was wrong.
 6. Set the **Subtitle** in App Information if it is not set yet (§1).
-7. Archive and upload the next build via `Tools/ship_testflight.sh` — **ask ASC for the build
-   number first**; it already holds 111.
+7. Archive and upload the next build via `Tools/ship_testflight.sh` with `OBELISK_ENGINE_TEST=NO` — **ask ASC for the
+   build number first**; it already holds 111.
 8. Fill in §1–§5 above, upload screenshots, submit.

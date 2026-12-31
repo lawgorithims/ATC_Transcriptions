@@ -1300,7 +1300,8 @@ by `ChartLibrary`.
 **XcodeGen is the source of truth.** `ios/project.yml` is the human-authored spec; running
 `xcodegen generate` on the Mac produces the `.xcodeproj` (git-ignored, never hand-edited) and
 the `Info.plist` (also generated — edit `project.yml`, not the plist). This keeps the project
-editable off-Mac and free of the fragile generated bundle.
+editable off-Mac and free of the fragile generated bundle. `OBELISK_ENGINE_TEST=YES` adds
+`ios/engine-test.yml`: a TestFlight build with the engine listener (`ios/docs/ENGINE_TEST.md`).
 
 **Dependencies:**
 - **WhisperKit** (SPM, `argmax-oss-swift`) — on-device Whisper via CoreML.
@@ -1316,10 +1317,11 @@ macOS CLI that cherry-picks the Foundation-only sources and runs the engine on t
 **real Neural Engine** over SSH (a plain executable, because macOS XCTest needs a GUI
 test-runner daemon that isn't available headless).
 
-**Info.plist highlights:** display name `Obelisk`; usage strings for mic, local network
-(Stratux) and location; `NSAllowsLocalNetworking` (cleartext to the Stratux AP);
+**Info.plist highlights:** display name `Obelisk`; usage strings for local network
+(Stratux) and location, and for the microphone only in a build with the engine listener or
+transcription; `NSAllowsLocalNetworking` (cleartext to the Stratux AP);
 `LSApplicationQueriesSchemes: [foreflightmobile]` (outbound handoff); inbound Garmin `.fpl`
-document type; `UIBackgroundModes: [audio]`.
+document type.
 
 **Shipping (TestFlight).** The lean build ships **without** the heavy models (they download on
 first launch), from a headless Apple-Silicon Mac using an App Store Connect API key. The

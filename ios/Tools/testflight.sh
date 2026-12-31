@@ -16,6 +16,7 @@
 #   ASC_ISSUER_ID   issuer id (same page)
 #   ASC_KEY_PATH    path to the AuthKey_XXXX.p8 file
 #   TEAM_ID         10-char Apple Developer team id
+#   OBELISK_ENGINE_TEST   YES (TestFlight only, with the engine listener) or NO. See ios/RELEASING.md.
 # Optional env:
 #   BUILD_NUMBER    CFBundleVersion (default 1). BUMP for every re-upload — App Store
 #                   Connect rejects a build number it has already seen.
@@ -23,7 +24,7 @@
 #   XCODEGEN        path to the xcodegen binary (default ~/.xcodegen/.../xcodegen or PATH)
 #
 #   ASC_KEY_ID=ABC123 ASC_ISSUER_ID=... ASC_KEY_PATH=~/AuthKey_ABC123.p8 \
-#   TEAM_ID=XXXXXXXXXX bash Tools/testflight.sh
+#   TEAM_ID=XXXXXXXXXX OBELISK_ENGINE_TEST=NO bash Tools/testflight.sh
 
 set -eo pipefail
 
@@ -37,6 +38,9 @@ die() { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 : "${ASC_KEY_ID:?set ASC_KEY_ID}";   : "${ASC_ISSUER_ID:?set ASC_ISSUER_ID}"
 : "${ASC_KEY_PATH:?set ASC_KEY_PATH}"; : "${TEAM_ID:?set TEAM_ID}"
 [ -f "$ASC_KEY_PATH" ] || die "ASC_KEY_PATH not found: $ASC_KEY_PATH"
+[ "${OBELISK_ENGINE_TEST:-}" = NO ] || die "set OBELISK_ENGINE_TEST=NO. A test build with the engine listener needs the checks
+in Tools/ship_testflight.sh. See ios/RELEASING.md."
+export OBELISK_ENGINE_TEST
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 SCHEME="${SCHEME:-ATCTranscribe}"
 

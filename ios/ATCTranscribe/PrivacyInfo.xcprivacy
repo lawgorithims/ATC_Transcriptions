@@ -16,8 +16,12 @@
   Deliberately ABSENT, and each absence is a fact about the app rather than an omission:
    - No tracking, no tracking domains, no advertising identifier, no analytics SDK.
    - Charts, plates, procedures, routes, the logbook and notes never leave the device.
-   - Transcription is compiled out of this build (see Core/Features.swift), so no audio is
-     captured at all. If that gate is ever flipped, revisit this file in the same change.
+   - Transcription is compiled out of this build (see Core/Features.swift), and so is the engine
+     listener in every build for the App Store, so no audio is captured at all. If one of those
+     gates is ever flipped, revisit this file in the same change.
+   - A TestFlight test build has the engine listener (engine-test.yml). It analyzes the sound on the
+     device and sends nothing. Recordings are files that only the pilot shares or deletes, so there
+     is no collected data type for them either, and the APIs that it uses are declared below.
 -->
 <plist version="1.0">
 <dict>
@@ -133,6 +137,8 @@
           E174.1 = check for space before writing.
           UI/ChartLibrary.swift (853) reads volumeAvailableCapacityForImportantUsage before starting
           a chart download, so a multi-gigabyte pack fails up front instead of half-landing.
+          85F4.1 = showing the free space to the pilot.
+          UI/EngineTestRun.swift, before the test runs (in a test build only).
         -->
         <dict>
             <key>NSPrivacyAccessedAPIType</key>
@@ -140,6 +146,7 @@
             <key>NSPrivacyAccessedAPITypeReasons</key>
             <array>
                 <string>E174.1</string>
+                <string>85F4.1</string>
             </array>
         </dict>
 

@@ -251,13 +251,17 @@ final class NewFeaturesLiveUITests: XCTestCase {
 
     // MARK: - 6. The aircraft editor
 
-    /// The engine listener is not in this build, so nothing may ask about it.
-    func testAircraftEditorHasNoEngineCard() {
+    /// Where the engine listener is not in the build, nothing may ask about it.
+    func testAircraftEditorHasNoEngineCard() throws {
+        try XCTSkipIf(UITestFeatures.engineListener, "this build has it: see EngineTestUITests")
         let app = launch(["--open-settings"])
         openAircraftSettings(app)
         for id in ["engine-sound-inflight", "engine-sound-open", "engine-sound-magcheck"] {
             XCTAssertFalse(el(app, id).exists, "\(id) is on the aircraft page")
         }
+        // With no aircraft saved, the card would have no buttons to find.
+        let card = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'engine sound' OR label CONTAINS[c] 'by ear'"))
+        XCTAssertEqual(card.count, 0, "the aircraft page has an engine card")
         shot("6-01-hangar")
         let add = el(app, "aircraft-hangar-add")
         scroll(app, to: add); add.tap()

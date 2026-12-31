@@ -43,6 +43,7 @@ ASC_ISSUER_ID=<from memory note> \
 ASC_KEY_PATH=/Users/m1/AuthKey_<ASC_KEY_ID>.p8 \
 TEAM_ID=<from memory note> \
 BUILD_NUMBER=<next unused integer> \
+OBELISK_ENGINE_TEST=NO \
 bash Tools/ship_testflight.sh
 ```
 

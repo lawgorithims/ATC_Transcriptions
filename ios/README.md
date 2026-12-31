@@ -428,7 +428,7 @@ The headless build box (a Scaleway Apple-Silicon Mac) ships lean builds to TestF
 display or a developer cert installed locally:
 
 ```bash
-BUILD_NUMBER=<n> bash Tools/ship_testflight.sh   # archive unsigned → export App Store dist → upload
+BUILD_NUMBER=<n> OBELISK_ENGINE_TEST=NO bash Tools/ship_testflight.sh   # archive unsigned → export App Store dist → upload
 ```
 
 It builds an **unsigned** archive (skipping Development provisioning), then `-exportArchive` with the

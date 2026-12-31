@@ -1,0 +1,28 @@
+# The engine listener, for a TestFlight build of Obelisk. project.yml includes this file only on request:
+#
+#     OBELISK_ENGINE_TEST=YES xcodegen generate
+#
+# Such a build has the mag check, the engine sound screen, the recorder and the test runs (ios/docs/ENGINE_TEST.md).
+# Every other build has none of it and does not ask for the microphone. It is not for the App Store: its limits come from
+# simulated engines, and the recordings of real ones are there to find out whether they are right. For a release with the
+# listener and without the recorder, see the ENGINE LISTENER GATE in project.yml.
+#
+# The conditions and the microphone text belong together: iOS ends an app that opens the microphone without a text, and the
+# text has to say that it records. That is why they are in one file. TranscriptionGateTests checks it.
+
+settings:
+  # Per config: in settings.base they would take away Debug's own DEBUG. They replace the conditions that project.yml sets in
+  # settings.base, so one that is switched on there has to be added here.
+  configs:
+    Debug:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG OBELISK_ENGINE_LISTENER OBELISK_ENGINE_RECORDER
+    Release:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: OBELISK_ENGINE_LISTENER OBELISK_ENGINE_RECORDER
+
+targets:
+  ATCTranscribe:
+    info:
+      properties:
+        NSMicrophoneUsageDescription: "Obelisk listens to your engine while the mag check or the engine sound screen is open. Only a run under Engine test records the sound, with all voices in the cabin. Recordings stay on this device until you share or delete them."
+        # The commit that the build was made from, for the first line of each recording. ship_testflight.sh sets it.
+        ObeliskSource: "${OBELISK_SOURCE}"

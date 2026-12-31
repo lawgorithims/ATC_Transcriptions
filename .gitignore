@@ -75,6 +75,12 @@ requirements.txt
 *.flac
 *.ogg
 
+# Recordings of an engine hold everything that was said in a cabin, and this repository is public (ios/docs/ENGINE_TEST.md).
+# The names are Obelisk's own: "Engine recordings", "2026-12-30 14.32.05 N12345 mag check", and the same as a zip file.
+Engine recordings*
+*[0-9][0-9].[0-9][0-9].[0-9][0-9]*mag check*
+*[0-9][0-9].[0-9][0-9].[0-9][0-9]*sound screen*
+
 # Exception: short proof-of-life snippets for diagnostics/diagnostic.py travel with the repo
 !python-legacy/tests/diagnostic_data/*.wav
 

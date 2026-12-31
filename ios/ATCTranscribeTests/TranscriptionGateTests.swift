@@ -29,8 +29,9 @@ final class TranscriptionGateTests: XCTestCase {
                 declared,
                 "A microphone feature (COMMSIGHT_TRANSCRIPTION or OBELISK_ENGINE_LISTENER) is defined but "
                 + "Info.plist has no NSMicrophoneUsageDescription. "
-                + "Requesting mic permission without it TERMINATES the app. Restore the key in the "
-                + "transcription block of project.yml and re-run xcodegen.")
+                + "Requesting mic permission without it TERMINATES the app. For the engine listener, "
+                + "generate the project with OBELISK_ENGINE_TEST=YES. For transcription, restore the key "
+                + "in the transcription block of project.yml and re-run xcodegen.")
             XCTAssertFalse(
                 (declared ?? "").isEmpty,
                 "NSMicrophoneUsageDescription is present but empty — iOS treats an empty purpose string "
@@ -97,6 +98,16 @@ final class TranscriptionGateTests: XCTestCase {
         let s = (info["NSMicrophoneUsageDescription"] as? String ?? "").lowercased()
         XCTAssertTrue(s.contains("engine"), "mic purpose string should describe listening to the engine: \"\(s)\"")
         XCTAssertFalse(s.contains("transcrib"), "mic purpose string advertises compiled-out transcription: \"\(s)\"")
+    }
+
+    /// The string promises that nothing is recorded, or says that everything is. It has to match the recorder's gate:
+    /// passengers' voices are in these recordings.
+    func testMicrophoneStringSaysWhetherTheEngineSoundIsRecorded() throws {
+        XCTAssertTrue(Features.engineListener || !Features.engineRecorder, "the recorder is a part of the listener")
+        try XCTSkipIf(!Features.engineListener || Features.transcription, "only meaningful for an engine-listener-only build")
+        let s = (info["NSMicrophoneUsageDescription"] as? String ?? "").lowercased()
+        XCTAssertEqual(s.contains("never recorded"), !Features.engineRecorder, "\"\(s)\"")
+        XCTAssertEqual(s.contains("records the sound"), Features.engineRecorder, "\"\(s)\"")
     }
 
     /// `microphoneCompiledIn` is the OR of the two gates, nothing more.

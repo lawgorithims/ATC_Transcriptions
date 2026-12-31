@@ -18,6 +18,9 @@
 #   ASC_ISSUER_ID   issuer id (top of the same page)
 #   ASC_KEY_PATH    path to the AuthKey_XXXX.p8 file on this Mac (chmod 600)
 #   TEAM_ID         10-char Apple Developer team id (developer.apple.com → Membership)
+#   OBELISK_ENGINE_TEST   YES = with the engine listener and its recorder: TestFlight only (see engine-test.yml).
+#                   NO = without them, and the only kind that may go to the App Store. No default: a build that
+#                   opens the microphone must not go out, or stay out, because somebody forgot.
 # Optional env:
 #   BUILD_NUMBER    CFBundleVersion (default 1). BUMP for every re-upload — ASC rejects a
 #                   build number it has already seen.
@@ -32,7 +35,7 @@
 #
 # Usage:
 #   ASC_KEY_ID=... ASC_ISSUER_ID=... ASC_KEY_PATH=~/AuthKey_XXXX.p8 TEAM_ID=... \
-#   BUILD_NUMBER=2 bash Tools/ship_testflight.sh
+#   OBELISK_ENGINE_TEST=NO BUILD_NUMBER=2 bash Tools/ship_testflight.sh
 
 set -uo pipefail
 
@@ -47,6 +50,18 @@ die()  { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 : "${ASC_KEY_PATH:?set ASC_KEY_PATH}"
 : "${TEAM_ID:?set TEAM_ID}"
 [ -f "$ASC_KEY_PATH" ] || die "ASC_KEY_PATH not found: $ASC_KEY_PATH"
+case "${OBELISK_ENGINE_TEST:-}" in
+  YES) log "TEST BUILD with the engine listener and its recorder. Never submit it to the App Store." ;;
+  NO)  log "build without the engine listener" ;;
+  *)   die "set OBELISK_ENGINE_TEST=YES (TestFlight only, with the engine listener) or NO (without it). See ios/RELEASING.md." ;;
+esac
+export OBELISK_ENGINE_TEST          # engine-test.yml, at xcodegen generate
+# Each recording names the commit that heard it, so a test build has to be that commit. New files count: XcodeGen compiles them.
+if [ "$OBELISK_ENGINE_TEST" = YES ] && [ -n "$(git -C "$IOS_DIR" status --porcelain -- ATCTranscribe project.yml engine-test.yml)" ]; then
+  die "commit the app's changes first"
+fi
+OBELISK_SOURCE="$(git -C "$IOS_DIR" rev-parse --short HEAD)"
+export OBELISK_SOURCE
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 SCHEME="${SCHEME:-ATCTranscribe}"
 LEAN="${LEAN:-1}"
@@ -130,6 +145,15 @@ xcodebuild archive \
 ARC_RC=$?
 [ "$ARC_RC" -eq 0 ] || die "archive failed (rc=$ARC_RC)"
 
+# The archive has to be the kind that was asked for: with the text that says that it records, or without any microphone text.
+PLIST="$ARCHIVE/Products/Applications/$SCHEME.app/Info.plist"
+[ -f "$PLIST" ] || die "no Info.plist in the archive"
+MIC="$(plutil -extract NSMicrophoneUsageDescription raw "$PLIST" 2>/dev/null)" || MIC=""
+case "$OBELISK_ENGINE_TEST:$MIC" in
+  YES:*"records the sound"*|NO:) ;;
+  *) die "OBELISK_ENGINE_TEST=$OBELISK_ENGINE_TEST, but the archive's microphone text is: '$MIC'" ;;
+esac
+
 # ---- 1b. fold the MapLibre fork dSYM into the archive ----
 # The map renderer is a PREBUILT xcframework, so Xcode generates no dSYM for it and App Store
 # Connect cannot symbolicate crashes inside it — which is most of the map code every pilot runs.
@@ -161,6 +185,9 @@ fi
 # -allowProvisioningUpdates mints the cloud DISTRIBUTION cert + profile (no devices needed).
 log "export + upload (App Store distribution)"
 sed "s/__TEAM_ID__/$TEAM_ID/" ExportOptions.plist > build/ExportOptions.plist
+# Then App Store Connect offers it to internal testers only: neither for external ones nor for the App Store.
+[ "$OBELISK_ENGINE_TEST" = NO ] || plutil -insert testFlightInternalTestingOnly -bool YES build/ExportOptions.plist \
+  || die "could not mark the test build as internal"
 xcodebuild -exportArchive \
   -archivePath "$ARCHIVE" \
   -exportOptionsPlist build/ExportOptions.plist \

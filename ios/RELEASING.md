@@ -153,6 +153,34 @@ simulator build has no keychain access group, so the install id cannot be stored
 tests in `InstallIdentityTests` skip, saying so, and the unit skip count goes up by two. Only the
 Release build above is unsigned.
 
+### With or without the engine listener
+
+`ship_testflight.sh` does not start without a choice:
+
+| `OBELISK_ENGINE_TEST` | What the build has | Where it may go |
+| --- | --- | --- |
+| `NO` | No engine screens, and it never asks for the microphone | TestFlight and the App Store |
+| `YES` | The mag check, the engine sound screen, a recorder and test runs ([`docs/ENGINE_TEST.md`](docs/ENGINE_TEST.md)) | Internal testers in TestFlight |
+
+The limits of the listener come from simulated engines, and the App Store's privacy answers for it are not written. So the
+script marks a build with `YES` as internal, and App Store Connect then offers it neither to external testers nor for release.
+
+Both kinds are the same app, so each upload replaces the one before it:
+
+- Before the first build with `YES`, merge everything that testers already have into its branch. It must not take anything away.
+- A build with `NO` takes the engine screens away from its testers. While somebody tests with real engines, let a build with
+  `YES` follow it, from the same commit and with the next number.
+- After the first build with `YES`, every later one has to contain this code, with `NO` too. One without it cannot show the
+  recordings that a test build left on the device, and it forgets which ignition an aircraft has.
+- Set the website's version only to a build that every tester can get.
+
+Run the unit suite for the kind that you ship. Without the variable, `xcodegen generate` makes the kind without the
+listener:
+
+```bash
+OBELISK_ENGINE_TEST=YES ~/.xcodegen/xcodegen/bin/xcodegen generate
+```
+
 ## 4. Build number
 
 `BUILD_NUMBER` must be the next unused integer; App Store Connect rejects one it has seen before.

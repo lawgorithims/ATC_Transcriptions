@@ -1,0 +1,73 @@
+# Testing the engine listener on a real airplane
+
+The engine listener finds the RPM of a piston engine from the sound in the cabin, compares the two mags in a mag check, and points out rough running. Its limits come from simulated engines. A test build of Obelisk has it, together with a recorder and the runs of a day at the airplane, so that the limits can be checked against real ones.
+
+An Obelisk for the App Store has none of this and never asks for the microphone.
+
+## The switch
+
+One variable makes the difference when the Xcode project is generated:
+
+```bash
+OBELISK_ENGINE_TEST=YES ~/.xcodegen/xcodegen/bin/xcodegen generate
+```
+
+It adds `engine-test.yml` to `project.yml`: the conditions `OBELISK_ENGINE_LISTENER` and `OBELISK_ENGINE_RECORDER`, and the text that asks for the microphone. Without it, or with `NO`, there is no listener. `Tools/ship_testflight.sh` asks for a choice every time, checks it in the finished archive, and marks a test build so that only internal testers can get it (`RELEASING.md`).
+
+## Where it is in the app
+
+- **Settings, Aircraft, Engine sound**: "Mag check" and "Sound" for each aircraft with "Engine & prop" details.
+- **Settings, Aircraft, Engine test**: is the device ready, the runs of the day in order, and the recordings.
+- **The aircraft menu in the flight-plan bar**: "Mag check" for the filed aircraft, and "Engine test".
+
+Only the runs under Engine test are recorded. Each run says so before it starts, and a bar at the bottom of the screen says so while it is recorded. On a mag check or a sound screen outside a run, the same bar says "Not recorded".
+
+## Rehearse at home
+
+[`Tools/engine_practice/index.html`](../Tools/engine_practice/index.html) is a simulated airplane for a loudspeaker. Open it in a browser on a computer, put the iPad about a foot from the loudspeaker, and do "Try it at home first", "Steady engine" and one mag check with it. The page is the throttle, the mag switch and the tach, and it can have a fault. In Engine test, choose PRACTICE from the list of airplanes: it has the numbers of the page's first engine. The list of the day keeps each airplane apart, so nothing of the rehearsal counts at the airport.
+
+This is the only test of the real microphone against a known RPM, so do it before the drive to the airport:
+
+1. From 1500 RPM up, the RPM in the app follows the tach on the page within 1%. With the Rotax it does so at every setting. With the other engines it can show twice as much at 1000 and 1200 RPM: that is known.
+2. The mag check finds what the page says it should find.
+3. "Share all" brings the recordings to the computer, and `bash ios/Tools/engine_replay/replay.sh <the zip file>` reads them there.
+
+A practice engine says nothing about how well the listener hears a real one.
+
+One more thing to measure at home, because no simulator can: the battery. The goal is 3% an hour on top of the screen.
+
+1. Turn on Settings, General, Battery diagnostics, and set Auto-Lock to Never in the device's Settings app. Unplug the iPad, and set the screen as bright as in the cabin.
+2. Leave "Sound" open for two hours. Note the percentage in the status bar before and after.
+3. Do the same two hours with "Sound" closed and the Settings page on the screen. The difference is what the listener takes.
+
+The percentage moves in steps of one, so an hour is too short. The battery log has the word "engine" in every minute in which the microphone was on.
+
+## The evening before
+
+- In TestFlight, turn off automatic updates for Obelisk. A build without the listener has the same name, and it would take the test runs away.
+- Open Settings, Aircraft: "Engine test" has to be there, with your aircraft and its "Engine & prop" numbers.
+- Charge the device. Let all chart downloads finish: a device that is hot from them pauses the listener.
+- On the page Engine test, allow the microphone.
+- Connect your headset before a run and not during it. A new audio device interrupts the microphone, and the check starts over.
+
+## At the airplane
+
+The page leads through it, with instructions before each run. About 12 minutes with the engine running, two people. What the first day is for:
+
+- **Is the RPM right?** The steady run, at five settings, against the tach.
+- **Does a healthy engine get a false finding?** Three mag checks, with the device in three places. Wait two seconds after each check mark before you turn the switch: a drop that is read while RPM still falls comes out a little too small, on average by 3 to 7 RPM and more on a geared engine.
+- **How loud is the cabin without the engine?** The last run.
+
+One healthy airplane cannot say how well a fouled plug is found. Never foul a plug or take off a lead for a recording. Before the limits for roughness in `MagCheckAssist.swift` change, there have to be about 10 airplanes with three places each.
+
+## The recordings
+
+In the app under Recordings, with Share, also in a later Obelisk without the listener. With a cable, the Finder on a Mac shows them too: the device, Files, Obelisk, "Engine recordings". They are in no backup, so share them the same day. One folder for each recording:
+
+- `sound.wav`: the sound as the microphone gave it, one channel, 16 bits.
+- `log.jsonl`: first the app and its source, the device, the engine and which run it is; then each tap, each reading, what the screen said, and the result.
+- `notes.json`: what the pilot noted after shutdown.
+
+`problems.txt` next to them lists the times when nothing could be recorded, with the reason. To play a recording through the listener on a Mac, see [`../Tools/engine_replay`](../Tools/engine_replay/README.md).
+
+They hold everything that was said in the cabin, with the tail number and the time. Do not put them into this repository: it is public.
