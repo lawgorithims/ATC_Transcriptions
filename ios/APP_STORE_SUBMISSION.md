@@ -11,6 +11,68 @@ as `313317e`, so build 112's source is on GitHub.
 
 ---
 
+## AN ACCOUNT IS NOW REQUIRED — 2026-12-31
+
+**This file was written for a build in which the account was optional, and it told Apple so.** The
+owner has since decided that an Obelisk account is required. The change is described in
+`HANDOFF_ACCOUNT_REQUIRED.md`; what it means for a submission is here.
+
+What the app does, exactly:
+
+- **On a device that has registered an account, it never asks again.** Not with no connection, not
+  after the session has ended on the server. Only the pilot's own Sign out or Delete account brings
+  the sign-in screen back, and then at the next launch.
+- **On a device that has not, the sign-in screen appears at launch.** It offers "Continue without
+  signing in" when the app cannot reach the account server, cannot confirm the device is stopped,
+  the aircraft is moving or has moved in the last hour, or signing in did not go through (an
+  attempt the server did not answer, or three attempts refused). It takes itself away at
+  30 knots, and it is not shown at all on a launch within an hour of 30 knots. It does not "open
+  without asking" with no connection: the screen appears, and the pilot taps Continue.
+  `HANDOFF_ACCOUNT_REQUIRED.md` §1 is the exact statement.
+- **The one reason given is that the pilot's plan is held on the account.** Nothing is sold in this
+  build and every feature stays unlocked: `EntitlementStore.resolve()` is untouched.
+
+Before the first build that carries this is submitted:
+
+1. **Paste the new description paragraph and the new review notes** from `APP_STORE_LISTING.md` §2
+   and §5. The old notes say "SIGNING IN IS OPTIONAL — PLEASE TRY IT BOTH WAYS".
+2. **Tick "Sign-in required" and supply a demo account**, created on the live site and typed into
+   App Store Connect. ⚠️ **Never commit it: this repository is public.** `APP_STORE_LISTING.md` §5.
+3. **App Privacy: nothing to change.** The same four data types, with the same answers. Only the
+   reason behind three of them changed (`APP_STORE_LISTING.md` §4), and the manifest's comment with
+   it.
+4. ⚠️ **Read the live App Review guidelines on accounts, the whole data-collection section and not
+   one clause.** This file still quotes a subsection number for forced registration (§3, below)
+   and gives two more for purchase links (§3, 3.1.1 and 3.1.3(b)). All were written from memory;
+   the one it used to give for account deletion has been removed. Treat none of them as fact. A review of this change
+   reported that the sign-in rule sits under a different subsection from the one cited, and that
+   **more than one clause applies** to an app that makes an email account a condition of use.
+   `APP_STORE_LISTING.md` §5 says what was reported. What the text asks of an app that requires an
+   account in a build that sells nothing is the owner's to read before submitting, not this
+   file's to assert.
+5. **Update the Location purpose string before the build is archived** (it is compiled in). The review notes now tell Apple that
+   Location is also used to tell whether the device is stopped before the app insists on signing
+   in. `NSLocationWhenInUseUsageDescription` in `project.yml` still says only that position is
+   shown on the chart. The change that made the account required left `project.yml` alone on
+   purpose, so the string is the owner's to change (`APP_STORE_LISTING.md` §5 has a suggestion).
+6. **Re-read the live website's privacy policy, landing page and sign-up page.** They were
+   written when the account was optional, the website is not in this repository, and nobody
+   checked them for this change. The policy is linked from App Store Connect and from the sign-in
+   screen. Look for "optional", "no account needed" and "nothing is sent unless you sign in".
+7. **Run the manual account pass on a signed device** (`RELEASING.md` §3). Its first step is a
+   `curl` of `https://obeliskaerospace.com/api/version`: if that route does not answer 200 as
+   itself, nobody ever meets the sign-in requirement, and nothing on screen says so. Signing in
+   with the demo account does not catch that; only the `curl` does.
+8. **The release note and the version are not done.** No What's New entry was added and
+   `MARKETING_VERSION` was not touched, because the build number has to be read from App Store
+   Connect and the version depends on whether 1.0.1 is live. The prepared text is in
+   `HANDOFF_ACCOUNT_REQUIRED.md` §8.
+
+Everything below this line is older. Where it says the account is optional it has been marked,
+not deleted, because the reasoning is what somebody will want when they ask why this changed.
+
+---
+
 ## SUBMITTED — 2026-11-11
 
 **Version 1.0 is `WAITING_FOR_REVIEW` with build 116 attached.** Read back from the App Store
@@ -31,11 +93,14 @@ is kept for the next release rather than for this one.
 
 ### Known gaps, deliberately shipped
 
-- **Builds 112–115 have no release notes.** Build 116's entry covers only what is new since 115,
-  because a tester on 115 already has that work. The gap means the Obelisk rename and icon, optional
-  accounts with sync, the convective-weather work and ownship on airport diagrams were never
-  announced to anyone. Either back-date entries (the array allows gaps) or decide in writing that it
-  stays unannounced.
+- ~~**Builds 112–115 have no release notes.**~~ **Closed: entries for 112 to 115 were added
+  afterwards.** The build-113 entry is the one that announced accounts; it was reworded on
+  2026-12-31 to say the account was optional then and is required now. The rest of this bullet is
+  kept as history. Build 116's entry covers only what is new since 115,
+  because a tester on 115 already has that work. The gap means the Obelisk rename and icon, accounts
+  with sync (optional at the time, required now), the convective-weather work and ownship on
+  airport diagrams were never announced to anyone. Either back-date entries (the array allows gaps)
+  or decide in writing that it stays unannounced.
 - **The LZ hazard veto is gated and unmeasured.** Behind `diagnosticsEnabled`, so no pilot sees it.
   It ships inert. Only `lz/eval_groundtruth.py --gate` against real OSM ground can vouch for it, and
   that has never been run against the change.
@@ -234,12 +299,13 @@ upload a replacement build rather than letting it go live that way.
 governs it and not just the code review — the cycle still has to match `procedures.json` (both are
 2611) and the coverage floors in `PlateGeorefTests` are what hold that.
 
-**No App Review demo account is needed** — this file previously said one was the last prerequisite,
-and that was wrong. Apple wants demo credentials when a reviewer cannot reach features without
-them, and nothing here is behind a login: `EntitlementStore.resolve()` grants everything
-unconditionally and never consults the account, and the one reference to `isSignedIn` outside the
-account screens picks an icon. Sign-In Information stays unchecked. `APP_STORE_LISTING.md` §5 has
-the reasoning and the grep that settles it.
+**No App Review demo account was needed for 1.0, and one IS needed now.** For build 116 nothing was
+behind a login: `EntitlementStore.resolve()` grants everything unconditionally and never consults
+the account, and the one reference to `isSignedIn` outside the account screens picked an icon. So
+Sign-In Information stayed unchecked. From the build that requires an account, a reviewer on a
+stationary device with a connection is stopped at the sign-in screen, so the box is ticked and a
+demo account is supplied. `EntitlementStore` still grants everything; it is the launch that changed,
+not what an account unlocks. `APP_STORE_LISTING.md` §5 has the instruction.
 
 ---
 
@@ -287,8 +353,16 @@ thing in its own header about the day it was written.
 
 ### Accounts (new)
 
-Optional sign-in, reachable only at **Settings → Account**. Nothing gates the flying surface: no
-launch wall, no modal, no `fullScreenCover` (invariant 5). Three ways in:
+> ⚠️ **Superseded on 2026-12-31: an account is now required.** As written for 1.0, this section
+> said: *"Optional sign-in, reachable only at Settings → Account. Nothing gates the flying surface:
+> no launch wall, no modal, no `fullScreenCover` (invariant 5)."* That described build 116. From
+> the build that requires an account, a device that has not registered opens on a sign-in screen.
+> It is still not a `fullScreenCover` and still not a modal: it is a view laid over the app's root
+> that the pilot can always get past when it cannot fairly be met, which is how it stays inside
+> what invariant 5 is there to prevent. `HANDOFF_MONETIZATION.md` §7 says how it sits with
+> invariants 1, 2 and 5. The account pages are also still at **Settings → Account**.
+
+Three ways in:
 
 - **Sign in with Apple** — native, via `ASAuthorizationAppleIDCredential`.
 - **Google** — the website's existing OAuth flow in an `ASWebAuthenticationSession`.
@@ -319,11 +393,24 @@ Two things worth knowing about how it is built:
 - **Only a definite `401` signs anyone out.** A timeout or a captive portal leaves the pilot signed
   in on the last cached snapshot. Same fail-open rule as `EntitlementCurrency` — the alternative is
   signing a pilot out of their own app mid-flight.
+- **And a `401` never brings the sign-in screen back** (added with the required account). It ends
+  the session, and Settings then says to sign in again. Whether the sign-in screen is up at launch
+  is read from a separate, local record that the device has registered (`RegistrationLatch`),
+  which nothing the network says can clear. Only the pilot's own Sign out or Delete account does.
+  That includes a `401` in answer to Delete account itself. The app used to take that as "already
+  deleted". It now ends the session like any other `401`, keeps the device registered, says "Sign
+  in again to delete your account." and reports the deletion as not done, because a dead session
+  says nothing about whether the account still exists and is still billing.
+- **Sign out and Delete account are refused while the aircraft is moving** (added with the
+  required account), and the page says so. Each brings the sign-in screen back at the next
+  launch, and the next launch can be in the air. "Moving" keeps the last speed GPS gave until a
+  newer one replaces it, so the page adds: "If the aircraft is parked, close and reopen Obelisk."
 
-**Account deletion is in-app** (Settings → Account → Delete account). That is App Store guideline
-5.1.1(v) and not optional: an app that can create an account must be able to delete it without
-sending the pilot to a web form. The server cancels Stripe billing *before* deleting the row, so a
-cancellation failure can never orphan a live subscription.
+**Account deletion is in-app** (Settings → Account → Delete account). That is an App Store
+requirement and not optional: an app that can create an account must be able to delete it without
+sending the pilot to a web form. (This sentence used to give a guideline subsection number, from
+memory. Read the live text instead; `APP_STORE_LISTING.md` §5.) The server cancels Stripe billing
+*before* deleting the row, so a cancellation failure can never orphan a live subscription.
 
 ### The icon
 
@@ -545,17 +632,39 @@ regenerate the `.p8` in response to a 403: Apple will not re-issue it.
   Guideline 3.1.1 forbids buttons, links or other calls to action pointing at a purchasing
   mechanism other than IAP, and that covers a politely-worded website link. `AccountView` reports
   subscription *status* and stops, which is what 3.1.3(b) permits for a multiplatform service. The
-  upgrade path belongs here as a real StoreKit purchase when M3 lands.
+  upgrade path belongs here as a real StoreKit purchase when M3 lands. (Both numbers are from
+  memory and unchecked. Read the live text; `APP_STORE_LISTING.md` §5.)
 - **Accounts do not feed `EntitlementStore`.** It still grants everything (M1), deliberately. Wiring
   them now would mean a pilot's charts could go dark because a Stripe webhook was slow. The seam is
-  documented at the top of `AccountStore`.
-- **The sign-in page leads with "an account is optional."** Guideline 5.1.1(i) forbids forcing
-  registration for features that do not need it, and an EFB that wants a login before it shows a
-  sectional is the wrong product anyway.
+  documented at the top of `AccountStore`. **Still true with the account required:** requiring an
+  account changed what the app shows at launch, and nothing about what an account unlocks.
+- ~~**The sign-in page leads with "an account is optional."**~~ **REVERSED BY THE OWNER, 2026-12-31:
+  an account is required.** This is the decision the heading invited someone to make differently,
+  and it has been. The page now says that Obelisk needs an account, that the pilot's plan is held
+  on it, that nothing is sold in this version and that every feature is unlocked.
+  The original bullet gave two reasons, and both still need an answer:
+  - *"Guideline 5.1.1(i) forbids forcing registration for features that do not need it."*
+    ⚠️ That subsection number was written from memory and has never been checked, and a review of
+    this change reported that the sign-in rule is not under it. **Read the live guideline text
+    before submitting**, all of the section and not one clause, because more than one clause
+    bears on a required email account (`APP_STORE_LISTING.md` §5). Decide with it open whether
+    "the plan is held on the account" meets it in a build that sells nothing. This file does not
+    know, and says so rather than citing a number.
+  - *"An EFB that wants a login before it shows a sectional is the wrong product anyway."* That
+    objection is why the requirement is built the way it is. A device that has registered is never
+    asked again, whatever the network says. A device that has not is shown the sign-in screen, and
+    that screen offers "Continue without signing in" when the app cannot reach the account server,
+    cannot confirm the device is stopped, the aircraft is moving or was within the hour, or
+    signing in did not go through. What it costs is in `HANDOFF_ACCOUNT_REQUIRED.md` §7: a pilot
+    who does not want an account can get past it.
 - **The privacy policy keeps its "this is a starting template, review with counsel" banner.**
   Removing it is a legal judgment that is yours, not mine. A reviewer will read that page.
   I updated its substance: it previously said "nothing is sent to us from the app", which this
   change made false.
+  ⚠️ **That update was for the OPTIONAL account. Nobody has re-read the policy, the landing page
+  or the sign-up page since the account became required**, and the site is not in this
+  repository. Read them before submitting; the sign-in screen links the policy from the first
+  screen a reviewer sees.
 - **Night theme gets the black Apple button.** Apple ships three styles and none is red; a white
   rectangle in front of a pilot at altitude costs dark adaptation.
 
@@ -580,7 +689,8 @@ regenerate the `.p8` in response to a 403: Apple will not re-issue it.
   and ~2,185); `ARCHITECTURE.md` says ~33k LOC against ~70k actual.
 - **Forgot-password opens the website**, whose navigation includes a pricing page. Routinely
   accepted and standard for any app with web accounts, but it is the one external link in the
-  account flow.
+  account flow. **With the account required, that link is on the first screen a reviewer sees**,
+  not three taps into Settings. Worth looking at the page it lands on before submitting.
 - **~~UI suite not re-run in this pass.~~** It has been, twice: 68 executed, 12 skipped, 0 failures
   on an idle machine. See §1 for why a loaded one lies.
 
@@ -598,3 +708,17 @@ xcrun simctl launch --console booted com.flycommsight.atctranscribe --account-ho
 Worth walking once each: create an account with email, sign out, sign back in, Sign in with Apple
 (on a device — the simulator's Apple ID support is limited), and **delete the account**, then check
 the `users` row is gone and any Stripe subscription is cancelled.
+
+**With the account required, this walk is no longer enough by itself.** Sign out and Delete account
+now bring the sign-in screen back at the next launch, and whether that screen offers "Continue
+without signing in" depends on the connection and on what the device's position can prove, and a
+simulator's network and simulated position stand in for neither. The pass that covers it is in
+`HANDOFF_ACCOUNT_REQUIRED.md` §5 and §6, on a signed device, and `RELEASING.md` §3 makes it part of
+every submission.
+
+One trap when trying it in the simulator: an unsigned build's Keychain answers `-34018` to
+everything, and the app reads "the Keychain did not answer" as a reason to open, never to ask. So
+`Tools/preview.sh` (which launches the unsigned build that `Tools/setup.sh --build` makes) and
+every script that builds with `CODE_SIGNING_ALLOWED=NO` will not show the sign-in screen by
+themselves. A Debug build takes `--account-gate closed` to put it up; `preview.sh` passes
+`--account-gate open`, and changing that word is how to preview the screen there.

@@ -149,9 +149,89 @@ EFB-only build (correct), landability tests skip without an `.lzpack` in the sim
 screenshot job is opt-in. A skip proves nothing — if a skip count changes, find out why.
 
 Build the simulator gate **signed**, as above, with no `CODE_SIGNING_ALLOWED=NO`. An unsigned
-simulator build has no keychain access group, so the install id cannot be stored: the two Keychain
-tests in `InstallIdentityTests` skip, saying so, and the unit skip count goes up by two. Only the
-Release build above is unsigned.
+simulator build has no keychain access group, so nothing can be stored in the Keychain: five unit
+tests skip, saying so, and the unit skip count goes up by five. They are the two Keychain tests in
+`InstallIdentityTests`, `AuditStorageTests.testALateRefreshDoesNotSignThePilotBackIn` and
+`testALateRefusalOfAnOldSessionKeepsTheNewOne`, and
+`AccountSignOutTests.testARefusedSignOutKeepsTheCredential`. On a signed build none of the five
+skips. Only the Release build above is unsigned.
+
+⚠️ **Run the unit suite on a simulator, never on a physical device.** The unit tests are hosted in
+the app, so on a device they work on that device's real stores. Several account test classes clear
+the stored session and the record that the device has registered an account, which leaves a
+pilot's own iPad signed out and opening on the sign-in screen at its next launch
+(`HANDOFF_ACCOUNT_REQUIRED.md` §4).
+
+### The account sign-in screen, by hand, on a signed device
+
+An Obelisk account is required, and the screen that asks for it is the first thing a new pilot and
+an App Store reviewer see. **No automated run meets the real one.** The UI tests put it up with
+`--account-gate closed`, which is `#if DEBUG`; a Release build is only compiled here, never
+launched; and an unsigned build never shows it by itself, because its Keychain answers `-34018`
+and the app reads "the Keychain did not answer" as a reason to open. So before every submission,
+walk it once on a real device with the signed build. The full script and the device matrix are in
+`HANDOFF_ACCOUNT_REQUIRED.md` §5 and §6; this is the short form.
+
+⚠️ **Do this on a device that Obelisk has not seen moving in the last hour.** The app notes, on
+every device, when it sees 5 knots or more or a flight being recorded, and it keeps that note for
+an hour. Inside that hour the sign-in screen offers Continue at once, and inside an hour of
+30 knots it is not shown at all. So after a drive to the airfield with Obelisk open, steps 1, 2,
+3 and 5 will look like failures when the app is doing what it was built to do. Use a device that
+has been still for over an hour and is not recording a flight, or delete the app and install it
+again, which clears the note.
+
+0. **The server first, before the device:**
+   ```bash
+   curl -sI https://obeliskaerospace.com/api/version
+   ```
+   It must be a `200` with no redirect to another host, and a GET must return the version JSON the
+   app already reads (`AppUpdateRule.Site`). ⚠️ **If it is anything else, every device reads "no
+   connection", offers Continue at once, and nobody ever meets the requirement.** Nothing on screen
+   says so, and no pilot is locked out, which is why this can only be caught here.
+1. **A device that has never signed in shows the sign-in screen at launch.** Deleting the app from
+   a device that HAS signed in is not expected to make it one: the registration record is kept in
+   the Keychain as well, and Keychain items normally outlive a reinstall. Use a device that has
+   never held an account, or sign out in the app and relaunch.
+2. **Outdoors, standing still, with a connection:** under the form the screen says "Checking the
+   connection and GPS…", and then "This device has a connection and is not moving. Sign in or
+   create an account to continue." "Continue without signing in" does not appear.
+3. **In airplane mode, relaunch:** "Continue without signing in" appears, over the line "Obelisk
+   cannot reach the account server from here. Obelisk will ask again the next time it opens." Tap
+   it; the map is usable. Relaunch; it asks again.
+4. **Airplane mode off. Create an account on the screen, or switch the form to Sign in and use an
+   existing one** (a device that has never signed in opens on Create account). **Relaunch: no
+   sign-in screen.** Relaunch in airplane mode: still none.
+5. **Sign out, standing still, while the device is still signed in.** The app keeps running.
+   Relaunch: the sign-in screen is back. Sign in again, so that the next step has a session to end.
+6. **End the session from the server side** (or wait it out) and relaunch on the ground with a
+   connection: still no sign-in screen. Settings says "Signed out · sign in again", and that is
+   all.
+7. **Sign in with the App Review demo account** on this build, at Settings → Account, which shows
+   the sign-in form because step 6 left the device signed out. Check the account still exists; a
+   reviewer may have deleted it. It is in App Store Connect and nowhere in this repository.
+
+**If step 6 shows the sign-in screen, stop.** That is a registered pilot behind a wall, the one
+thing the design exists to prevent, and it does not ship.
+
+**If step 2 shows Continue, read the line under the button before deciding anything.** The second
+sentence is always "Obelisk will ask again the next time it opens." The first says why:
+
+- **"The aircraft is in use, so signing in can wait."** Obelisk saw this device moving, or
+  recording a flight, in the last hour: close the app and wait an hour, or delete and reinstall.
+  Or a recording that was cut off, or an engine-out engagement, is still on the books: continue,
+  save or discard the recording or end the engagement, and relaunch.
+- **"Obelisk cannot reach the account server from here."** The server check failed: go back to
+  step 0.
+- **"Obelisk cannot confirm that the aircraft is parked."** The GPS did not settle in time, which
+  happens: the screen waits about twenty seconds for a position good enough to prove it, and a
+  button once offered is never taken away. Relaunch and try again.
+- **"Signing in did not go through."** A sign-in attempt in this launch failed without the
+  server's own answer, or three attempts were refused. Relaunch.
+
+None of those is a lockout, and none blocks a release by itself. But if step 2 never holds on any
+device outdoors, the requirement is not being enforced in practice. The timings are
+`AccountGate.ExitWatch.Config`, and the device matrix in the handoff is where to write down what
+each device did.
 
 ## 4. Build number
 

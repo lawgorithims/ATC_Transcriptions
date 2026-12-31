@@ -15,10 +15,17 @@ final class AccountOnboardingTests: XCTestCase {
         // The flag lives in UserDefaults and outlives any one store, so a test that does not reset
         // it leaks into the next one — and into whatever else in this host reads it.
         AccountStore.resetHasEverSignedInForTests()
+        // The same goes for the registration latch, and it matters more here than anywhere: the
+        // flag is evidence for the launch back-fill, so an `AccountStore()` built while a test has
+        // it set writes "registered" to this simulator's real latch.
+        RegistrationLatch.resetDeviceForTests()
+        AccountGate.FlightMarker.resetForTests()
     }
 
     override func tearDown() {
         AccountStore.resetHasEverSignedInForTests()
+        RegistrationLatch.resetDeviceForTests()
+        AccountGate.FlightMarker.resetForTests()
         super.tearDown()
     }
 

@@ -18,6 +18,13 @@ struct AccountScreen: View {
 
 /// The signed-in account: who you are, what your subscription says, and the two ways out.
 ///
+/// # The two ways out wait for the aircraft to stop
+///
+/// An account is required now, so Sign out and Delete account both bring the sign-in screen back
+/// the next time the app opens. Neither is offered while the aircraft is moving. The buttons here
+/// are disabled as a courtesy; the guarantee is in `AccountStore`, which refuses both and says why
+/// in `errorMessage`, because this view reads `isMoving` only when something else redraws it.
+///
 /// # What is deliberately NOT here
 ///
 /// There is no upgrade button, no price, and no link to a page that sells anything. App Store
@@ -55,21 +62,36 @@ struct AccountView: View {
             // Quietly re-read on open, so the plan on screen is not a week-old cache.
             await account.refresh()
         }
+        // The store's refusal stays in `errorMessage` until something clears it. Once this view
+        // sees the aircraft stopped, the sentence is no longer true, so it goes.
+        .onChange(of: account.isMoving) { _, moving in
+            if !moving, account.errorMessage == AccountStore.waitUntilStopped {
+                account.errorMessage = nil
+            }
+        }
         .alert("Sign out?", isPresented: $confirmingSignOut) {
             Button("Cancel", role: .cancel) { }
-            Button("Sign out", role: .destructive) { Task { await account.signOut() } }
+            Button("Sign out", role: .destructive) {
+                // A new attempt starts clean: an old refusal must not follow the pilot onto the
+                // sign-in form this turns into.
+                account.errorMessage = nil
+                Task { await account.signOut() }
+            }
         } message: {
-            Text("Your downloaded charts, plates and notes stay on this device. Nothing is deleted.")
+            Text("Your downloaded charts, plates and notes stay on this device. Nothing is deleted. "
+                 + "The sign-in screen returns the next time Obelisk opens.")
         }
         .alert("Delete your account?", isPresented: $confirmingDelete) {
             Button("Cancel", role: .cancel) { }
             Button("Delete account", role: .destructive) {
+                account.errorMessage = nil
                 Task { _ = await account.deleteAccount() }
             }
         } message: {
             Text("This permanently deletes your account, signs you out everywhere and cancels any "
                  + "active subscription immediately. It cannot be undone. Charts and notes already "
-                 + "on this device are not affected.")
+                 + "on this device are not affected. You will need an account the next time "
+                 + "Obelisk opens.")
         }
     }
 
@@ -128,21 +150,42 @@ struct AccountView: View {
             // The honest statement of what this build does, and it is worth being explicit: the
             // entitlement layer grants every capability in this build (see EntitlementStore), so a
             // pilot without a subscription is not missing anything yet and should not be left
-            // wondering what they lost.
-            Text("Every feature is unlocked for everyone during the beta, whatever this says.")
+            // wondering what they lost. The same two facts are on the sign-in screen, in the same
+            // words, so a required account is not read as a paywall.
+            Text("Nothing is sold in this version. Every feature is unlocked, whatever this says.")
                 .font(.dsLabelS).foregroundStyle(p.textDim)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
+    /// Sign out and Delete account are refused while the aircraft is moving. True when this view
+    /// can see that for itself, and also once the store has refused an attempt: `isMoving` is a
+    /// plain computed value that publishes nothing, so the view's own reading of it can be old,
+    /// and the store's refusal is the one that cannot be.
+    private var waitingForStop: Bool {
+        account.isMoving || account.errorMessage == AccountStore.waitUntilStopped
+    }
+
+    private func stoppedNote(_ p: Palette, id: String) -> some View {
+        // The second sentence is for the case the first gets wrong: with no new speed from the
+        // receiver, the last one stands, so an aircraft that was moving when GPS went quiet reads
+        // as moving until a slower fix arrives or the app is started again.
+        Text(AccountStore.waitUntilStopped + " If the aircraft is parked, close and reopen Obelisk.")
+            .font(.dsLabelS).foregroundStyle(p.warn)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier(id)
+    }
+
     private func sessionCard(_ p: Palette) -> some View {
-        Card(title: "This device") {
+        let moving = account.isMoving
+        return Card(title: "This device") {
             // The server has refused this session, and AccountStore is holding the sign-out until
             // the aircraft stops. Said plainly here rather than left as a surprise at the next
             // preflight — and it is the only place the pilot can find out.
             if account.sessionEndedPendingLanding {
                 Text("This session has ended on the server. You'll stay signed in until the "
-                     + "aircraft is stopped, then need to sign in again.")
+                     + "aircraft is stopped. After that, sign in again when you can. Obelisk keeps "
+                     + "working in the meantime.")
                     .font(.dsLabelS).foregroundStyle(p.warn)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("account-session-ended-pending")
@@ -158,8 +201,13 @@ struct AccountView: View {
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.outlined(p))
-            .disabled(account.isWorking)
+            .disabled(account.isWorking || moving)
+            .opacity(moving ? 0.5 : 1)
             .accessibilityIdentifier("account-signout")
+
+            // The store's refusal of a sign-out lands in `errorMessage`, and this is the line that
+            // shows it next to the button that was pressed.
+            if waitingForStop { stoppedNote(p, id: "account-signout-wait") }
 
             Text("Signs out this device only. Other devices and the website stay signed in.")
                 .font(.dsLabelS).foregroundStyle(p.textDim)
@@ -168,13 +216,18 @@ struct AccountView: View {
     }
 
     private func dangerCard(_ p: Palette) -> some View {
-        Card(title: "Delete account") {
+        let moving = account.isMoving
+        return Card(title: "Delete account") {
             Text("Removes your account, every sign-in session, any linked Apple or Google identity "
                  + "and your subscription records, and cancels an active subscription immediately.")
                 .font(.dsLabelS).foregroundStyle(p.textDim)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if let error = account.errorMessage {
+            // Anything else that went wrong with a deletion, in the server's words or ours. The
+            // wait-for-a-stop refusal is not an error, and gets the same quiet line as above.
+            if waitingForStop {
+                stoppedNote(p, id: "account-delete-wait")
+            } else if let error = account.errorMessage {
                 Text(error)
                     .font(.dsLabelS).foregroundStyle(p.bad)
                     .fixedSize(horizontal: false, vertical: true)
@@ -193,7 +246,8 @@ struct AccountView: View {
             .clipShape(RoundedRectangle(cornerRadius: DS.Radius.r2))
             .overlay(RoundedRectangle(cornerRadius: DS.Radius.r2)
                 .stroke(p.bad, lineWidth: DS.Stroke.control))
-            .disabled(account.isWorking)
+            .disabled(account.isWorking || moving)
+            .opacity(moving ? 0.5 : 1)
             .accessibilityIdentifier("account-delete")
         }
     }

@@ -232,16 +232,27 @@ enum WhatsNew {
                     detail: "Pausing a category in Data activity looked like it did nothing, and from the cockpit that reading was correct. A paused request was parked rather than refused, and the map asks for a chart again on every pan \u{2014} so the paused row vanished and an identical one appeared a frame later. A paused category is now refused at the door, and there is a way to stop a single row."),
             ]),
         ReleaseNote(
-            build: 113, version: "1.0", headline: "The app is called Obelisk, and an account is yours to choose",
+            // The headline used to end "and an account is yours to choose". See the note on the
+            // account highlight below for why this entry was reworded.
+            build: 113, version: "1.0", headline: "The app is called Obelisk, and accounts arrive",
             highlights: [
                 WhatsNewHighlight(
                     icon: "app.badge",
                     title: "Obelisk",
                     detail: "New name and a new icon \u{2014} the obelisk mark, white on black. The app had outgrown a name that described transcribing radio calls some time ago; it is an electronic flight bag."),
+                // Reworded when an account became required. Settings → About shows this entry for
+                // good, so it is kept as history, but nothing in it may say in the present tense
+                // that an account is the pilot's choice, or that an app nobody signed into sends us
+                // nothing: neither is true of the build the pilot is reading it in. (The daily
+                // update check and the sign-in screen's check of the account server both ask our
+                // server for /api/version.) So what build 113 said is now told in the past tense.
+                // It was: title "An optional account", and "Nothing in the app requires it: every
+                // feature works signed out, and an app that is never signed into makes no request
+                // to our servers at all."
                 WhatsNewHighlight(
                     icon: "person.crop.circle",
-                    title: "An optional account",
-                    detail: "You can sign in with an email address or with Apple, and your logbook and notes stay yours. Nothing in the app requires it: every feature works signed out, and an app that is never signed into makes no request to our servers at all."),
+                    title: "Accounts",
+                    detail: "You can sign in with an email address or with Apple, and your logbook and notes stay yours. When this build shipped an account was optional: every feature worked signed out, and an app that was never signed into made no request to our servers. An account is now required, because your plan is held on it."),
                 WhatsNewHighlight(
                     icon: "lock.rotation",
                     title: "You are not signed out in the air",

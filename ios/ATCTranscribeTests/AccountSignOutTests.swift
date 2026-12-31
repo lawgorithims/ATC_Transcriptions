@@ -4,10 +4,12 @@ import XCTest
 /// What it takes to sign a pilot out, and what it does not.
 ///
 /// The rule these assert is a safety rule, not a commercial one: once signed in, a pilot stays
-/// signed in until they say otherwise or the aircraft is stopped. The 401 that would end a session
+/// signed in until the aircraft is stopped, whoever asked. The 401 that would end a session
 /// arrives on a refresh nobody asked for — launch, and every `scenePhase == .active` — so without
 /// the deferral the trigger is backgrounding the app at altitude and coming back to find the
-/// account gone. `AccountStore`'s header has the longer argument.
+/// account gone. The pilot's own Sign out and Delete account are refused while moving, because
+/// each one now brings the sign-in screen back at the next launch, and the next launch can be in
+/// the air. `AccountStore`'s header has the longer argument.
 ///
 /// These drive `discardCredentialWhenStopped()` directly rather than through a stubbed server.
 /// `AccountAPI` is a concrete struct with no protocol in front of it, so there is no fake to raise
@@ -22,9 +24,22 @@ final class AccountSignOutTests: XCTestCase {
     /// somebody last used the app on this simulator, and `refresh()` would then make a real network
     /// call to the live site. Purging locally is offline and costs nothing but a sign-out on that
     /// simulator.
+    ///
+    /// The registration latch and the flight marker are cleared for the same reason, on both sides
+    /// of every test. `AccountStore()` with no arguments reads and writes this simulator's real
+    /// latch (a device that shows a sign-in is back-filled at launch, and a sign-out releases it),
+    /// and the UI tests and hand runs share the container.
     override func setUp() {
         super.setUp()
+        RegistrationLatch.resetDeviceForTests()
+        AccountGate.FlightMarker.resetForTests()
         AccountStore().clearLocalCredential()
+    }
+
+    override func tearDown() {
+        RegistrationLatch.resetDeviceForTests()
+        AccountGate.FlightMarker.resetForTests()
+        super.tearDown()
     }
 
     /// A store with no stored credential. Every assertion below is about the published state and
@@ -107,17 +122,69 @@ final class AccountSignOutTests: XCTestCase {
                        "with nothing reporting motion, the refusal applies immediately")
     }
 
-    // MARK: The pilot's own choices are never deferred
+    // MARK: The pilot's own choices are refused while moving, not deferred
 
-    /// Sign-out and deletion do not go through `discardCredentialWhenStopped()` at all. This test
-    /// is here so that stays true: route either of them through the deferral and a pilot who taps
-    /// "Sign out" while taxiing would appear to stay signed in.
-    func testAnExplicitSignOutClearsEvenWhileMoving() async {
+    /// This used to be `testAnExplicitSignOutClearsEvenWhileMoving`, and asserted the opposite: the
+    /// pilot asked, so it happened at once. That was right while an account was optional. Now a
+    /// sign-out releases the registration, the next launch asks for an account again, and iOS
+    /// restarting the app in the air is routine. So it is refused, and the pilot is told why.
+    ///
+    /// Refused, NOT routed through `discardCredentialWhenStopped()`: a sign-out held for later
+    /// would land at some landing the pilot has forgotten asking for.
+    func testAnExplicitSignOutIsRefusedWhileMoving() async {
         let store = self.store(moving: true)
         await store.signOut()
 
+        XCTAssertEqual(store.errorMessage, AccountStore.waitUntilStopped,
+                       "a button that does nothing has to say why")
+        XCTAssertFalse(store.sessionEndedPendingLanding,
+                       "refused, not deferred: nothing is left waiting for the wheels to stop")
+        XCTAssertFalse(store.isWorking)
+    }
+
+    /// The half of the test above that needs a real credential to lose. An unsigned simulator
+    /// build has no Keychain to put one in, so it skips there.
+    func testARefusedSignOutKeepsTheCredential() async throws {
+        let keychain = KeychainBox(service: "com.flycommsight.atctranscribe.account")
+        keychain.set("session-token", string: "kept")
+        defer { AccountStore().clearLocalCredential() }
+        try XCTSkipIf(keychain.string("session-token") == nil, "no keychain on this host")
+
+        let store = self.store(moving: true)
+        await store.signOut()
+
+        XCTAssertEqual(keychain.string("session-token"), "kept",
+                       "a sign-out refused in motion must leave the session where it was")
+    }
+
+    func testDeletingTheAccountIsRefusedWhileMoving() async {
+        let store = self.store(moving: true)
+        let deleted = await store.deleteAccount()
+
+        XCTAssertFalse(deleted)
+        XCTAssertEqual(store.errorMessage, AccountStore.waitUntilStopped)
+        XCTAssertFalse(store.isWorking)
+    }
+
+    /// On the ground the pilot's own sign-out is still immediate. No credential is stored, so this
+    /// makes no network call.
+    func testAnExplicitSignOutOnTheGroundTakesEffectAtOnce() async {
+        let store = self.store(moving: false)
+        await store.signOut()
+
         XCTAssertFalse(store.isSignedIn)
+        XCTAssertNil(store.errorMessage, "nothing was refused")
         XCTAssertFalse(store.sessionEndedPendingLanding,
                        "the pilot asked; there is nothing left to defer")
+        XCTAssertFalse(store.isWorking)
+    }
+
+    /// With no session there is nothing to delete with. It used to return false and say nothing.
+    func testDeletingWithNoSessionSaysWhatToDo() async {
+        let store = self.store(moving: false)
+        let deleted = await store.deleteAccount()
+
+        XCTAssertFalse(deleted)
+        XCTAssertEqual(store.errorMessage, "Sign in again to delete your account.")
     }
 }

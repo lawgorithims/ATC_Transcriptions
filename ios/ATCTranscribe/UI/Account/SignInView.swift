@@ -3,11 +3,17 @@ import SwiftUI
 
 /// Sign in, or create an account.
 ///
-/// Reached from Settings → Account. It is a pushed page, never a modal wall: `UI/ConsoleView.swift`
-/// records what a non-dismissible cover cost this app once — *"bricked, with no way out but a
-/// reinstall"* — and an EFB must never put a login between a pilot and a chart. The copy says so
-/// out loud, because a pilot who opens this by accident should be able to tell at a glance that
-/// they can walk away.
+/// Shown in two places. On a device that has not registered an account it is the middle of the
+/// sign-in screen the app opens on (`AccountGateView`). And it is still the page behind
+/// Settings → Account, where a pilot whose session has ended signs in again. It has no
+/// `NavigationStack` of its own in either: Settings pushes it, and the gate needs none.
+///
+/// An account is required from this build, but this view is not what requires it and not what
+/// lets a pilot past. `AccountGate` decides whether the screen is up, and `AccountGateView` owns
+/// "Continue without signing in". So this stays an ordinary form that blocks nothing by itself.
+/// `UI/ConsoleView.swift` records what a non-dismissible cover cost this app once — *"bricked,
+/// with no way out but a reinstall"* — and the way out of the account screen must never come to
+/// depend on anything in here succeeding.
 struct SignInView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var account: AccountStore
@@ -66,7 +72,7 @@ struct SignInView: View {
         let p = model.palette
         ScrollView {
             VStack(spacing: 16) {
-                optionalNotice(p)
+                accountNotice(p)
 
                 Card(title: mode.rawValue) {
                     Picker("", selection: $mode) {
@@ -136,6 +142,9 @@ struct SignInView: View {
             }
             .padding(16)
         }
+        // Dragging the form puts the keyboard away. On the screen the app opens on there is no
+        // page to go back to, and the way out sits under the form, where the keyboard comes up.
+        .scrollDismissesKeyboard(.interactively)
         .background(p.bg)
         .navigationTitle("Account")
         .navigationBarTitleDisplayMode(.inline)
@@ -146,21 +155,37 @@ struct SignInView: View {
 
     // MARK: Pieces
 
-    /// The first thing on the page: you do not need this.
-    private func optionalNotice(_ p: Palette) -> some View {
+    /// The first thing on the page: why Obelisk asks for an account, or that this one was signed out.
+    ///
+    /// ⚠️ ONE REASON, AND ONLY THE TRUE ONE: the pilot's plan is held on the account. Nothing is sold
+    /// in this build and every feature is unlocked, and the notice says that too, so nobody reads a
+    /// required account as a paywall. Do not add reasons here that the app does not act on.
+    ///
+    /// A device that has registered and then lost its session (it aged out, or the password was
+    /// changed on the website) gets the other sentence. Nothing is being asked of that pilot at
+    /// launch, and the app keeps working, so the notice says so.
+    private func accountNotice(_ p: Palette) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "info.circle").font(.dsLabel).foregroundStyle(p.accent)
-            Text("An account is optional. Charts, plates, procedures and flight planning all work "
-                 + "without one, and nothing about your flying is ever sent to us. Signing in is "
-                 + "how a subscription follows you onto another device.")
+            Text(noticeText)
                 .font(.dsLabelS).foregroundStyle(p.textDim)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("account-notice")
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(p.surfaceAlt)
         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.r4))
         .overlay(RoundedRectangle(cornerRadius: DS.Radius.r4).stroke(p.border, lineWidth: 1))
+    }
+
+    private var noticeText: String {
+        if account.isDeviceRegistered && !account.isSignedIn {
+            return "You were signed out of your account. Sign in again when you can. Obelisk keeps "
+                + "working in the meantime."
+        }
+        return "Obelisk needs an account. Your plan lives on it. Nothing is sold in this version, "
+            + "and every feature is unlocked."
     }
 
     private func federatedCard(_ p: Palette) -> some View {
@@ -248,7 +273,9 @@ struct SignInView: View {
                 .textInputAutocapitalization(capitalization)
                 .keyboardType(keyboard)
                 .textContentType(content)
-                .font(.dsLabel)
+                // The palette's colour, not the system's: this form is now the first screen an
+                // unregistered pilot sees, and on the night theme the system's text is white.
+                .font(.dsLabel).foregroundStyle(p.text)
                 .padding(.horizontal, 10).padding(.vertical, 8)
                 .background(p.surfaceAlt).clipShape(RoundedRectangle(cornerRadius: DS.Radius.r2))
                 .overlay(RoundedRectangle(cornerRadius: DS.Radius.r2).stroke(p.border, lineWidth: 1))
@@ -262,7 +289,7 @@ struct SignInView: View {
             SecureField(mode == .create ? "At least 8 characters" : "Your password", text: $password)
                 .textFieldStyle(.plain)
                 .textContentType(mode == .create ? .newPassword : .password)
-                .font(.dsLabel)
+                .font(.dsLabel).foregroundStyle(p.text)
                 .padding(.horizontal, 10).padding(.vertical, 8)
                 .background(p.surfaceAlt).clipShape(RoundedRectangle(cornerRadius: DS.Radius.r2))
                 .overlay(RoundedRectangle(cornerRadius: DS.Radius.r2).stroke(p.border, lineWidth: 1))
