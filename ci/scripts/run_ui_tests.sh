@@ -9,6 +9,7 @@
 #   @@UIRUN skip: testMethod: file:line: Test skipped - why                       under a skipped one
 #   @@UIRUN tests: total=… passed=… failed=… skipped=… unfinished=… seconds=…
 #   @@UIRUN result: ** TEST EXECUTE SUCCEEDED ** exit=0 …
+#   @@UIRUN location question: …              whether the system asked about location during the run
 #   @@UIRUN missing: a name in the list that ran no test
 #
 # When the run did not succeed, the simulator's screen right after it follows as the screenshot
@@ -87,6 +88,19 @@ if [ "$status" -ne 0 ]; then
     [ "$count" -eq 1 ] || echo "@@CRASH name=ui-tests the app left $count crash reports; this is the newest"
     python3 ci/scripts/crash_summary.py ui-tests "$reports" || true
   fi
+fi
+
+# Did the system's location question come up after all? XCTest writes down every step of a test,
+# and many of these tests look for the question's "Allow While Using App" button when the app has
+# started, and tap it if it is there. Counted here, with the lines themselves below for reading.
+if [ -s "$log" ]; then
+  looked="$(grep -c 'for "Allow While Using App" Button to exist' "$log")"
+  tapped="$(grep -c 'Tap "Allow While Using App" Button' "$log")"
+  alerts="$(grep -ci 'interrupt' "$log")"
+  echo "@@UIRUN location question: tests looked for it ${looked:-0} times and had to answer it ${tapped:-0} times; lines that speak of an interruption: ${alerts:-0}"
+  echo "::group::what the tests wrote about the location question and about interruptions (first 12 lines)"
+  grep -i -e 'Allow While Using App' -e 'interrupt' "$log" | head -12 | cut -c1-240
+  echo "::endgroup::"
 fi
 
 # xcodebuild is content to run nothing for a name it does not know. A misspelt line in
