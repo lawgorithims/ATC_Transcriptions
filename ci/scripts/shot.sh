@@ -1,8 +1,11 @@
 #!/bin/bash
-# Print the simulator's screen, as it is now, to the job log:   shot.sh NAME ["words for its @@SHOT line"]
+# Print a picture of the simulator's screen to the job log:
 #
-# The same lines as screenshots.sh writes, so that ci/results.py reads it back the same way: a
-# `@@SHOT name=NAME …` line with the sizes and the SHA-256, then the JPEG in base64 between
+#   shot.sh NAME ["words for its @@SHOT line"] [PICTURE.png]
+#
+# Without a picture, the screen as it is now is taken. The lines are the same as screenshots.sh
+# writes, so that ci/results.py reads them back the same way: a `@@SHOT name=NAME …` line with the
+# sizes and the SHA-256, then the JPEG in base64 between
 #
 #     =====BEGIN-SHOT <name>=====
 #     =====END-SHOT <name>=====
@@ -12,9 +15,12 @@ name="$1"
 words="${2:-}"
 out="$RUNNER_TEMP/shots"
 mkdir -p "$out"
-png="$out/$name.png"; jpg="$out/$name.jpg"
+png="${3:-$out/$name.png}"; jpg="$out/$name.jpg"
 
-if xcrun simctl io "$SIM_UDID" screenshot --type=png "$png" > /dev/null 2>&1 \
+if [ -z "${3:-}" ]; then
+  xcrun simctl io "$SIM_UDID" screenshot --type=png "$png" > /dev/null 2>&1
+fi
+if [ -s "$png" ] \
    && sips -Z "$SHOT_MAX_PX" -s format jpeg -s formatOptions "$SHOT_JPEG_QUALITY" "$png" --out "$jpg" > /dev/null 2>&1; then
   full="$(sips -g pixelWidth -g pixelHeight "$png" | awk '/pixel/ {printf "%s%s", sep, $2; sep="x"}')"
   small="$(sips -g pixelWidth -g pixelHeight "$jpg" | awk '/pixel/ {printf "%s%s", sep, $2; sep="x"}')"

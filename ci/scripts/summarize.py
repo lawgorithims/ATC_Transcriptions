@@ -23,8 +23,10 @@ skipped, what XCTest said about it:
     @@UIRUN failure: testLayersMenuTwoColumnPanel: ios/…/MapControlsUITests.swift:105: XCTAssertTrue failed - …
     @@UIRUN test: skipped ConsoleUITests/test5_proofOfLifeButton seconds=0.004
     @@UIRUN skip: test5_proofOfLifeButton: ios/…/UITestFeatures.swift:29: Test skipped - …
-    @@UIRUN test: unfinished SomeUITests/testThatHung        it started and no result followed
-    @@UIRUN tests: total=3 passed=1 failed=1 skipped=1 unfinished=0 seconds=79.536
+    @@UIRUN test: failed SomeUITests/testThatHung seconds=69.850      stopped at its time allowance
+    @@UIRUN failure: testThatHung: stopped by XCTest: it exceeded its execution time allowance of 1 minute
+    @@UIRUN test: unfinished SomeUITests/testCutOff                   it started and no result followed
+    @@UIRUN tests: total=5 passed=1 failed=2 skipped=1 unfinished=1 seconds=149.386
 
 Paths are relative to the repository. `$DD` is the derived-data folder, `$SPM` the packages.
 When the command failed, the last lines of the raw log follow, unmarked; with CI_PER_TEST=1, so do
@@ -85,11 +87,16 @@ TEST_STARTED = re.compile(r"^Test Case '-\[(?P<cls>[\w.]+) (?P<name>[^\]]+)\]' s
 XCT_MESSAGE = re.compile(r"^-\[(?P<cls>[\w.]+) (?P<name>[^\]]+)\] : (?P<text>.*)$")
 XCT_SKIP = re.compile(
     r"^(?P<path>(?:/|<)[^:]*):(?P<line>\d+): -\[(?P<cls>[\w.]+) (?P<name>[^\]]+)\] : (?P<text>Test skipped.*)$")
+# A test that XCTest stopped at its time allowance gets this line and no result line: the test
+# runner is killed with it and started again for the tests that remain.
+TEST_STOPPED = re.compile(
+    r"^Test Case '-\[(?P<cls>[\w.]+) (?P<name>[^\]]+)\]' exceeded execution time allowance of (?P<allowance>[^.]+)\.")
+STEP_TIME = re.compile(r"^\s+t =\s+(?P<t>\d+(?:\.\d+)?)s ")          # a step of a UI test, timed from its start
 # A line that cannot be the rest of a message that went on past its first line.
 NOT_A_CONTINUATION = re.compile(r"^(?:\s+t = |Test Case |Test Suite |\s*Executed |\*\* |/|<|\s*$)")
 # Said outside any one test, and worth a line: the test runner died, or would not start.
 RUNNER_TROUBLE = re.compile(
-    r"Restarting after unexpected exit|exceeded execution time allowance|[Ff]ailed to (?:install|launch) "
+    r"Restarting after unexpected exit|[Ff]ailed to (?:install|launch) "
     r"|[Ll]ost connection to the test|[Tt]est runner (?:exited|crashed|hung|never began)|Test crashed with signal")
 
 
@@ -110,6 +117,7 @@ tests = OrderedDict()
 warning_count = 0
 link_context = []
 started, notes, tails, current = OrderedDict(), {}, {}, None      # for CI_PER_TEST
+stopped, last_step = OrderedDict(), {}
 
 
 def note(owner, index, where, text):
@@ -134,6 +142,13 @@ for index, raw in enumerate(lines):
             continue
         if current is not None:
             tails[current].append(line)
+            step = STEP_TIME.match(line)
+            if step:
+                last_step[current] = float(step.group("t"))
+        o = TEST_STOPPED.match(line)
+        if o:
+            stopped[test_key(o)] = o.group("allowance")
+            continue
         k = XCT_SKIP.match(line)
         if k:
             note(test_key(k), index, f"{relative(k.group('path'))}:{k.group('line')}", k.group("text"))
@@ -214,9 +229,22 @@ def cut(text):
     return text if len(text) <= MAX_NOTE_CHARS else text[:MAX_NOTE_CHARS - 1].rstrip() + "…"
 
 
+# A test XCTest stopped has no result line: it failed, after as long as its last step says.
+for key, allowance in stopped.items():
+    notes.setdefault(key, OrderedDict()).setdefault(
+        f"stopped by XCTest: it exceeded its execution time allowance of {allowance} "
+        "(UI_TEST_ALLOWANCE_S in the workflow)", None)
+    tests.setdefault(key, ("failed", last_step.get(key, 0.0)))
 unfinished = [key for key in started if key not in tests]
 if PER_TEST and (tests or unfinished):
-    for (cls, name), (res, t) in tests.items():
+    for cls, name in list(started) + [key for key in tests if key not in started]:
+        if (cls, name) not in tests:
+            print(f"{tag}test: unfinished {cls}/{name} it started and no result followed, "
+                  f"{last_step.get((cls, name), 0.0):.0f} s into it (the run was stopped, or the test runner died)")
+            for text in list(notes.get((cls, name), ()))[:MAX_NOTES_PER_TEST]:
+                print(f"{tag}failure: {name}: {cut(text)}")
+            continue
+        res, t = tests[(cls, name)]
         print(f"{tag}test: {res} {cls}/{name} seconds={t:.3f}")
         said = list(notes.get((cls, name), ()))
         kind = "skip" if res == "skipped" else "failure"
@@ -226,11 +254,6 @@ if PER_TEST and (tests or unfinished):
             print(f"{tag}{kind}: {name}: … and {len(said) - MAX_NOTES_PER_TEST} more, not shown")
         if res == "failed" and not said:
             print(f"{tag}failure: {name}: XCTest gave no message with a file and a line; see the end of the log")
-    for cls, name in unfinished:
-        print(f"{tag}test: unfinished {cls}/{name} it started and no result followed "
-              "(the run was stopped, or the test runner died)")
-        for text in list(notes.get((cls, name), ()))[:MAX_NOTES_PER_TEST]:
-            print(f"{tag}failure: {name}: {cut(text)}")
     total = Counter(res for res, _ in tests.values())
     print(f"{tag}tests: total={len(tests) + len(unfinished)} passed={total['passed']} failed={total['failed']} "
           f"skipped={total['skipped']} unfinished={len(unfinished)} "

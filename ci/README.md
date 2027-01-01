@@ -123,35 +123,46 @@ With a line in it:
 - Every test method gets a line, and a test that failed or was skipped is followed by what XCTest
   said about it, with the file and line:
 
-      @@UIRUN test: passed MapControlsUITests/testZoomAndCenterControls seconds=31.412
+      @@UIRUN test: passed MapControlsUITests/testZoomAndCenterControls seconds=29.465
       @@UIRUN test: failed SomeUITests/testSomething seconds=48.120
       @@UIRUN failure: testSomething: ios/ATCTranscribeUITests/SomeUITests.swift:105: XCTAssertTrue failed - …
-      @@UIRUN test: skipped ConsoleUITests/test5_proofOfLifeButton seconds=0.004
-      @@UIRUN skip: test5_proofOfLifeButton: ios/ATCTranscribeUITests/UITestFeatures.swift:29: Test skipped - …
-      @@UIRUN tests: total=3 passed=1 failed=1 skipped=1 unfinished=0 seconds=79.536
-      @@UIRUN result: ** TEST EXECUTE FAILED ** exit=65 errors=0 warnings=0 seconds=141
+      @@UIRUN test: failed SomeUITests/testThatTakesTooLong seconds=309.850
+      @@UIRUN failure: testThatTakesTooLong: stopped by XCTest: it exceeded its execution time allowance of 5 minutes …
+      @@UIRUN test: skipped ConsoleUITests/test5_proofOfLifeButton seconds=1.604
+      @@UIRUN skip: test5_proofOfLifeButton: ios/ATCTranscribeUITests/ConsoleUITests.swift:234: Test skipped - …
+      @@UIRUN tests: total=4 passed=1 failed=2 skipped=1 unfinished=0 seconds=389.039
+      @@UIRUN result: ** TEST EXECUTE FAILED ** exit=65 errors=0 warnings=0 seconds=462
 
   At most four messages are printed for one test, each cut to a few lines. `unfinished` is a test
   that started and never reported (the run was stopped, or the test runner died). The last lines
   each failed test wrote (XCTest's own account of its steps) follow in the log, unmarked.
 - `@@UIRUN missing:` is a line of the list that ran no test: misspelt, not a UI test, or in a file
   that `ui-exclude.txt` leaves out. It counts as a failure of the step.
-- When the run did not succeed, the simulator's screen right after it is printed as the screenshot
-  `ui-after-failure`. It shows what the *last* test left on the screen, and its `@@SHOT` line names
-  that test. The pictures a test attaches itself stay in the result bundle on the runner and are
-  lost with it: nothing can be uploaded. If the app crashed and left a report, `@@CRASH name=ui-tests`
-  lines give the exception and the top of the crashed thread.
+- For the first test that fails, the simulator's screen is printed as the screenshot
+  `ui-after-failure`, and its `@@SHOT` line names the test. The picture is taken while the tests
+  run, within a second or so of the test saying that it failed, not after the run: by then the
+  next test has started the app afresh, and once all are done the app is gone and the screen is
+  the home screen. (`UI_FAILURE_SHOTS` in the workflow is how many failed tests get a picture;
+  the second is `ui-after-failure-2`.) The pictures a test attaches itself stay in the result
+  bundle on the runner and are lost with it: nothing can be uploaded. If the app crashed and left
+  a report, `@@CRASH name=ui-tests` lines give the exception and the top of the crashed thread.
 - `ui-tests-run` in the `@@VERDICT` line is `success`, `failure`, `skipped` (tests were listed, but
   the UI tests did not build) or `not-run` (none were listed). A failure here does not turn the job
   red. The job is red for the app and the unit tests only.
 
 What a UI test finds when it starts: an iPad in portrait (a test can turn it with
-`XCUIDevice.shared.orientation` and should turn it back); the app installed, with location granted
-beforehand, so the system's question does not cover the screen (`@@UIRUN … location record:` shows
-what the simulator holds, before and after); whatever earlier launches in the same run saved, since
-the app is not reinstalled between tests; and the network, as for the screenshots. Launch arguments
-are the test's own (`XCUIApplication().launchArguments`), each element handed to the app as one
-argument whatever it contains.
+`XCUIDevice.shared.orientation` and should turn it back); the app installed; whatever earlier
+launches in the same run saved, since the app is not reinstalled between tests; and the network, as
+for the screenshots. Launch arguments are the test's own (`XCUIApplication().launchArguments`), each
+element handed to the app as one argument whatever it contains.
+
+Location ("while using the app") is granted to the app while xcodebuild gets ready, again and
+again until the first test starts: xcodebuild installs the app once more before that, and a grant
+made only beforehand left the system's question over the first test's screen. Whether it held is in
+the log and need not be taken on trust:
+`@@UIRUN location question:` counts how often a test looked for the question's button and how often
+it had to tap it, and `@@UIRUN … location record:` lines show what the simulator had on record
+before the run, as the first test started, and after.
 
 Limits, all in the workflow: `UI_TEST_ALLOWANCE_S` (one test; XCTest stops it there and counts it
 as failed, and the tests after it still run), `UI_RUN_LIMIT_S` (all of them; the step stops
@@ -170,6 +181,7 @@ Delete the file again.
 | run UI tests in the simulator | `ui-only-testing.txt` |
 | leave a file of the UI tests out when they are run | `ui-exclude.txt` |
 | give a UI test, or all of them, more time | `UI_TEST_ALLOWANCE_S`, `UI_RUN_LIMIT_S` and the timeouts in the workflow |
+| see the screen of more than the first UI test that fails | `UI_FAILURE_SHOTS` in the workflow |
 | leave the screenshots and unit tests out for a quick run | a file `ci/fast.txt`, while it exists |
 | take other screenshots (other launch arguments) | `screenshots.txt` |
 | see part of a screen at full resolution | a fourth field, `crop X Y WIDTH HEIGHT`, on its line of `screenshots.txt` |
