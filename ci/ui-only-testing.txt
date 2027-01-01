@@ -13,3 +13,10 @@
 # A UI test takes half a minute to a minute here, and some take longer: keep the list short. One test
 # is stopped after UI_TEST_ALLOWANCE_S seconds and the whole run after UI_RUN_LIMIT_S (both in the
 # workflow's `env:` block). See "UI tests" in README.md.
+
+# A first try of the step itself. The last name is misspelt on purpose.
+ATCTranscribeUITests/MapControlsUITests
+ATCTranscribeUITests/LayerInfoUITests/testThunderstormInfoButtonShowsAndHidesItsNote
+ATCTranscribeUITests/ConsoleUITests/test5_proofOfLifeButton
+ATCTranscribeUITests/PlatesTabUITests/testPlatesTabIsRunwayGroupedAndSearchable
+ATCTranscribeUITests/NoSuchUITests

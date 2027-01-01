@@ -1,0 +1,2 @@
+While this file exists the job leaves out the screenshots and the unit tests, and is never green.
+See "UI tests" in README.md. Delete it again.
