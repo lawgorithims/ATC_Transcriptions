@@ -26,6 +26,7 @@ meant to be merged anywhere.
    - **CI-only sources**: `shims/app/*.swift` are copied into the app target and
      `shims/tests/*.swift` into the unit tests. `shims/app` is where a declaration would go if the
      app ever used something only the fork has. It is empty when nothing is needed.
+     `shims/uitests/*.swift` are copied into the UI tests, and only when UI tests are to be run.
    - **Two schemes of its own**. `CIUnitTests`: the app and its unit tests, without the UI tests, so
      that a UI test that does not compile cannot keep the unit tests from running. `CIUITests`: the
      app and its UI tests, without the unit tests, for step 7.
@@ -103,7 +104,8 @@ only its main branch does not keep; name the branch in the push, as above, and n
 
 Every push to the scratch branch starts a run and cancels the one before it if that is still going.
 A run takes about 20 minutes when everything builds, and about 7 when the app does not compile. UI
-tests, when any are listed, add a minute or two for building them and about a minute each.
+tests, when any are listed, add a minute for building them, a minute and a half around the run of
+them, and their own time: the ones run so far took between 25 seconds and two minutes each.
 
 ## UI tests
 
@@ -119,7 +121,11 @@ With a line in it:
   every UI test from running, and one such file is there at the base commit. So `ui-tests-build`
   then speaks of the UI tests without those files.
 - The rest is built through the scheme `CIUITests` and the listed tests are run with
-  `test-without-building`, one at a time, on the simulator the job chose.
+  `test-without-building`, one at a time, on the simulator the job chose. XCTest runs them in the
+  order of their class names, not in the order of the list.
+- Before them the job starts the app once itself and answers the system's location question (see
+  "Location" below). `@@UIRUN first launch:` says how that went. It is not one of the tests and
+  is not counted with them.
 - Every test method gets a line, and a test that failed or was skipped is followed by what XCTest
   said about it, with the file and line:
 
@@ -131,6 +137,7 @@ With a line in it:
       @@UIRUN test: skipped ConsoleUITests/test5_proofOfLifeButton seconds=1.604
       @@UIRUN skip: test5_proofOfLifeButton: ios/ATCTranscribeUITests/ConsoleUITests.swift:234: Test skipped - …
       @@UIRUN tests: total=4 passed=1 failed=2 skipped=1 unfinished=0 seconds=389.039
+      @@UIRUN location question: the listed tests looked for it 1 times and had to answer it 0 times
       @@UIRUN result: ** TEST EXECUTE FAILED ** exit=65 errors=0 warnings=0 seconds=462
 
   At most four messages are printed for one test, each cut to a few lines. `unfinished` is a test
@@ -151,18 +158,26 @@ With a line in it:
   red. The job is red for the app and the unit tests only.
 
 What a UI test finds when it starts: an iPad in portrait (a test can turn it with
-`XCUIDevice.shared.orientation` and should turn it back); the app installed; whatever earlier
-launches in the same run saved, since the app is not reinstalled between tests; and the network, as
-for the screenshots. Launch arguments are the test's own (`XCUIApplication().launchArguments`), each
-element handed to the app as one argument whatever it contains.
+`XCUIDevice.shared.orientation` and should turn it back); the app installed, and started once
+before (below); whatever earlier launches in the same run saved, since the app is not reinstalled
+between tests; and the network, as for the screenshots. Launch arguments are the test's own
+(`XCUIApplication().launchArguments`), each element handed to the app as one argument whatever it
+contains.
 
-Location ("while using the app") is granted to the app while xcodebuild gets ready, again and
-again until the first test starts: xcodebuild installs the app once more before that, and a grant
-made only beforehand left the system's question over the first test's screen. Whether it held is in
-the log and need not be taken on trust:
-`@@UIRUN location question:` counts how often a test looked for the question's button and how often
-it had to tap it, and `@@UIRUN … location record:` lines show what the simulator had on record
-before the run, as the first test started, and after.
+Location. The app asks for the device's location as it starts, and the system's question lies over
+the middle of the screen until it is answered. Granting location from outside, as the screenshots
+step does, did not last for the UI tests: xcodebuild installs the app again before them, and the
+question was there for the first test that started the app, whether location had been granted
+before the run or was granted again and again while xcodebuild got ready. So the job runs a test
+of its own first, `AAFirstLaunchUITests` from `shims/uitests/`: it starts the app with
+`-atc.onboardingDismissed YES`, taps "Allow While Using App" if the question is there, and ends
+the app. The answer holds for the rest of the run. Whether it did is in the log and need not be
+taken on trust: `@@UIRUN first launch:` says whether the question came up then, and
+`@@UIRUN location question:` counts how often a listed test looked for the question's button (many
+of the tests do, when the app has started) and names the tests that had to tap it.
+`@@UIRUN … location record:` lines show what the simulator had on record before and after. A test
+that must itself be the first start of the app after an install needs `UI_FIRST_LAUNCH: "0"` in the
+workflow, and must then answer the question itself.
 
 Limits, all in the workflow: `UI_TEST_ALLOWANCE_S` (one test; XCTest stops it there and counts it
 as failed, and the tests after it still run), `UI_RUN_LIMIT_S` (all of them; the step stops
@@ -182,6 +197,7 @@ Delete the file again.
 | leave a file of the UI tests out when they are run | `ui-exclude.txt` |
 | give a UI test, or all of them, more time | `UI_TEST_ALLOWANCE_S`, `UI_RUN_LIMIT_S` and the timeouts in the workflow |
 | see the screen of more than the first UI test that fails | `UI_FAILURE_SHOTS` in the workflow |
+| have a listed UI test be the first start of the app | `UI_FIRST_LAUNCH: "0"` in the workflow |
 | leave the screenshots and unit tests out for a quick run | a file `ci/fast.txt`, while it exists |
 | take other screenshots (other launch arguments) | `screenshots.txt` |
 | see part of a screen at full resolution | a fourth field, `crop X Y WIDTH HEIGHT`, on its line of `screenshots.txt` |

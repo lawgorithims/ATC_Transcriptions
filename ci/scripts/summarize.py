@@ -27,6 +27,12 @@ skipped, what XCTest said about it:
     @@UIRUN failure: testThatHung: stopped by XCTest: it exceeded its execution time allowance of 1 minute
     @@UIRUN test: unfinished SomeUITests/testCutOff                   it started and no result followed
     @@UIRUN tests: total=5 passed=1 failed=2 skipped=1 unfinished=1 seconds=149.386
+    @@UIRUN location question: the listed tests looked for it 2 times and had to answer it 0 times
+
+The tests of the class CI_FIRST_LAUNCH_CLASS names, if any, are not among these: that is the job's
+own start of the app before the listed tests (see run_ui_tests.sh), and it gets one line:
+
+    @@UIRUN first launch: the app was started once before the listed tests; the system's location question came up and was answered seconds=21.702
 
 Paths are relative to the repository. `$DD` is the derived-data folder, `$SPM` the packages.
 When the command failed, the last lines of the raw log follow, unmarked; with CI_PER_TEST=1, so do
@@ -42,6 +48,9 @@ MAX_WARNINGS = 200
 MAX_OTHER = 80
 TAIL_LINES = 60
 PER_TEST = os.environ.get("CI_PER_TEST", "") == "1"
+FIRST_LAUNCH = os.environ.get("CI_FIRST_LAUNCH_CLASS", "") or None    # see run_ui_tests.sh
+LOCATION_LOOK = 'for "Allow While Using App" Button to exist'
+LOCATION_TAP = 'Tap "Allow While Using App" Button'
 MAX_NOTES_PER_TEST = 4          # failure messages printed for one test
 MAX_NOTE_CHARS = 360            # … and how much of each
 TEST_TAIL_LINES = 30            # of a test that did not pass, in the unmarked part
@@ -118,6 +127,7 @@ warning_count = 0
 link_context = []
 started, notes, tails, current = OrderedDict(), {}, {}, None      # for CI_PER_TEST
 stopped, last_step = OrderedDict(), {}
+looked, answered = Counter(), Counter()
 
 
 def note(owner, index, where, text):
@@ -145,6 +155,10 @@ for index, raw in enumerate(lines):
             step = STEP_TIME.match(line)
             if step:
                 last_step[current] = float(step.group("t"))
+                if LOCATION_LOOK in line:
+                    looked[current] += 1
+                elif LOCATION_TAP in line:
+                    answered[current] += 1
         o = TEST_STOPPED.match(line)
         if o:
             stopped[test_key(o)] = o.group("allowance")
@@ -235,6 +249,21 @@ for key, allowance in stopped.items():
         f"stopped by XCTest: it exceeded its execution time allowance of {allowance} "
         "(UI_TEST_ALLOWANCE_S in the workflow)", None)
     tests.setdefault(key, ("failed", last_step.get(key, 0.0)))
+# The job's own first start of the app is not one of the listed tests: it has a line of its own.
+for key in [k for k in list(started) + list(tests) if PER_TEST and k[0] == FIRST_LAUNCH]:
+    if key not in started:
+        continue
+    res, t = tests.pop(key, ("unfinished", last_step.get(key, 0.0)))
+    del started[key]
+    question = "came up and was answered" if answered[key] else "did not come up"
+    if res == "passed":
+        print(f"{tag}first launch: the app was started once before the listed tests; "
+              f"the system's location question {question} seconds={t:.3f}")
+    else:
+        print(f"{tag}first launch: {res} {key[0]}/{key[1]} seconds={t:.3f} "
+              f"(the job's own start of the app before the listed tests; the location question {question})")
+        for text in list(notes.get(key, ()))[:MAX_NOTES_PER_TEST]:
+            print(f"{tag}failure: {key[1]}: {cut(text)}")
 unfinished = [key for key in started if key not in tests]
 if PER_TEST and (tests or unfinished):
     for cls, name in list(started) + [key for key in tests if key not in started]:
@@ -258,6 +287,12 @@ if PER_TEST and (tests or unfinished):
     print(f"{tag}tests: total={len(tests) + len(unfinished)} passed={total['passed']} failed={total['failed']} "
           f"skipped={total['skipped']} unfinished={len(unfinished)} "
           f"seconds={sum(t for _, t in tests.values()):.3f}")
+    # Many of the UI tests look for the button of the system's location question when the app has
+    # started, and tap it if it is there. XCTest writes down every step, so it can be counted.
+    met = [f"{cls}/{name}" for (cls, name), n in answered.items() if n and cls != FIRST_LAUNCH]
+    print(f"{tag}location question: the listed tests looked for it "
+          f"{sum(n for (cls, _), n in looked.items() if cls != FIRST_LAUNCH)} times and had to answer it "
+          f"{len(met)} times" + (f": {', '.join(met)}" if met else ""))
 elif tests:
     by_class = OrderedDict()
     for (cls, name), (res, t) in tests.items():
@@ -271,7 +306,7 @@ elif tests:
               f"skipped={row['skipped']} seconds={row['seconds']:.3f}")
     total = Counter(res for res, _ in tests.values())
     print(f"{tag}tests: total={len(tests)} passed={total['passed']} failed={total['failed']} skipped={total['skipped']}")
-for text in executed[-3:]:
+for text in () if PER_TEST else executed[-3:]:       # per test, the lines above say it better
     print(f"{tag}xctest: {text}")
 for text in probe:
     print(f"{tag}log: {text}")

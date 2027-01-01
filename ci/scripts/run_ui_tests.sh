@@ -4,12 +4,13 @@
 # CIUITests that prepare.sh adds.
 #
 #   @@UIRUN asked for: …
+#   @@UIRUN first launch: …                   the job's own start of the app before the listed tests
 #   @@UIRUN test: passed|failed|skipped|unfinished Class/testMethod seconds=…    one per test method
 #   @@UIRUN failure: testMethod: file:line: what XCTest said                      under a failed test
 #   @@UIRUN skip: testMethod: file:line: Test skipped - why                       under a skipped one
 #   @@UIRUN tests: total=… passed=… failed=… skipped=… unfinished=… seconds=…
+#   @@UIRUN location question: …              whether a listed test met the system's location question
 #   @@UIRUN result: ** TEST EXECUTE SUCCEEDED ** exit=0 …
-#   @@UIRUN location question: …              whether the system asked about location during the run
 #   @@UIRUN missing: a name in the list that ran no test
 #
 # For the first test that fails, the simulator's screen as it was when the test said so follows
@@ -27,6 +28,7 @@ out="$RUNNER_TEMP/ui"
 reports=~/Library/Logs/DiagnosticReports
 allowance="${UI_TEST_ALLOWANCE_S:-300}"
 max_shots="${UI_FAILURE_SHOTS:-1}"
+first_launch=AAFirstLaunchUITests          # ci/shims/uitests; prepare.sh put it with the UI tests
 
 # A name that is not of the UI-test target is not handed to xcodebuild, which would refuse the
 # whole run for it ("not a member of the scheme"); it is reported as missing at the end.
@@ -49,15 +51,24 @@ echo "== simulator: $SIM_NAME ($SIM_OS)"
 xcrun simctl bootstatus "$SIM_UDID" -b > "$out/boot.log" 2>&1 \
   || { tail -5 "$out/boot.log"; echo "@@UIRUN the simulator did not boot"; exit 1; }
 
-# LOCATION IS GRANTED WHILE XCODEBUILD GETS READY, NOT BEFORE. The app asks for it as it starts,
-# and the system's question would lie over the screen a test is about to tap. A grant made before
-# the run, the way screenshots.sh makes it (on both sides of an install), does not last here:
-# xcodebuild installs the app once more before the first test, and a run that granted only
-# beforehand had the question over the first test's screen, with the record a minute earlier
-# saying granted. So it is granted beside xcodebuild, again and again until the first test starts
-# (see beside_the_run). It is "while using the app" that is granted, which is all the app asks
-# for and what a tap on the question's own button leaves on record. The step says at its end
-# whether a test met the question all the same: `@@UIRUN location question:`.
+# THE SYSTEM'S LOCATION QUESTION IS ANSWERED BEFORE THE LISTED TESTS, BY A TEST OF THE JOB'S OWN.
+# The app asks for location as it starts, and the question would lie over the screen a test is
+# about to tap. Granting it from outside (`simctl privacy … grant`, as screenshots.sh does on a
+# simulator that never had the app) does not last here: xcodebuild installs the app again before
+# the first test, and the question came up all the same for the first test that started the app.
+# Granted before the run, and the record said so: it came up. Granted every two seconds while
+# xcodebuild got ready, and the record said so as the first test started: it came up.
+# What a tap on the question's own button leaves behind does hold for the rest of a run. So the
+# class AAFirstLaunchUITests is run first: it starts the app, taps "Allow While Using App" if the
+# question is there, and ends the app. `@@UIRUN first launch:` says what it met, and
+# `@@UIRUN location question:` whether a listed test still met the question after it.
+# UI_FIRST_LAUNCH=0 in the workflow leaves that start out, for tests that must be the first to
+# start the app after an install.
+if [ "${UI_FIRST_LAUNCH:-1}" != 0 ] && [ ${#only[@]} -gt 0 ]; then
+  only+=("-only-testing:ATCTranscribeUITests/$first_launch")
+else
+  first_launch=""
+fi
 python3 ci/scripts/location_record.py "@@UIRUN before the run," "$SIM_UDID" "$bundle_id" || true
 
 rm -f "$reports"/ATCTranscribe-*.ips 2> /dev/null || true
@@ -74,35 +85,19 @@ failed_so_far() {          # Class/testMethod of every test that has said so, in
     | awk '!seen[$0]++'
 }
 
-# Runs beside xcodebuild, looking at what it has written twice a second.
-# - Until the first test starts: grants location every two seconds, so that a grant follows
-#   xcodebuild's own install of the app, whenever that happens. Not after that: a permission that
-#   changes under a running app can end it.
-# - When a test says it failed: takes the screen at once. After the run it would be too late; by
-#   then the next test has started the app afresh, and at the very end the app is gone and the
-#   picture is of the home screen.
+# Runs beside xcodebuild, looking at what it has written twice a second, and takes the screen as
+# soon as a test says it failed. After the run it would be too late: by then the next test has
+# started the app afresh, and at the very end the app is gone and the picture is of the home
+# screen.
 beside_the_run() {
-  local granting=yes grants=0 ticks=0 taken=0 name
-  while [ ! -e "$out/stop" ]; do
-    if [ "$granting" = yes ]; then
-      if grep -q "^Test Case '-\[" "$log" 2> /dev/null; then
-        granting=no
-        python3 ci/scripts/location_record.py "@@UIRUN as the first test started," "$SIM_UDID" "$bundle_id" \
-          > "$out/record-at-start.txt" 2>&1
-      elif [ $((ticks % 4)) -eq 0 ]; then
-        xcrun simctl privacy "$SIM_UDID" grant location "$bundle_id" > /dev/null 2>&1 && grants=$((grants + 1))
-        echo "$grants" > "$out/grants"
-      fi
+  local taken=0 name
+  while [ ! -e "$out/stop" ] && [ "$taken" -lt "$max_shots" ]; do
+    name="$(failed_so_far | sed -n "$((taken + 1))p")"
+    if [ -n "$name" ]; then
+      taken=$((taken + 1))
+      xcrun simctl io "$SIM_UDID" screenshot --type=png "$out/failure-$taken.png" > /dev/null 2>&1
+      printf '%s\n' "$name" > "$out/failure-$taken.txt"
     fi
-    if [ "$taken" -lt "$max_shots" ]; then
-      name="$(failed_so_far | sed -n "$((taken + 1))p")"
-      if [ -n "$name" ]; then
-        taken=$((taken + 1))
-        xcrun simctl io "$SIM_UDID" screenshot --type=png "$out/failure-$taken.png" > /dev/null 2>&1
-        printf '%s\n' "$name" > "$out/failure-$taken.txt"
-      fi
-    fi
-    ticks=$((ticks + 1))
     sleep 0.5
   done
 }
@@ -115,7 +110,7 @@ status=0
 if [ ${#only[@]} -gt 0 ]; then
   beside_the_run &
   watcher=$!
-  CI_SCHEME=CIUITests CI_PER_TEST=1 CI_XCB_LIMIT_S="${UI_RUN_LIMIT_S:-1500}" \
+  CI_SCHEME=CIUITests CI_PER_TEST=1 CI_FIRST_LAUNCH_CLASS="$first_launch" CI_XCB_LIMIT_S="${UI_RUN_LIMIT_S:-1500}" \
     bash ci/scripts/xcb.sh UIRUN test-without-building "${only[@]}" \
       -parallel-testing-enabled NO \
       -test-timeouts-enabled YES \
@@ -149,24 +144,6 @@ if [ "$status" -ne 0 ]; then
     [ "$count" -eq 1 ] || echo "@@CRASH name=ui-tests the app left $count crash reports; this is the newest"
     python3 ci/scripts/crash_summary.py ui-tests "$reports" || true
   fi
-fi
-
-# ---- did the system's location question come up after all? -------------------------------------
-# XCTest writes down every step of a test, and many of these tests look for the question's
-# "Allow While Using App" button when the app has started, and tap it if it is there. Counted
-# here, with the lines themselves below for reading.
-if [ -s "$log" ]; then
-  [ ! -s "$out/record-at-start.txt" ] || cat "$out/record-at-start.txt"
-  looked="$(grep -c 'for "Allow While Using App" Button to exist' "$log")"
-  tapped="$(grep -c 'Tap "Allow While Using App" Button' "$log")"
-  met="$(grep -i 'interrupt' "$log" | grep -vc 'Check for interrupting elements affecting')"
-  echo "@@UIRUN location question: tests looked for it ${looked:-0} times and had to answer it ${tapped:-0} times;" \
-       "XCTest wrote of something in a test's way ${met:-0} times" \
-       "(location was granted $(cat "$out/grants" 2> /dev/null || echo 0) times while xcodebuild got ready)"
-  echo "::group::what the tests wrote about the location question and about things in their way (first 12 lines)"
-  grep -i -e 'Allow While Using App' -e 'use your location' -e 'interrupt' "$log" \
-    | grep -v 'Check for interrupting elements affecting' | head -12 | cut -c1-240
-  echo "::endgroup::"
 fi
 
 # xcodebuild is content to run nothing for a name it does not know. A misspelt line in

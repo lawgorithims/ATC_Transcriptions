@@ -43,16 +43,20 @@ env:
   # stops it and counts it as failed (XCTest rounds this up to whole minutes), and seconds after
   # which the whole run of them is stopped. The step that runs them has a timeout a little above
   # the second number, and the job one above everything together: raise those with it.
-  UI_TEST_ALLOWANCE_S: "60"     # 300, but for one run that shows a test being stopped
+  UI_TEST_ALLOWANCE_S: "300"
   UI_RUN_LIMIT_S: "1500"
   # How many UI tests that fail get their screen printed to the log, first come first served.
   UI_FAILURE_SHOTS: "1"
+  # "1": before the listed UI tests the job starts the app once itself and answers the system's
+  # location question, so that it is not over the screen of the first of them. "0": it does not,
+  # and the first listed test that starts the app is the first start after the install.
+  UI_FIRST_LAUNCH: "1"
 
 jobs:
   ios:
     runs-on: macos-26
-    # About 20 minutes without UI tests. With them: a minute or two to build them, and half a
-    # minute to a minute for each, up to UI_RUN_LIMIT_S.
+    # About 20 minutes without UI tests. With them: a minute to build them, a minute and a half
+    # around the run of them, and half a minute to two minutes for each, up to UI_RUN_LIMIT_S.
     timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4

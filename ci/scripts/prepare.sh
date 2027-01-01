@@ -64,8 +64,10 @@ if [ -e ci/fast.txt ]; then
 fi
 
 # ---- CI-only sources -------------------------------------------------------------------------
-# ci/shims/app/*.swift   -> the app target   (declarations the stand-in MapLibre lacks)
-# ci/shims/tests/*.swift -> the unit tests   (the Metal probe)
+# ci/shims/app/*.swift     -> the app target   (declarations the stand-in MapLibre lacks)
+# ci/shims/tests/*.swift   -> the unit tests   (the Metal probe)
+# ci/shims/uitests/*.swift -> the UI tests, and only when some are to be run (the first launch,
+#                             see run_ui_tests.sh); otherwise they are compiled as they are
 copy_sources() {            # copy_sources <from> <to>
   local from="$1" to="$2" files=("$1"/*.swift)
   [ ${#files[@]} -gt 0 ] || { echo "@@PREP no CI-only sources in $from"; return 0; }
@@ -75,6 +77,7 @@ copy_sources() {            # copy_sources <from> <to>
 }
 copy_sources ci/shims/app ios/ATCTranscribe/CIOnly
 copy_sources ci/shims/tests ios/ATCTranscribeTests/CIOnly
+[ "$ui_asked" -eq 0 ] || copy_sources ci/shims/uitests ios/ATCTranscribeUITests/CIOnly
 
 # ---- folders the project refers to -----------------------------------------------------------
 # All of them are tracked with at least a .gitkeep; this is for the day one is not.
