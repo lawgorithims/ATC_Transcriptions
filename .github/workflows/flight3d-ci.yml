@@ -43,7 +43,7 @@ env:
   # stops it and counts it as failed (XCTest rounds this up to whole minutes), and seconds after
   # which the whole run of them is stopped. The step that runs them has a timeout a little above
   # the second number, and the job one above everything together: raise those with it.
-  UI_TEST_ALLOWANCE_S: "300"
+  UI_TEST_ALLOWANCE_S: "60"     # 300, but for one run that shows a test being stopped
   UI_RUN_LIMIT_S: "1500"
 
 jobs:
