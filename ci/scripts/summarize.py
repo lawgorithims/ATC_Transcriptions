@@ -14,18 +14,35 @@ Every line it prints for the record starts with `@@LABEL `:
     @@RUN tests: class=TrafficAltitudeTests passed=9 failed=0 skipped=0 seconds=0.021
     @@APP result: ** BUILD SUCCEEDED ** exit=0 errors=0 warnings=41 seconds=612
 
+With CI_PER_TEST=1 in the environment (the UI tests: few, slow, and each one of interest) there is
+a line for every test method in place of the lines per class, and under a test that failed or was
+skipped, what XCTest said about it:
+
+    @@UIRUN test: passed MapControlsUITests/testZoomAndCenterControls seconds=31.412
+    @@UIRUN test: failed MapControlsUITests/testLayersMenuTwoColumnPanel seconds=48.120
+    @@UIRUN failure: testLayersMenuTwoColumnPanel: ios/…/MapControlsUITests.swift:105: XCTAssertTrue failed - …
+    @@UIRUN test: skipped ConsoleUITests/test5_proofOfLifeButton seconds=0.004
+    @@UIRUN skip: test5_proofOfLifeButton: ios/…/UITestFeatures.swift:29: Test skipped - …
+    @@UIRUN test: unfinished SomeUITests/testThatHung        it started and no result followed
+    @@UIRUN tests: total=3 passed=1 failed=1 skipped=1 unfinished=0 seconds=79.536
+
 Paths are relative to the repository. `$DD` is the derived-data folder, `$SPM` the packages.
-When the command failed, the last lines of the raw log follow, unmarked.
+When the command failed, the last lines of the raw log follow, unmarked; with CI_PER_TEST=1, so do
+the last lines of each test that did not pass.
 """
 import os
 import re
 import sys
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, deque
 
 MAX_ERRORS = 400
 MAX_WARNINGS = 200
 MAX_OTHER = 80
 TAIL_LINES = 60
+PER_TEST = os.environ.get("CI_PER_TEST", "") == "1"
+MAX_NOTES_PER_TEST = 4          # failure messages printed for one test
+MAX_NOTE_CHARS = 360            # … and how much of each
+TEST_TAIL_LINES = 30            # of a test that did not pass, in the unmarked part
 
 label, log_path, status, seconds = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 tag = f"@@{label} "
@@ -61,6 +78,23 @@ RESULT = re.compile(r"^\*\* [A-Z ]+ (?:SUCCEEDED|FAILED|INTERRUPTED) \*\*")
 TEST_CASE = re.compile(
     r"^Test Case '-\[(?P<cls>[\w.]+) (?P<name>[^\]]+)\]' (?P<res>passed|failed|skipped) \((?P<t>[\d.]+) seconds\)")
 EXECUTED = re.compile(r"^\s*Executed \d+ tests?, with ")
+# For CI_PER_TEST. What XCTest writes when a test fails or is skipped names the test:
+#   /path/File.swift:28: error: -[Module.Class testName] : XCTAssertTrue failed - the message
+#   /path/File.swift:29: -[Module.Class testName] : Test skipped - the reason
+TEST_STARTED = re.compile(r"^Test Case '-\[(?P<cls>[\w.]+) (?P<name>[^\]]+)\]' started\.")
+XCT_MESSAGE = re.compile(r"^-\[(?P<cls>[\w.]+) (?P<name>[^\]]+)\] : (?P<text>.*)$")
+XCT_SKIP = re.compile(
+    r"^(?P<path>(?:/|<)[^:]*):(?P<line>\d+): -\[(?P<cls>[\w.]+) (?P<name>[^\]]+)\] : (?P<text>Test skipped.*)$")
+# A line that cannot be the rest of a message that went on past its first line.
+NOT_A_CONTINUATION = re.compile(r"^(?:\s+t = |Test Case |Test Suite |\s*Executed |\*\* |/|<|\s*$)")
+# Said outside any one test, and worth a line: the test runner died, or would not start.
+RUNNER_TROUBLE = re.compile(
+    r"Restarting after unexpected exit|exceeded execution time allowance|[Ff]ailed to (?:install|launch) "
+    r"|[Ll]ost connection to the test|[Tt]est runner (?:exited|crashed|hung|never began)|Test crashed with signal")
+
+
+def test_key(match):
+    return match.group("cls").split(".")[-1], match.group("name")
 
 try:
     with open(log_path, encoding="utf-8", errors="replace") as f:
@@ -75,14 +109,47 @@ failed_commands = OrderedDict()
 tests = OrderedDict()
 warning_count = 0
 link_context = []
+started, notes, tails, current = OrderedDict(), {}, {}, None      # for CI_PER_TEST
+
+
+def note(owner, index, where, text):
+    """Keep what XCTest said about a test, with the start of the lines it went on for."""
+    more = []
+    for following in lines[index + 1:index + 3]:
+        if NOT_A_CONTINUATION.match(following):
+            break
+        more.append(following.strip())
+    whole = relative(" ".join([f"{where}: {text}"] + more))
+    notes.setdefault(owner, OrderedDict()).setdefault(whole, None)
+
 
 for index, raw in enumerate(lines):
     line = raw.rstrip("\r")
+    if PER_TEST:
+        s = TEST_STARTED.match(line)
+        if s:
+            current = test_key(s)
+            started.setdefault(current, None)
+            tails[current] = deque(maxlen=TEST_TAIL_LINES)
+            continue
+        if current is not None:
+            tails[current].append(line)
+        k = XCT_SKIP.match(line)
+        if k:
+            note(test_key(k), index, f"{relative(k.group('path'))}:{k.group('line')}", k.group("text"))
+            continue
+        if RUNNER_TROUBLE.search(line) and not DIAGNOSTIC.match(line):
+            others.setdefault(relative(line.strip()), None)
+            continue
     m = DIAGNOSTIC.match(line)
     if m:
         path = relative(m.group("path"))
         where = f"{path}:{m.group('line')}" + (f":{m.group('col')}" if m.group("col") else "")
         text = f"{where}: {m.group('kind')}: {relative(m.group('msg'))}"
+        x = XCT_MESSAGE.match(m.group("msg")) if PER_TEST and m.group("kind") != "warning" else None
+        if x:
+            note(test_key(x), index, where, x.group("text"))
+            continue
         if m.group("kind") == "warning":
             warning_count += 1
             if path in changed:
@@ -96,6 +163,7 @@ for index, raw in enumerate(lines):
     t = TEST_CASE.match(line)
     if t:
         tests[(t.group("cls").split(".")[-1], t.group("name"))] = (t.group("res"), float(t.group("t")))
+        current = None
         continue
     if EXECUTED.match(line):
         executed.append(line.strip())
@@ -142,7 +210,32 @@ for text in list(failed_commands)[:40]:
     print(f"{tag}failed-command: {text}")
 
 # ---- tests -------------------------------------------------------------------------------------
-if tests:
+def cut(text):
+    return text if len(text) <= MAX_NOTE_CHARS else text[:MAX_NOTE_CHARS - 1].rstrip() + "…"
+
+
+unfinished = [key for key in started if key not in tests]
+if PER_TEST and (tests or unfinished):
+    for (cls, name), (res, t) in tests.items():
+        print(f"{tag}test: {res} {cls}/{name} seconds={t:.3f}")
+        said = list(notes.get((cls, name), ()))
+        kind = "skip" if res == "skipped" else "failure"
+        for text in said[:MAX_NOTES_PER_TEST]:
+            print(f"{tag}{kind}: {name}: {cut(text)}")
+        if len(said) > MAX_NOTES_PER_TEST:
+            print(f"{tag}{kind}: {name}: … and {len(said) - MAX_NOTES_PER_TEST} more, not shown")
+        if res == "failed" and not said:
+            print(f"{tag}failure: {name}: XCTest gave no message with a file and a line; see the end of the log")
+    for cls, name in unfinished:
+        print(f"{tag}test: unfinished {cls}/{name} it started and no result followed "
+              "(the run was stopped, or the test runner died)")
+        for text in list(notes.get((cls, name), ()))[:MAX_NOTES_PER_TEST]:
+            print(f"{tag}failure: {name}: {cut(text)}")
+    total = Counter(res for res, _ in tests.values())
+    print(f"{tag}tests: total={len(tests) + len(unfinished)} passed={total['passed']} failed={total['failed']} "
+          f"skipped={total['skipped']} unfinished={len(unfinished)} "
+          f"seconds={sum(t for _, t in tests.values()):.3f}")
+elif tests:
     by_class = OrderedDict()
     for (cls, name), (res, t) in tests.items():
         row = by_class.setdefault(cls, {"passed": 0, "failed": 0, "skipped": 0, "seconds": 0.0})
@@ -168,3 +261,11 @@ if status != 0:
     for line in lines[-TAIL_LINES:]:
         print(relative(line.rstrip()))
     print("::endgroup::")
+
+# What each test that did not pass was doing at its end. Unmarked: it is for reading in the log.
+if PER_TEST:
+    for key in [k for k, (res, _) in tests.items() if res == "failed"] + unfinished:
+        print(f"::group::{key[0]}/{key[1]}: the last {len(tails.get(key, ()))} lines it wrote")
+        for line in tails.get(key, ()):
+            print(relative(line.rstrip())[:400])
+        print("::endgroup::")

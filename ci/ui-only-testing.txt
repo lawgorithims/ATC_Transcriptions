@@ -1,0 +1,15 @@
+# The UI tests the CI job RUNS in the simulator, one per line, in the form xcodebuild's -only-testing
+# takes:
+#
+#     ATCTranscribeUITests/SomeUITests
+#     ATCTranscribeUITests/SomeUITests/testOneMethod
+#
+# With no line here the job does what it did before there was this file: the UI tests are compiled
+# and not run. With a line here it builds the UI tests without the files ui-exclude.txt names, then
+# runs the tests listed, one after another, on the simulator it chose (an iPad in portrait, with
+# location granted to the app), and writes a `@@UIRUN test:` line for every test method. A UI test
+# that fails does not turn the job red; it is the `ui-tests-run=failure` of the `@@VERDICT` line.
+#
+# A UI test takes half a minute to a minute here, and some take longer: keep the list short. One test
+# is stopped after UI_TEST_ALLOWANCE_S seconds and the whole run after UI_RUN_LIMIT_S (both in the
+# workflow's `env:` block). See "UI tests" in README.md.

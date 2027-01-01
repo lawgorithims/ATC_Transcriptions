@@ -1,4 +1,5 @@
 # Does the iOS app compile, do a few unit tests pass, and what does the Map tab look like?
+# And, when ci/ui-only-testing.txt names any: do those UI tests pass in the simulator?
 #
 # This file lives ONLY on the scratch branch it names below and runs only for pushes to it. The app
 # needs two vendored frameworks that are git-ignored, so a clean clone does not build; this job puts
@@ -38,11 +39,19 @@ env:
   # Longest side of a screenshot in the log, in pixels, and its JPEG quality.
   SHOT_MAX_PX: "900"
   SHOT_JPEG_QUALITY: "70"
+  # UI tests (only when ci/ui-only-testing.txt names any). Seconds one test may take before XCTest
+  # stops it and counts it as failed (XCTest rounds this up to whole minutes), and seconds after
+  # which the whole run of them is stopped. The step that runs them has a timeout a little above
+  # the second number, and the job one above everything together: raise those with it.
+  UI_TEST_ALLOWANCE_S: "300"
+  UI_RUN_LIMIT_S: "1500"
 
 jobs:
   ios:
     runs-on: macos-26
-    timeout-minutes: 45
+    # About 20 minutes without UI tests. With them: a minute or two to build them, and half a
+    # minute to a minute for each, up to UI_RUN_LIMIT_S.
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,7 +79,7 @@ jobs:
       #    about location in ci/scripts/screenshots.sh.
       - name: Screenshots
         id: shots
-        if: steps.app.outcome == 'success'
+        if: steps.app.outcome == 'success' && env.CI_FAST != '1'
         continue-on-error: true
         timeout-minutes: 20
         run: bash ci/scripts/screenshots.sh
@@ -79,7 +88,7 @@ jobs:
       #    CIUnitTests is a scheme the job adds: the app and its unit tests, without the UI tests.
       - name: Build the unit tests
         id: testbuild
-        if: steps.app.outcome == 'success'
+        if: steps.app.outcome == 'success' && env.CI_FAST != '1'
         continue-on-error: true
         timeout-minutes: 25
         env:
@@ -93,17 +102,34 @@ jobs:
         timeout-minutes: 12
         run: bash ci/scripts/run_tests.sh
 
-      # 4. The UI tests are only compiled, never run, and last: they are the least of what this job
-      #    is for. The project's own scheme builds them along with what is built already.
+      # 4. The UI tests, last: they are the least of what this job is for. With nothing in
+      #    ci/ui-only-testing.txt they are only compiled, as they are in the commit, by the project's
+      #    own scheme, which builds them along with what is built already. With something in it they
+      #    are built by CIUITests, a scheme the job adds (the app and the UI tests), and without the
+      #    files ci/ui-exclude.txt names, which prepare.sh took out of this checkout.
       - name: Compile the UI tests
         id: uitests
         if: steps.app.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 15
-        run: bash ci/scripts/xcb.sh UITESTS build-for-testing
+        run: |
+          if [ "${CI_UI_TESTS:-0}" != 0 ]; then export CI_SCHEME=CIUITests; fi
+          bash ci/scripts/xcb.sh UITESTS build-for-testing
 
-      # The job is red when the app or the unit tests do not build, or a chosen test fails.
-      # Screenshots and the UI tests' compilation are reported here and do not change the colour.
+      # 5. The UI tests named in ci/ui-only-testing.txt, one after another on the same simulator.
+      #    The script stops the run itself after UI_RUN_LIMIT_S and still reports; this timeout is
+      #    above that, for what comes before and after.
+      - name: Run the chosen UI tests
+        id: uirun
+        if: steps.uitests.outcome == 'success' && env.CI_UI_TESTS != '' && env.CI_UI_TESTS != '0'
+        continue-on-error: true
+        timeout-minutes: 32
+        run: bash ci/scripts/run_ui_tests.sh
+
+      # The job is red when the app or the unit tests do not build, or a chosen unit test fails.
+      # Screenshots and the UI tests, compiled or run, are reported here and do not change the colour.
+      # ui-tests-run is not-run when no UI test was asked for, skipped when some were and the step
+      # could not start (they did not build), and otherwise what the run came to.
       - name: Verdict
         if: always()
         env:
@@ -112,6 +138,9 @@ jobs:
           TESTS: ${{ steps.tests.outcome }}
           SHOTS: ${{ steps.shots.outcome }}
           UITESTS: ${{ steps.uitests.outcome }}
+          UIRUN: ${{ steps.uirun.outcome }}
         run: |
-          echo "@@VERDICT app-build=${APP:-not-run} unit-tests-build=${TESTBUILD:-not-run} unit-tests-run=${TESTS:-not-run} screenshots=${SHOTS:-not-run} ui-tests-build=${UITESTS:-not-run} commit=${GITHUB_SHA}"
+          if [ "${CI_UI_TESTS:-0}" = 0 ]; then UIRUN=not-run; fi
+          echo "@@VERDICT app-build=${APP:-not-run} unit-tests-build=${TESTBUILD:-not-run} unit-tests-run=${TESTS:-not-run} screenshots=${SHOTS:-not-run} ui-tests-build=${UITESTS:-not-run} ui-tests-run=${UIRUN:-not-run} commit=${GITHUB_SHA}"
+          if [ "${CI_FAST:-}" = 1 ]; then echo "@@VERDICT ci/fast.txt is there: no screenshots and no unit tests, so this run is not green"; fi
           [ "$APP" = success ] && [ "$TESTBUILD" = success ] && [ "$TESTS" = success ]

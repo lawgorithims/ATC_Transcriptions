@@ -4,7 +4,10 @@
 #   xcb.sh LABEL <xcodebuild action and further arguments>
 #
 # CI_SCHEME chooses the scheme: the project's own `ATCTranscribe` unless set (prepare.sh adds
-# `CIUnitTests`, the app and the unit tests without the UI tests).
+# `CIUnitTests`, the app and the unit tests without the UI tests, and `CIUITests`, the app and the
+# UI tests without the unit tests).
+# CI_XCB_LIMIT_S, when set, is the number of seconds after which xcodebuild is stopped; what it
+# wrote until then is summarized all the same.
 # The summary lines start with `@@LABEL` (see summarize.py). The exit status is xcodebuild's own.
 set -uo pipefail
 
@@ -31,12 +34,23 @@ fi
 pid=$!
 
 # A line a minute, so a long build is visibly alive.
+limit="${CI_XCB_LIMIT_S:-0}"
 ticks=0
 while kill -0 "$pid" 2> /dev/null; do
   sleep 5
   ticks=$((ticks + 1))
   if [ $((ticks % 12)) -eq 0 ]; then
     echo "… $label: $(( $(date +%s) - started )) s, $(wc -l < "$log" | tr -d ' ') lines of output"
+  fi
+  if [ "$limit" -gt 0 ] && [ $(( $(date +%s) - started )) -ge "$limit" ]; then
+    echo "@@$label stopped: xcodebuild was still going after $limit s, the limit for this step"
+    kill -TERM "$pid" 2> /dev/null
+    for _ in 1 2 3 4 5 6; do                 # half a minute to end by itself
+      kill -0 "$pid" 2> /dev/null || break
+      sleep 5
+    done
+    kill -KILL "$pid" 2> /dev/null
+    break
   fi
 done
 wait "$pid"

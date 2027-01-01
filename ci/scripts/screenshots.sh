@@ -41,22 +41,7 @@ xcrun simctl privacy "$SIM_UDID" grant location-always "$bundle_id" > /dev/null 
 xcrun simctl install "$SIM_UDID" "$app" || { echo "@@SHOT the app could not be installed"; exit 1; }
 xcrun simctl privacy "$SIM_UDID" grant location-always "$bundle_id" || echo "@@SHOT could not grant location beforehand"
 sleep 3
-python3 - "$HOME/Library/Developer/CoreSimulator/Devices/$SIM_UDID/data/Library/Caches/locationd/clients.plist" "$bundle_id" << 'PY' || true
-import plistlib, sys
-path, bundle = sys.argv[1], sys.argv[2]
-try:
-    with open(path, "rb") as f:
-        clients = plistlib.load(f)
-except Exception as e:                       # the file's place is not a promise; say so and go on
-    print(f"@@SHOT location record: not readable ({type(e).__name__})")
-    sys.exit(0)
-found = {k: v for k, v in clients.items() if bundle in k and isinstance(v, dict)}
-if not found:
-    print("@@SHOT location record: none for the app (expect the system's question over the first shot)")
-for key, value in found.items():
-    fields = {k: value[k] for k in sorted(value) if "uthoriz" in k}
-    print(f"@@SHOT location record: {key} {fields}")
-PY
+python3 ci/scripts/location_record.py "@@SHOT" "$SIM_UDID" "$bundle_id" || true
 
 # The list is read on descriptor 3, so nothing started in the loop can swallow the rest of it.
 while IFS='|' read -r -u 3 name wait_s arguments detail || [ -n "${name:-}" ]; do

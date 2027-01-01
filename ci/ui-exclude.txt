@@ -1,0 +1,16 @@
+# Files of the UI tests that are left out WHEN THE JOB RUNS UI TESTS, one per line, as paths under
+# ios/ATCTranscribeUITests/.
+#
+# One file that does not compile keeps the whole bundle from being built, and so every UI test from
+# running. When ui-only-testing.txt names a test, the files listed here are deleted from the job's
+# own checkout before the project is generated, and the job says so in `@@PREP ui-exclude:` lines.
+# Nothing is removed from the repository, and nothing is left out while ui-only-testing.txt is empty:
+# the UI tests are then compiled as they are, errors and all.
+#
+# A test in a file listed here cannot be run; naming one in ui-only-testing.txt is reported as
+# `@@UIRUN missing:`. Say why a file is here, and take it out when the reason is gone.
+
+# Line 484: "the compiler is unable to type-check this expression in reasonable time", with the Xcode
+# this job uses. It is so at the base commit too, before anything is merged: the file is none of
+# what this job checks.
+NewFeaturesLiveUITests.swift
