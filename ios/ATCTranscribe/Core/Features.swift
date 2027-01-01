@@ -136,4 +136,8 @@ enum Features {
     /// list, next to the plist keys, means the two halves of the gate are read together — a new
     /// transcription-dependent feature is added here rather than discovered later.
     static let transcriptionGatedCapabilities: [Capability] = [.transcription]
+
+    /// The 3D flight view (terrain, airspace and traffic around the aircraft). The ONE kill switch: every
+    /// entry point reads `AppModel.flight3DAvailable`, which reads this. Free, never persisted, never at launch.
+    static let flight3D = true
 }

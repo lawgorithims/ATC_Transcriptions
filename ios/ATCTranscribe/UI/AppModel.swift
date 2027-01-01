@@ -350,6 +350,9 @@ final class AppModel: ObservableObject {
     @Published var showRouteMap = false {
         didSet { if didFinishInit, showRouteMap != oldValue { syncEONET(); syncTFRs(); syncConvective(); syncRadarCells() } }
     }
+    /// The map tab is showing the 3D flight view. NEVER persisted and never set at launch (only the `--open-3d`
+    /// seam sets it): a Metal view must not be the first thing a cold start draws.
+    @Published var flight3DActive = false
     /// Debug/UI-test only: present the Airport Climate sheet on launch with synthetic data
     /// (`--demo-climate`). Not persisted; never set outside the launch-arg path.
     @Published var showDemoClimate = false
