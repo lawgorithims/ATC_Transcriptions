@@ -867,9 +867,19 @@ final class Flight3DSoftRasterTests: XCTestCase {
     /// Little-endian 32-bit words out of base64, read byte by byte so the test does not lean on this machine.
     private static func words(_ base64: String) -> [UInt32] {
         let bytes = [UInt8](Data(base64Encoded: base64) ?? Data())
-        return stride(from: 0, to: bytes.count - 3, by: 4).map {
-            UInt32(bytes[$0]) | UInt32(bytes[$0 + 1]) << 8 | UInt32(bytes[$0 + 2]) << 16 | UInt32(bytes[$0 + 3]) << 24
+        var out: [UInt32] = []
+        out.reserveCapacity(bytes.count / 4)
+        var at = 0
+        while at + 3 < bytes.count {
+            // One term per line: written as a single expression this does not type-check in reasonable time.
+            var word = UInt32(bytes[at])
+            word |= UInt32(bytes[at + 1]) << 8
+            word |= UInt32(bytes[at + 2]) << 16
+            word |= UInt32(bytes[at + 3]) << 24
+            out.append(word)
+            at += 4
         }
+        return out
     }
 
     /// One batch of each flavour the dump tells apart, and one the renderer would refuse.
