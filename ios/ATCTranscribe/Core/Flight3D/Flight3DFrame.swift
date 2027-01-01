@@ -49,7 +49,9 @@ enum Flight3DShader: String, Sendable {
     case terrain                                     // awareness, contours, grid, haze; always opaque
     case solid                                       // vertex colour with haze and ring fade; premultiplied out
 }
-enum Flight3DBlend: String, Sendable { case opaque, alpha }      // alpha: out = src + dst x (1 - src.a), src premultiplied
+/// Both store `out = src + dst x (1 - src.a)` with `src` premultiplied, so a solid whose alpha the ring fade has
+/// lowered thins out under either. `opaque` says the batch is meant to hide what is behind it and writes depth.
+enum Flight3DBlend: String, Sendable { case opaque, alpha }
 enum Flight3DCull: String, Sendable { case none, back, front }
 enum Flight3DSpace: String, Sendable {
     case world                                       // uniform block 0: the frame's viewProjection

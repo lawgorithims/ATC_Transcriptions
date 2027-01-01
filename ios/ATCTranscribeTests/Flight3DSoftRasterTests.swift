@@ -461,13 +461,20 @@ final class Flight3DSoftRasterTests: XCTestCase {
         assertColor(oneBatch.raster.color(atPx: (40, 20)), (0.25, 0.5, 0), accuracy: 1.0e-6, "inside a batch, index order is draw order")
     }
 
-    func testOpaqueSolidBatchStoresTheFragmentOutputAsItIs() {
+    func testOpaqueSolidBatchWithPartialAlphaThinsOutAndDoesNotGoDark() {
         var picture = Picture(clear: Self.white)
         picture.draw(Self.pixelRect(0, 0, 64, 64, Flight3DColor(r: 1, g: 0.5, b: 0.25, a: 0.5)), blend: .opaque)
         let stored = picture.raster.color(atPx: (32, 32))
-        // The solid fragment returns rgb x a and a; with blending off that is what lands in the attachment.
-        assertColor(stored, (0.5, 0.25, 0.125), accuracy: 1.0e-6, "nothing of the white behind it is left")
-        XCTAssertEqual(stored.a, 0.5, accuracy: 1.0e-6)
+        // The solid fragment returns rgb x a and a. Both solid pipelines blend, so half of the white behind it
+        // shows through; stored unblended it would be (0.5, 0.25, 0.125), a solid going black in the ring fade.
+        assertColor(stored, (1.0, 0.75, 0.625), accuracy: 1.0e-6, "half the fragment over half the white behind it")
+        XCTAssertEqual(stored.a, 1.0, accuracy: 1.0e-6)
+    }
+
+    func testOpaqueSolidBatchWithFullAlphaHidesWhatIsBehind() {
+        var picture = Picture(clear: Self.white)
+        picture.draw(Self.pixelRect(0, 0, 64, 64, Flight3DColor(r: 1, g: 0.5, b: 0.25, a: 1)), blend: .opaque)
+        assertColor(picture.raster.color(atPx: (32, 32)), (1.0, 0.5, 0.25), accuracy: 1.0e-6, "alpha 1 stores the colour unchanged")
     }
 
     func testTransmissionIsTheProductOverAirspaceFragmentsThatPassTheDepthTest() {

@@ -22,8 +22,8 @@ import Foundation
 ///   tests and writes (the renderer's untested depth state never writes).
 /// - Colour and world position are interpolated perspective-correct; `aux` is flat and comes from the FIRST
 ///   vertex of the triangle (Metal's provoking vertex).
-/// - A fragment's output is premultiplied. An opaque batch stores it as it is; an alpha batch stores
-///   `src + dst x (1 - src.a)`.
+/// - A fragment's output is premultiplied. A terrain batch stores it as it is (its alpha is always 1); every
+///   solid batch, opaque or not, stores `src + dst x (1 - src.a)`, because both solid pipelines blend.
 /// - A batch whose index range passes its source is skipped, and a frame composed for another scene epoch
 ///   draws the clear colour only. Both are what the renderer does.
 ///
@@ -238,7 +238,7 @@ struct Flight3DSoftRaster {
             let depth = Float(z)
             if batch.depthTest && depth > out.depth { continue }
             let source = fragment(triangle, batch, weights, x, y)
-            held = (batch.blend == .opaque ? source : source.over(held)).stored
+            held = (batch.kind == .terrain ? source : source.over(held)).stored
             if batch.depthTest && batch.depthWrite { out.depth = depth }
             if batch.kind == .airspaceVolume { out.transmission *= 1 - source.a }
             out.fragmentCount += 1

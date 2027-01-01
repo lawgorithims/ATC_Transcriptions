@@ -162,7 +162,10 @@ final class Flight3DRenderer: NSObject, MTKViewDelegate {
         assert(device.supportsTextureSampleCount(view.sampleCount), "the device cannot draw with the view's sample count")
         guard device.supportsTextureSampleCount(view.sampleCount) else { return false }
         terrainPipeline = pipeline(fragment: terrainFragment, blended: false, view: view)
-        solidOpaquePipeline = pipeline(fragment: solidFragment, blended: false, view: view)
+        // "Opaque" for a solid batch means only that it writes depth. The solid stage's alpha falls below one
+        // inside the ring fade, and with blending off that premultiplied output would be stored as it is: the
+        // far aircraft would go dark instead of thinning out. Blended, alpha 1 still stores the colour unchanged.
+        solidOpaquePipeline = pipeline(fragment: solidFragment, blended: true, view: view)
         solidAlphaPipeline = pipeline(fragment: solidFragment, blended: true, view: view)
         return terrainPipeline != nil && solidOpaquePipeline != nil && solidAlphaPipeline != nil
     }
