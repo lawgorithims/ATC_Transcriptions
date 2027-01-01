@@ -24,10 +24,41 @@ import MapKit
         let m = AppModel(), t0 = Date()
         m.gpsClock = { t0 }
         m.ingestStratuxGPS(StratuxGPS(coordinate: Coord(lat: 42, lon: -71), fixQuality: 2, satellites: 9, altMSLft: 5_000,
-                                      groundSpeedKt: 110, trackDeg: 0, altEllipsoidFt: 4_900, altPressureFt: 5_200))
-        XCTAssertEqual(m.ownAltitudes, OwnAltitudes(ellipsoidFt: 4_900, pressureFt: 5_200))
+                                      groundSpeedKt: 110, trackDeg: 0, altEllipsoidFt: 4_900))
+        XCTAssertEqual(m.ownAltitudes, OwnAltitudes(ellipsoidFt: 4_900))
         m.gpsClock = { t0.addingTimeInterval(600) }
         XCTAssertEqual(m.ownAltitudes, OwnAltitudes())
+    }
+
+    /// A Stratux that drops with online traffic off has no publisher left to clear its last aircraft.
+    func testAnAircraftNoFeedClearsStillComesOffTheMap() {
+        let m = AppModel(), t0 = Date()
+        func plane(_ hex: String, heard: Double) -> Aircraft { Aircraft(hex: hex, callsign: hex, lat: 42, lon: -71, altGeomFt: 5_500, fetchedAt: t0, seenSec: heard, seenPosSec: heard) }
+        m.showTraffic([plane("A1", heard: 0), plane("A2", heard: 40)], updatedAt: t0)
+        m.ageTraffic(now: t0.addingTimeInterval(15))
+        XCTAssertEqual(m.aircraft.map(\.hex), ["A1", "A2"])
+        m.ageTraffic(now: t0.addingTimeInterval(25))
+        XCTAssertEqual(m.aircraft.map(\.hex), ["A1"])
+        XCTAssertEqual(m.aircraftUpdatedAt, t0)
+        m.ageTraffic(now: t0.addingTimeInterval(61))
+        XCTAssertTrue(m.aircraft.isEmpty)
+        XCTAssertNil(m.aircraftUpdatedAt)
+    }
+
+    /// With no feed and no fix arriving, nothing else would draw the map again without the number.
+    func testANumberThatGrowsTooOldRedrawsTheMap() {
+        let m = AppModel(), t0 = Date()
+        m.trafficAltitudeTagsEnabled = true
+        m.showTraffic([Aircraft(hex: "a1", altGeomFt: 5_500, fetchedAt: t0, seenSec: 0, seenPosSec: 0)], updatedAt: t0)
+        var drawn = 0
+        let watch = m.objectWillChange.sink { drawn += 1 }
+        m.ageTraffic(now: t0.addingTimeInterval(10))
+        XCTAssertEqual(drawn, 0)
+        m.ageTraffic(now: t0.addingTimeInterval(17))
+        XCTAssertEqual(drawn, 1)
+        m.ageTraffic(now: t0.addingTimeInterval(40))
+        XCTAssertEqual(drawn, 1)
+        watch.cancel()
     }
 
     func testTheClassicMapKeepsTheNumberAndTheAircraftUpToDate() throws {

@@ -1,15 +1,12 @@
 import Foundation
 
-/// Your own altitude in the two references traffic is reported in. Either can be missing.
+/// Your own altitude in the one reference it can be compared with traffic in.
 struct OwnAltitudes: Equatable, Sendable {
     /// Height above the WGS-84 ellipsoid (GPS), in feet.
     var ellipsoidFt: Double?
-    /// Pressure altitude (29.92 set), in feet. Only a Stratux gives one.
-    var pressureFt: Double?
 
-    init(ellipsoidFt: Double? = nil, pressureFt: Double? = nil) {
+    init(ellipsoidFt: Double? = nil) {
         self.ellipsoidFt = ellipsoidFt
-        self.pressureFt = pressureFt
     }
 
     /// The device's own GPS. Nothing when the receiver cannot say how good its altitude is, or says it is
@@ -42,16 +39,23 @@ struct OwnAltitudes: Equatable, Sendable {
 /// that looks right and can put traffic on the wrong side of you.
 ///
 /// So the difference is taken between two GPS heights above the same ellipsoid, which nearly every ADS-B aircraft
-/// also sends. Failing that, between two pressure altitudes, when a Stratux knows yours. Failing that there is no
-/// number, and the map shows none.
+/// also sends. Failing that there is no number, and the map shows none.
+///
+/// Two pressure altitudes would do as well, but nothing on board gives yours. A Stratux sends one: from a sensor in the
+/// CABIN, which is thousands of feet out in a pressurized aircraft, or from a line drawn through what other traffic
+/// sends, which is hundreds of feet out when that traffic is all up high.
 enum TrafficAltitude {
 
+    /// An aircraft climbing 2,000 ft/min moves 500 ft in this time. Your own altitude is always current, so an
+    /// older one of theirs would go on changing the number, and could put it on the wrong side of you.
+    /// Not shorter: the online feed is polled every 5 s and adds an age of its own.
+    static let maxAgeSec: Double = 15
+
     /// Feet, positive when the aircraft is above you. nil when the two altitudes cannot be compared.
-    static func differenceFt(of ac: Aircraft, from own: OwnAltitudes) -> Double? {
-        guard !ac.onGround else { return nil }
-        if let theirs = ac.altGeomFt, let mine = own.ellipsoidFt { return Double(theirs) - mine }
-        if let theirs = ac.altBaroFt, let mine = own.pressureFt { return Double(theirs) - mine }
-        return nil
+    static func differenceFt(of ac: Aircraft, from own: OwnAltitudes, now: Date = Date()) -> Double? {
+        guard !ac.onGround, now.timeIntervalSince(ac.altitudeTime) <= maxAgeSec else { return nil }
+        guard let theirs = ac.altGeomFt, let mine = own.ellipsoidFt else { return nil }
+        return Double(theirs) - mine
     }
 
     /// Whole hundreds of feet. The map and the card both use this one, so they cannot disagree.
@@ -64,11 +68,11 @@ enum TrafficAltitude {
     static func tag(hundreds h: Int) -> String { h > 0 ? "+\(h)" : "\(h)" }
 
     /// Tags by `Aircraft.hex`. An aircraft whose altitude cannot be compared has none.
-    static func tags(for aircraft: [Aircraft], own: OwnAltitudes) -> [String: String] {
+    static func tags(for aircraft: [Aircraft], own: OwnAltitudes, now: Date = Date()) -> [String: String] {
         guard own != OwnAltitudes() else { return [:] }
         var out: [String: String] = [:]
         for ac in aircraft.prefix(128) {                        // the most either map draws
-            guard let h = differenceFt(of: ac, from: own).flatMap(hundreds) else { continue }
+            guard let h = differenceFt(of: ac, from: own, now: now).flatMap(hundreds) else { continue }
             out[ac.hex] = tag(hundreds: h)
         }
         return out

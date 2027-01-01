@@ -59,8 +59,8 @@ enum AircraftTypeNames {
         // Business jets
         "CL30": "Bombardier Challenger 300", "CL35": "Bombardier Challenger 350", "CL60": "Bombardier Challenger 600",
         "GLEX": "Bombardier Global Express", "GL5T": "Bombardier Global 5000", "GL7T": "Bombardier Global 7500",
-        "E50P": "Embraer Phenom 100", "E55P": "Embraer Phenom 300", "E545": "Embraer Praetor 500",
-        "E550": "Embraer Praetor 600", "EA50": "Eclipse 500", "F2TH": "Dassault Falcon 2000",
+        "E50P": "Embraer Phenom 100", "E55P": "Embraer Phenom 300", "E545": "Embraer Legacy 450 or Praetor 500",
+        "E550": "Embraer Legacy 500 or Praetor 600", "EA50": "Eclipse 500", "F2TH": "Dassault Falcon 2000",
         "F900": "Dassault Falcon 900", "FA50": "Dassault Falcon 50", "FA7X": "Dassault Falcon 7X",
         "FA8X": "Dassault Falcon 8X", "G280": "Gulfstream G280", "GLF4": "Gulfstream IV", "GLF5": "Gulfstream V",
         "GLF6": "Gulfstream G650", "GA5C": "Gulfstream G500", "HDJT": "HondaJet", "LJ35": "Learjet 35",

@@ -40,6 +40,7 @@ actor StratuxService {
     private var trafficTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var contacts: [String: Aircraft] = [:]
+    private var altitudes: [String: StratuxAltitude] = [:]      // of this connection only: see `StratuxTraffic.altitude`
     private var lastGPSAt: Date?            // when `/getSituation` last answered
     private let session: URLSession
 
@@ -70,7 +71,7 @@ actor StratuxService {
             host = h
             trafficTask?.cancel(); trafficTask = nil
             refreshTask?.cancel(); refreshTask = nil
-            contacts = [:]
+            contacts = [:]; altitudes = [:]
             onTraffic([], .distantPast)
             onGPS(nil)
         }
@@ -86,7 +87,7 @@ actor StratuxService {
     private func stop() {
         trafficTask?.cancel(); trafficTask = nil
         refreshTask?.cancel(); refreshTask = nil
-        contacts = [:]
+        contacts = [:]; altitudes = [:]
         onTraffic([], .distantPast)        // clear UI + corrector immediately
         onGPS(nil)
         onStatus(.idle)
@@ -108,6 +109,7 @@ actor StratuxService {
             onStatus(.connecting)
             let ws = session.webSocketTask(with: url)
             ws.resume()
+            altitudes = [:]                                       // messages were missed in between
             var announced = false
             do {
                 while !Task.isCancelled {
@@ -136,9 +138,13 @@ actor StratuxService {
         @unknown default:    data = nil
         }
         guard let data, let traf = try? JSONDecoder().decode(StratuxTraffic.self, from: data),
-              let ac = traf.aircraft(receivedAt: Date()) else { return }
-        contacts[ac.hex] = ac
-        publishTraffic(now: Date())
+              let hex = traf.hex else { return }
+        let now = Date()
+        let altitude = traf.altitude(receivedAt: now, after: altitudes[hex])
+        guard let ac = traf.aircraft(receivedAt: now, altitude: altitude) else { return }
+        contacts[hex] = ac
+        altitudes[hex] = altitude
+        publishTraffic(now: now)
     }
 
     // MARK: GPS poll + periodic prune
@@ -185,10 +191,17 @@ actor StratuxService {
     /// block's read-site expiry stays anchored to a real, recent observation.
     private func publishTraffic(now: Date) {
         contacts = contacts.filter { !$0.value.isStale(window: config.trafficWindow, now: now) }
-        let sorted = contacts.values.sorted {
-            ($0.distanceNm ?? .greatestFiniteMagnitude) < ($1.distanceNm ?? .greatestFiniteMagnitude)
+        altitudes = altitudes.filter { contacts[$0.key] != nil }
+        onTraffic(Self.nearest(Array(contacts.values), max: config.maxAircraft), contacts.isEmpty ? .distantPast : now)
+    }
+
+    /// Aircraft that can be drawn come first, so one heard without a position never takes the place of one near you.
+    /// The address settles ties: with no fix of its own the receiver gives no distances, and the choice must not flicker.
+    static func nearest(_ all: [Aircraft], max: Int) -> [Aircraft] {
+        func rank(_ a: Aircraft) -> (Int, Double, String) {
+            (a.coordinate == nil ? 1 : 0, a.distanceNm ?? .greatestFiniteMagnitude, a.hex)
         }
-        onTraffic(Array(sorted.prefix(config.maxAircraft)), contacts.isEmpty ? .distantPast : now)
+        return Array(all.sorted { rank($0) < rank($1) }.prefix(max))
     }
 
     private static func describe(_ error: Error) -> String {

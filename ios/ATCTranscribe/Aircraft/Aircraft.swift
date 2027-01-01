@@ -38,9 +38,15 @@ struct Aircraft: Identifiable, Equatable, Sendable {
     var seenSec: Double
     /// Seconds since the last POSITION message (`seen_pos`), when present.
     var seenPosSec: Double? = nil
+    /// When the altitudes above were reported, for a feed that times them apart from the position.
+    var altitudeAt: Date? = nil
+    /// False for a temporary address or a radar track number, which says nothing about whose aircraft it is.
+    var addressIsICAO: Bool = true
 
     /// Absolute instant this contact was last heard — server-anchored, never poll time.
     var lastSeen: Date { fetchedAt.addingTimeInterval(-(seenPosSec ?? seenSec)) }
+
+    var altitudeTime: Date { altitudeAt ?? lastSeen }
 
     /// A contact is stale when its last-heard instant is older than `window`.
     func isStale(window: TimeInterval, now: Date = Date()) -> Bool {
@@ -160,7 +166,8 @@ private struct ADSBResponse: Decodable {
                 // A contact with no `seen` is treated as ancient so the freshness prune drops it.
                 // An age below zero is in the future, and would never go stale.
                 seenSec: max(0, seen ?? 1_000_000_000),
-                seenPosSec: seenPos.map { max(0, $0) })
+                seenPosSec: seenPos.map { max(0, $0) },
+                addressIsICAO: !hex.hasPrefix("~"))         // the feed's mark for an address that is not one
         }
     }
 }

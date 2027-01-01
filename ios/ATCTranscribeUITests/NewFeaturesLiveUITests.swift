@@ -391,13 +391,13 @@ final class NewFeaturesLiveUITests: XCTestCase {
     // MARK: - 9. What's new
 
     /// `--whats-new`, because a simulator build is number 1 and never shows the notes by itself.
-    func testWhatsNewShows122() {
+    func testWhatsNewShows123() {
         let app = launch(["--whats-new"])
         let gotIt = app.buttons["whats-new-dismiss"]
         XCTAssertTrue(gotIt.waitForExistence(timeout: 30), "What's new did not open")
-        for build in [122, 121, 120] { XCTAssertTrue(app.staticTexts["build \(build)"].exists, "no notes for build \(build)") }
-        XCTAssertTrue(app.staticTexts["The map can turn again"].exists, "the build 122 notes are not these")
-        XCTAssertLessThan(app.staticTexts["build 122"].frame.minY, app.staticTexts["build 121"].frame.minY, "newest first")
+        for build in [123, 122, 121] { XCTAssertTrue(app.staticTexts["build \(build)"].exists, "no notes for build \(build)") }
+        XCTAssertTrue(app.staticTexts["How far above or below you"].exists, "the build 123 notes are not these")
+        XCTAssertLessThan(app.staticTexts["build 123"].frame.minY, app.staticTexts["build 122"].frame.minY, "newest first")
         shot("9-01-whats-new")
         app.swipeUp()
         shot("9-02-whats-new-more")

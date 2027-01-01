@@ -592,7 +592,7 @@ final class AppModel: ObservableObject {
     private func startGPSStatusTimer() {
         let t = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
-            MainActor.assumeIsolated { self.refreshGPSStatus() }       // scheduled below on the main run loop
+            MainActor.assumeIsolated { self.refreshGPSStatus(); self.ageTraffic() }   // scheduled below on the main run loop
         }
         t.tolerance = 1
     }
@@ -1438,15 +1438,43 @@ final class AppModel: ObservableObject {
     @Published var trafficAltitudeTagsEnabled = (UserDefaults.standard.object(forKey: "atc.trafficAltitudeTags") as? Bool) ?? false {
         didSet { UserDefaults.standard.set(trafficAltitudeTagsEnabled, forKey: "atc.trafficAltitudeTags") }
     }
-    /// Your altitude in the references traffic is reported in, from the receiver the map is drawing you with.
+    /// Your altitude as traffic is compared with it, from the receiver the map is drawing you with.
     /// Live fixes only: a last known altitude is no measure of where traffic is now.
     var ownAltitudes: OwnAltitudes {
-        if let s = freshStratuxGPS { return OwnAltitudes(ellipsoidFt: s.altEllipsoidFt, pressureFt: s.altPressureFt) }
+        if let s = freshStratuxGPS { return OwnAltitudes(ellipsoidFt: s.altEllipsoidFt) }
         return liveDeviceFix.map(OwnAltitudes.init(device:)) ?? OwnAltitudes()
     }
     /// What the maps draw, by `Aircraft.hex`. Empty while the setting is off.
     var trafficAltitudeTags: [String: String] {
-        trafficAltitudeTagsEnabled ? TrafficAltitude.tags(for: aircraft, own: ownAltitudes) : [:]
+        trafficAltitudeTagsEnabled ? TrafficAltitude.tags(for: aircraft, own: ownAltitudes, now: trafficClock) : [:]
+    }
+    /// The seeded sky of `--demo-traffic` is never heard again, so it is always measured at the moment it was seeded.
+    var trafficClock: Date { demoTrafficMode ? (aircraft.first?.fetchedAt ?? Date()) : Date() }
+
+    /// No aircraft stays on the map longer than this after it was last heard, whatever its feed is doing.
+    static let maxTrafficAgeSec: TimeInterval = 60
+
+    /// Traffic grows old in silence. A Stratux that drops with online traffic off has no publisher left to clear its
+    /// last aircraft, and an online feed that is failing prunes only when it polls. So every few seconds the aircraft
+    /// that are gone come off the map, and the map is drawn again when a number has just become too old to show.
+    func ageTraffic(now: Date = Date()) {
+        guard !demoTrafficMode, !aircraft.isEmpty else { return }
+        let heard = aircraft.filter { !$0.isStale(window: Self.maxTrafficAgeSec, now: now) }
+        if heard.count != aircraft.count {
+            showTraffic(heard, updatedAt: heard.isEmpty ? nil : aircraftUpdatedAt)
+        } else if trafficAltitudeTagsEnabled, aircraft.contains(where: {
+            let age = now.timeIntervalSince($0.altitudeTime)
+            return age > TrafficAltitude.maxAgeSec && age <= TrafficAltitude.maxAgeSec + 10      // two ticks of the timer
+        }) {
+            objectWillChange.send()
+        }
+    }
+    func showTraffic(_ list: [Aircraft], updatedAt: Date?) {
+        aircraft = list
+        aircraftUpdatedAt = updatedAt
+        inRangeCallsignKeys = Set(list.flatMap { ac in
+            [ac.callsign, ac.registration].compactMap { $0?.uppercased() }
+        })
     }
     @Published private(set) var aircraft: [Aircraft] = []
     @Published private(set) var aircraftUpdatedAt: Date?
@@ -5883,11 +5911,7 @@ final class AppModel: ObservableObject {
         guard source == trafficOwner else { return }
         let active = trafficActive
         let shown = active ? list : []
-        aircraft = shown
-        aircraftUpdatedAt = (active && snapshotAt != .distantPast) ? snapshotAt : nil
-        inRangeCallsignKeys = Set(shown.flatMap { ac in
-            [ac.callsign, ac.registration].compactMap { $0?.uppercased() }
-        })
+        showTraffic(shown, updatedAt: (active && snapshotAt != .distantPast) ? snapshotAt : nil)
         injectTraffic(from: shown, snapshotAt: active ? snapshotAt : .distantPast)
     }
 

@@ -101,4 +101,41 @@ final class EFBOnlyChromeUITests: XCTestCase {
             XCTAssertFalse(app.buttons[cat].exists, "\(cat) is still offered in Settings")
         }
     }
+
+    /// A filed plan does not wait on the speech feature's language model.
+    ///
+    /// Build 122 showed "AI context downloading" beside the trip stats for as long as a plan was filed:
+    /// the label was not gated, and nothing in this build ever downloads that model.
+    func testFiledPlanDoesNotWaitOnTheSpeechModel() throws {
+        try XCTSkipIf(UITestFeatures.transcription, "This label is correct in a transcription build.")
+        let app = launchClean()
+        func el(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
+        // The plan and the open strip both persist; leave the app as a fresh install has it.
+        addTeardownBlock {
+            if app.state != .runningForeground { app.launch() }
+            let clear = el("plan-clear")
+            if clear.waitForExistence(timeout: 3) {
+                clear.tap()
+                let confirm = app.alerts.buttons["Clear"]
+                if confirm.waitForExistence(timeout: 3) { confirm.tap() }
+            }
+            let done = el("plan-bar-done")
+            if done.waitForExistence(timeout: 3) { done.tap() }
+        }
+        let bag = app.buttons["flight-bag-button"]
+        XCTAssertTrue(bag.waitForExistence(timeout: 40), "no flight-plan control")
+        let route = el("plan-route")
+        if !route.waitForExistence(timeout: 3) { bag.tap() }
+        XCTAssertTrue(route.waitForExistence(timeout: 10), "the flight-plan strip did not open")
+        route.tap()
+        let old = (route.value as? String) ?? ""
+        route.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count + 4) + "KLRU KTUS\n")
+
+        // PRESENCE: the plan is filed, so the label's own condition holds.
+        let filed = app.staticTexts.matching(NSPredicate(format: "label MATCHES '[0-9]+ nm'")).firstMatch
+        XCTAssertTrue(filed.waitForExistence(timeout: 20), "the trip stats never showed a distance")
+        // ABSENCE: nothing claims to be downloading.
+        XCTAssertFalse(app.staticTexts["AI context downloading"].exists,
+                       "the flight-plan strip is waiting on a model this build never downloads")
+    }
 }

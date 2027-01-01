@@ -226,8 +226,10 @@ struct LiveAircraftFetcher: AircraftFetching {
         }
         var req = URLRequest(url: url)
         req.setValue("Obelisk/1.0 (on-device ATC transcription)", forHTTPHeaderField: "User-Agent")
+        // The ages in the answer count from when the server wrote it, which was after this. On a slow link the last byte
+        // can come many seconds later, and an altitude that old must not pass for a new one.
+        let fetchedAt = Date()
         let (data, response) = try await session.data(for: req)
-        let fetchedAt = Date()   // bytes have arrived — anchor freshness here
         if let http = response as? HTTPURLResponse {
             if http.statusCode == 429 { throw ADSBFeedError.rateLimited }
             // 401/403 is the provider shutting the door, not a glitch — name it so the pill can say

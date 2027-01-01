@@ -27,16 +27,19 @@ enum TrafficDetails {
         } else {
             add("Altitude", "Not known")
         }
-        add("Compared with you", TrafficAltitude.differenceFt(of: ac, from: own)
+        add("Compared with you", TrafficAltitude.differenceFt(of: ac, from: own, now: now)
             .flatMap(TrafficAltitude.hundreds).map(TrafficAltitude.words))
         if !ac.onGround { add("Vertical speed", ac.verticalRateFpm.map(verticalText)) }
         add("Ground speed", ac.gsKt.map { String(format: "%.0f kt", $0) })
         add("Track", ac.trackDeg.map { String(format: "%03.0f°T", $0) })
         add("Squawk", ac.squawk)
-        add("ICAO address", ac.hex.uppercased())
+        if ac.addressIsICAO { add("ICAO address", ac.hex.uppercased()) }
         add("Last heard", ageText(ac.lastSeen, now: now))
         return out
     }
+
+    /// Missing from the list is not gone: the online feed empties it for a few seconds each time it re-centers on you.
+    static func isGone(_ ac: Aircraft, now: Date = Date()) -> Bool { ac.isStale(window: 30, now: now) }
 
     /// "Cessna 172 Skyhawk (C172)", or the bare code for a type not in the table.
     static func typeText(_ code: String?) -> String? {

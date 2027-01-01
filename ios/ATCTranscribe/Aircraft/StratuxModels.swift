@@ -23,7 +23,12 @@ struct StratuxTraffic: Decodable {
     let track: Double?
     let distanceMeters: Double?     // `Distance` — metres from ownship (when bearing/dist is valid)
     let ageSec: Double?             // `Age` — seconds since the last position fix (freshness anchor)
-    var altAgeSec: Double? = nil    // `AgeLastAlt` — seconds since the last altitude; uptime when there never was one
+    var altAgeSec: Double? = nil    // `AgeLastAlt` — seconds since `Last_alt`
+    var lastAlt: String? = nil      // `Last_alt` — on the receiver's own clock. Changes only when a new altitude arrives
+    var gnssDiffAltFt: Double? = nil // `Last_GnssDiffAlt` — `Alt` when the difference above was measured
+    var extrapolated: Bool? = nil   // `ExtrapolatedPosition` — position and `Alt` are the receiver's guess
+    var source: Int? = nil          // `Last_source` — 1 1090ES, 2 UAT, 4 OGN and FLARM, 8 AIS
+    var addressType: Int? = nil     // `Addr_type` — 0, 2 and 6 are ICAO addresses
     var altIsGNSS: Bool? = nil      // `Alt` is height above the ellipsoid, not pressure altitude
     var gnssMinusBaroFt: Double? = nil  // `GnssDiffFromBaroAlt`; 0 until the target has sent one
     var verticalRateFpm: Double? = nil
@@ -45,6 +50,11 @@ struct StratuxTraffic: Decodable {
         case distanceMeters = "Distance"
         case ageSec = "Age"
         case altAgeSec = "AgeLastAlt"
+        case lastAlt = "Last_alt"
+        case gnssDiffAltFt = "Last_GnssDiffAlt"
+        case extrapolated = "ExtrapolatedPosition"
+        case source = "Last_source"
+        case addressType = "Addr_type"
         case altIsGNSS = "AltIsGNSS"
         case gnssMinusBaroFt = "GnssDiffFromBaroAlt"
         case verticalRateFpm = "Vvel"
@@ -52,20 +62,59 @@ struct StratuxTraffic: Decodable {
         case emitterCategory = "Emitter_category"
     }
 
-    /// An altitude older than this is not the target's altitude any more. It also catches a target that has never
-    /// sent one: Stratux gives those `Alt` 0, which would otherwise read as an aircraft at sea level.
+    /// An altitude older than this is not the target's altitude any more.
     static let maxAltitudeAgeSec: Double = 30
+    /// The difference grows with height, so one measured far from the present altitude does not belong to it.
+    static let maxGnssDiffAltGapFt: Double = 2_000
     /// The most `GnssDiffFromBaroAlt` can state. A receiver sends a larger number to mean "more than that".
     static let maxGnssMinusBaroFt: Double = 3_125
 
-    /// The target's altitude in both references, as far as they are known.
-    private var altitudes: (pressureFt: Int?, ellipsoidFt: Int?) {
-        guard onGround != true, (altAgeSec ?? 0) <= Self.maxAltitudeAgeSec,
-              let reported = FeedNumber.altitudeFt(alt) else { return (nil, nil) }
-        let diff = gnssMinusBaroFt.flatMap { d in
-            d != 0 && abs(d) <= Self.maxGnssMinusBaroFt ? Int(d) : nil
+    /// The altitude this message leaves the target with, given what was known before it.
+    ///
+    /// ⚠️ STRATUX SENDS ITS WHOLE RECORD WITH EVERY MESSAGE, and only `Last_alt` says whether `Alt` is new. In between,
+    /// `AltIsGNSS` goes false on any message that carries no altitude, and `Alt` is moved by the last known climb
+    /// rate once the position is over 2 s old. So a reading stands until `Last_alt` changes.
+    /// An unknown altitude is sent as `Alt` 0 with a fresh time.
+    ///
+    /// `previous` is nil for the first message on a connection. There is no telling what its `Alt` is then: a height the
+    /// flag no longer marks as GPS, or a guess. The next altitude settles it, half a second later for most aircraft.
+    func altitude(receivedAt: Date, after previous: StratuxAltitude?) -> StratuxAltitude {
+        // `AgeLastAlt` is worked out once a second, so just after a new altitude it still tells the age of the old one.
+        let at = receivedAt.addingTimeInterval(-max(0, altAgeSec ?? ageSec ?? 0))
+        if let lastAlt, var same = previous, same.stamp == lastAlt {
+            same.at = max(same.at, at)
+            return same
         }
-        return altIsGNSS == true ? (diff.map { reported - $0 }, reported) : (reported, diff.map { reported + $0 })
+        var new = StratuxAltitude(feet: nil, isEllipsoid: altIsGNSS == true, stamp: lastAlt, at: at)
+        let isKnown = previous != nil || (altIsGNSS == true && extrapolated != true)
+        // FLARM and OGN altitudes are above SEA LEVEL, or built on the receiver's cabin sensor: neither reference.
+        let isFromTheAircraft = source == nil || source == Self.source1090 || source == Self.sourceUAT
+        if onGround != true, isKnown, isFromTheAircraft, alt != 0 { new.feet = FeedNumber.altitudeFt(alt) }
+        return new
+    }
+    private static let source1090 = 1, sourceUAT = 2
+
+    /// A reading in both references, as far as they are known.
+    private func references(_ a: StratuxAltitude, now: Date) -> (pressureFt: Int?, ellipsoidFt: Int?) {
+        guard onGround != true, let ft = a.feet, now.timeIntervalSince(a.at) <= Self.maxAltitudeAgeSec else { return (nil, nil) }
+        // Measured at `Alt` 0 is a difference that was never sent, or a UAT message with no pressure altitude, whose
+        // "difference" is its whole GPS height. A difference of 0 is a real one.
+        let diff = gnssMinusBaroFt.flatMap { d in
+            guard abs(d) <= Self.maxGnssMinusBaroFt, let at = gnssDiffAltFt, at != 0,
+                  abs(at - Double(ft)) <= Self.maxGnssDiffAltGapFt else { return nil as Int? }
+            return Int(d)
+        }
+        return a.isEllipsoid ? (diff.map { ft - $0 }, ft) : (ft, diff.map { ft + $0 })
+    }
+
+    /// 1 is an address the aircraft made up for privacy, 3 a radar track number. A Stratux works out a
+    /// registration from the number all the same, and it belongs to someone else.
+    private var addressIsICAO: Bool { ![1, 3, 4, 5].contains(addressType ?? 0) }
+
+    /// 0 is also what a Stratux sends when it was told no climb rate, so a level target cannot be told from a silent one.
+    private var climbFpm: Double? {
+        guard onGround != true, speedValid == true, let v = verticalRateFpm, v != 0 else { return nil }
+        return FeedNumber.verticalRateFpm(v)
     }
 
     /// Four octal digits, or nothing: any other number is not a squawk.
@@ -80,35 +129,53 @@ struct StratuxTraffic: Decodable {
         return "\(["A", "B", "C", "D"][n / 8])\(n % 8)"
     }
 
+    /// 24-bit ICAO hex, lowercase (like adsb.lol)
+    var hex: String? { icaoAddr.flatMap { $0 == 0 ? nil : String(format: "%06x", $0) } }
+
     /// Map to Obelisk's `Aircraft`, or nil for a target with no usable identity. `receivedAt` is the
     /// device instant this message arrived — the freshness anchor (Stratux `Age` is the offset back to
     /// the last fix), mirroring the adsb.lol `fetchedAt − seen` model so the same prune works.
-    func aircraft(receivedAt: Date) -> Aircraft? {
-        guard let icaoAddr, icaoAddr != 0 else { return nil }
-        let hex = String(format: "%06x", icaoAddr)          // 24-bit ICAO hex, lowercase (like adsb.lol)
+    /// `altitude` is the reading `altitude(receivedAt:after:)` gave, which needs the messages before this one.
+    func aircraft(receivedAt: Date, altitude reading: StratuxAltitude) -> Aircraft? {
+        guard let hex else { return nil }
         let position = (positionValid ?? false) ? FeedNumber.coordinate(lat: lat, lon: lng) : nil
         let ground = onGround ?? false
         let age = max(0, ageSec ?? 0)
-        let height = altitudes
+        let height = references(reading, now: receivedAt)
+        let registration = addressIsICAO ? reg?.stx_trimmedNonEmpty : nil
+        var callsign = tail?.stx_trimmedNonEmpty
+        // `Tail` starts as the same worked-out registration, with its first letters replaced on some settings.
+        if !addressIsICAO, let c = callsign, let r = reg?.stx_trimmedNonEmpty, c.hasSuffix(String(r.dropFirst(2))) { callsign = nil }
         return Aircraft(
             hex: hex,
-            callsign: tail?.stx_trimmedNonEmpty,
-            registration: reg?.stx_trimmedNonEmpty,
+            callsign: callsign,
+            registration: registration,
             lat: position?.lat,
             lon: position?.lon,
             altBaroFt: height.pressureFt,
             altGeomFt: height.ellipsoidFt,
-            verticalRateFpm: ground ? nil : FeedNumber.verticalRateFpm(verticalRateFpm),
+            verticalRateFpm: climbFpm,
             category: categoryCode,
             onGround: ground,
             gsKt: (speedValid ?? true) ? FeedNumber.speedKt(speed) : nil,
             trackDeg: FeedNumber.trackDeg(track),
             squawk: squawkCode,
-            distanceNm: FeedNumber.distanceNm(distanceMeters.map { $0 / 1852.0 }),  // metres → nautical miles
+            // metres → nautical miles. 0 is what a Stratux sends for a target, or for itself, without a position.
+            distanceNm: distanceMeters == 0 ? nil : FeedNumber.distanceNm(distanceMeters.map { $0 / 1852.0 }),
             fetchedAt: receivedAt,
             seenSec: age,
-            seenPosSec: position == nil ? nil : age)
+            seenPosSec: position == nil ? nil : age,
+            altitudeAt: reading.at,
+            addressIsICAO: addressIsICAO)
     }
+}
+
+/// The last altitude a Stratux target really reported. One message cannot tell, so `StratuxService` keeps it.
+struct StratuxAltitude: Equatable, Sendable {
+    var feet: Int?              // nil when the target gave none that can be used
+    var isEllipsoid: Bool       // height above the WGS-84 ellipsoid, else pressure altitude
+    var stamp: String?          // `Last_alt`
+    var at: Date
 }
 
 /// Ownship GPS/AHRS from the Stratux `/getSituation` HTTP endpoint — a subset of `SituationData`.
@@ -121,10 +188,7 @@ struct StratuxSituation: Decodable {
     let groundSpeedKt: Double?  // GPSGroundSpeed — knots
     let trueCourse: Double?     // GPSTrueCourse — degrees true
     var altEllipsoidFt: Double? = nil   // GPSHeightAboveEllipsoid — feet; 0 when the receiver has none
-    var pressureAltFt: Double? = nil    // BaroPressureAltitude — feet
-    var baroSource: Int? = nil          // BaroSourceType — 0 none, 1…3 a sensor, 4 worked out from ADS-B traffic
-    var baroAt: String? = nil           // BaroLastMeasurementTime — on the receiver's own clock, not UTC
-    var fixAt: String? = nil            // GPSLastFixLocalTime — the same clock
+    var verticalAccuracyM: Double? = nil // GPSVerticalAccuracy — meters, 95%; 999999 when there is no fix
 
     enum CodingKeys: String, CodingKey {
         case lat = "GPSLatitude"
@@ -135,39 +199,14 @@ struct StratuxSituation: Decodable {
         case groundSpeedKt = "GPSGroundSpeed"
         case trueCourse = "GPSTrueCourse"
         case altEllipsoidFt = "GPSHeightAboveEllipsoid"
-        case pressureAltFt = "BaroPressureAltitude"
-        case baroSource = "BaroSourceType"
-        case baroAt = "BaroLastMeasurementTime"
-        case fixAt = "GPSLastFixLocalTime"
+        case verticalAccuracyM = "GPSVerticalAccuracy"
     }
 
-    /// The receiver's own pressure altitude, or nil when there is no saying it is this aircraft's, now.
-    ///
-    /// The sensor sits in the CABIN. In a pressurized aircraft it reads 8,000 ft at FL350, so a value the GPS
-    /// contradicts by more than weather can account for is dropped. A smaller gap cannot be told from weather.
-    var ownPressureAltFt: Double? {
-        guard baroSource != 0, let p = FeedNumber.within(pressureAltFt, FeedNumber.altitudeRangeFt),
-              let baro = Self.receiverSeconds(baroAt), let fix = Self.receiverSeconds(fixAt),
-              abs(fix - baro) <= Self.maxBaroAgeSec,
-              let msl = FeedNumber.within(altMSLft, FeedNumber.altitudeRangeFt),
-              abs(p - msl) <= Self.maxPressureMinusGPSFt else { return nil }
-        return p
-    }
-    static let maxBaroAgeSec: Double = 15               // what Stratux itself allows
-    static let maxPressureMinusGPSFt: Double = 2_000
-
-    /// Seconds on the receiver's clock, which starts at year 1 when it is switched on: "0001-01-01T00:41:30.5Z".
-    static func receiverSeconds(_ stamp: String?) -> Double? {
-        guard let stamp, stamp.hasSuffix("Z") else { return nil }
-        let halves = stamp.dropLast().split(separator: "T")
-        guard halves.count == 2 else { return nil }
-        let day = halves[0].split(separator: "-").compactMap { Int($0) }
-        let time = halves[1].split(separator: ":").compactMap { Double($0) }
-        var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
-        guard day.count == 3, time.count == 3,
-              let midnight = utc.date(from: DateComponents(year: day[0], month: day[1], day: day[2])) else { return nil }
-        return midnight.timeIntervalSinceReferenceDate + time[0] * 3600 + time[1] * 60 + time[2]
+    /// A Stratux works its ellipsoid height out from its sea-level height, so the two agree however wrong they are.
+    /// Only the accuracy tells: the limit AGL refuses at.
+    private var hasGoodAltitude: Bool {
+        guard let acc = verticalAccuracyM else { return false }
+        return acc > 0 && acc <= TerrainElevation.maxVerticalAccuracyM
     }
 
     /// Normalized ownship GPS for the UI. A (0, 0) latitude/longitude (Stratux's "no fix" sentinel) is
@@ -190,8 +229,7 @@ struct StratuxSituation: Decodable {
                           altMSLft: FeedNumber.within(altMSLft, FeedNumber.altitudeRangeFt),
                           groundSpeedKt: FeedNumber.speedKt(groundSpeedKt),
                           trackDeg: FeedNumber.trackDeg(trueCourse),
-                          altEllipsoidFt: OwnAltitudes.checkedEllipsoidFt(altEllipsoidFt == 0 ? nil : altEllipsoidFt, mslFt: altMSLft),
-                          altPressureFt: ownPressureAltFt)
+                          altEllipsoidFt: OwnAltitudes.checkedEllipsoidFt(altEllipsoidFt == 0 || !hasGoodAltitude ? nil : altEllipsoidFt, mslFt: altMSLft))
     }
 }
 
@@ -203,9 +241,8 @@ struct StratuxGPS: Equatable, Sendable {
     var altMSLft: Double?
     var groundSpeedKt: Double?
     var trackDeg: Double?          // GPS true course/track (° true), when the receiver reports one
-    /// The two references traffic altitudes come in. See `TrafficAltitude`.
+    /// What traffic is compared with. See `TrafficAltitude`.
     var altEllipsoidFt: Double? = nil
-    var altPressureFt: Double? = nil
 
     /// True once the receiver has a usable position fix.
     var hasFix: Bool { fixQuality > 0 && coordinate != nil }

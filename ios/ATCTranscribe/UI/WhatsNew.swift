@@ -36,6 +36,22 @@ enum WhatsNew {
     /// need not be contiguous" is for.
     static let releaseNotes: [ReleaseNote] = [
         ReleaseNote(
+            build: 123, version: "1.0.2", headline: "See who that traffic is, and how high",
+            highlights: [
+                WhatsNewHighlight(
+                    icon: "airplane",
+                    title: "Tap an aircraft for its details",
+                    detail: "Tap any aircraft on the map for what it is broadcasting: registration, altitude, climb, speed, squawk and more, and its type when you use online traffic. U.S. aircraft have a link to their FAA record."),
+                WhatsNewHighlight(
+                    icon: "arrow.up.arrow.down",
+                    title: "How far above or below you",
+                    detail: "Settings \u{203A} Traffic & connections can show a small number beside each aircraft, in hundreds of feet: +5 is 500 ft above you, -70 is 7,000 ft below. It is off until you turn it on. An aircraft whose altitude cannot be compared with yours has no number, so keep looking outside."),
+                WhatsNewHighlight(
+                    icon: "checkmark.circle",
+                    title: "A download that never finished",
+                    detail: "The flight plan bar could say \u{201C}AI context downloading\u{201D} for as long as a plan was filed. Nothing was downloading. The message is gone."),
+            ]),
+        ReleaseNote(
             build: 122, version: "1.0.1", headline: "A new map engine, and the map turns again",
             highlights: [
                 WhatsNewHighlight(

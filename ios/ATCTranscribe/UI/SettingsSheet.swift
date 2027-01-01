@@ -351,7 +351,7 @@ struct SettingsSheet: View {
                     Text("Show traffic altitude relative to you").font(.dsLabel).foregroundStyle(p.text)
                 }
                 .accessibilityIdentifier("traffic-altitude-toggle")
-                Text("Puts a small number beside each aircraft on the map, in hundreds of feet: +5 is 500 ft above you, -70 is 7,000 ft below you, 0 is your altitude. Works with online and Stratux traffic. An aircraft has no number when it is on the ground, when it sends no altitude that can be compared with yours, or when your own GPS altitude is missing or poor. For awareness only: it does not show every aircraft and it is not a collision warning.")
+                Text("Puts a small number beside each aircraft on the map, in hundreds of feet: +5 is 500 ft above you, -70 is 7,000 ft below you, 0 is your altitude. Works with online and Stratux traffic. An aircraft has no number when it is on the ground, when it sends no altitude that can be compared with yours, when that altitude is more than 15 seconds old, or when your own GPS altitude is missing or poor. For awareness only: it does not show every aircraft and it is not a collision warning.")
                     .font(.dsLabelS).foregroundStyle(p.textDim)
             }
         }

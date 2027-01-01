@@ -117,4 +117,20 @@ final class StratuxTests: XCTestCase {
         XCTAssertEqual(s.count, 1)         // one full pair
         XCTAssertEqual(c, 0x99)            // trailing byte carried to the next block
     }
+
+    /// A target without a position is sent with `Distance` 0. As the nearest, sixty of them would push real traffic off the map.
+    func testAnAircraftWithoutAPositionNeverTakesThePlaceOfOneNearYou() throws {
+        func heard(_ id: Int, _ fields: String) throws -> Aircraft {
+            try XCTUnwrap(JSONDecoder().decode(StratuxTraffic.self, from: Data("{\"Icao_addr\": \(id), \(fields)}".utf8)).aircraft(receivedAt: Date()))
+        }
+        let silent = try (1...60).map { try heard($0, "\"Distance\": 0, \"Position_valid\": false") }
+        XCTAssertNil(silent[0].distanceNm)
+        let far = try heard(100, "\"Distance\": 37040, \"Position_valid\": true, \"Lat\": 42, \"Lng\": -71")
+        let near = try heard(101, "\"Distance\": 3704, \"Position_valid\": true, \"Lat\": 42, \"Lng\": -71")
+        let noFix = try heard(102, "\"Distance\": 0, \"Position_valid\": true, \"Lat\": 42, \"Lng\": -71")
+        let shown = StratuxService.nearest(silent + [noFix, far, near], max: 60)
+        XCTAssertEqual(shown.count, 60)
+        XCTAssertEqual(shown.prefix(3).map(\.hex), [near.hex, far.hex, noFix.hex])
+        XCTAssertEqual(StratuxService.nearest(shown.reversed(), max: 60).map(\.hex), shown.map(\.hex), "the same choice every time")
+    }
 }

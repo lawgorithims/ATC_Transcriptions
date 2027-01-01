@@ -19,6 +19,8 @@ struct MapObjectView: View {
     var onClose: () -> Void = {}       // dismiss the panel/sheet after an action
 
     @State private var picked: IdentifiedObject?
+    @State private var lastContact: Aircraft?      // the tapped aircraft as last received: see `trafficContact`
+    @State private var tick = 0
     @State private var confirmDirect: IdentifiedObject?
     @State private var plate: AirportProcedure?    // the FAA plate being viewed full-screen
     @State private var climateTarget: ClimateTarget?
@@ -89,6 +91,11 @@ struct MapObjectView: View {
     var body: some View {
         Group {
             if let obj = object { detail(obj) } else { chooser }
+        }
+        .onChange(of: model.aircraft, initial: true) { keepLastContact() }
+        .onChange(of: object?.id) { keepLastContact() }
+        .task(id: object?.id) {
+            while object?.kind == .traffic, (try? await Task.sleep(for: .seconds(5))) != nil { tick += 1 }
         }
         .navigationTitle(object.map(title) ?? "What's here?")
         .navigationBarTitleDisplayMode(.inline)
@@ -963,29 +970,7 @@ struct MapObjectView: View {
                     }
                 }
             case .traffic:
-                let contact = trafficContact(o)
-                let at = contact?.aircraft.coordinate ?? o.coord
-                if let contact {
-                    // A contact that dropped out keeps what it last sent. It is not measured against you: both have moved.
-                    ForEach(TrafficDetails.rows(for: contact.aircraft, own: contact.isLive ? model.ownAltitudes : OwnAltitudes())) { row in
-                        KV(row.label, row.value)
-                    }
-                }
-                KV("Position", coordText(at))
-                if contact?.isLive == true {
-                    bearingRow(at)
-                } else {
-                    Text("This aircraft is no longer being received. These are the last values it sent.")
-                        .font(.dsLabelS).foregroundStyle(p.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let url = TrafficDetails.faaRegistryURL(contact?.aircraft.registration) {
-                    Link(destination: url) {
-                        Label("Owner, year and serial at faa.gov", systemImage: "arrow.up.forward.square")
-                            .font(.callout)
-                    }
-                    .accessibilityIdentifier("traffic-registry-link")
-                }
+                trafficRows(o, tick: tick)
             case .hazard:
                 if let ev = o.hazard {
                     KV("Category", ev.category.label)
@@ -1263,13 +1248,50 @@ struct MapObjectView: View {
 
     private static let relative = RelativeDateTimeFormatter()
 
-    /// The tapped aircraft as it is now, so an open card keeps up with it; else as it was when tapped.
-    /// Matched by ICAO address. A callsign can change in flight, and two aircraft can lack one.
-    private func trafficContact(_ o: IdentifiedObject) -> (aircraft: Aircraft, isLive: Bool)? {
-        if let now = model.aircraft.first(where: { ac in o.traffic.map { $0.hex == ac.hex } ?? (ac.label == o.ident) }) {
-            return (now, true)
+    /// `tick` only makes the card draw again: with no feed and no GPS nothing else would let the ages on it grow.
+    @ViewBuilder private func trafficRows(_ o: IdentifiedObject, tick: Int) -> some View {
+        let contact = trafficContact(o)
+        // Never the place it was tapped at: the aircraft has left there, and can be heard without a position.
+        let at = contact == nil ? o.coord : contact?.aircraft.coordinate
+        if let contact {
+            // A contact that dropped out keeps what it last sent. It is not measured against you: both have moved.
+            ForEach(TrafficDetails.rows(for: contact.aircraft, own: contact.isLive ? model.ownAltitudes : OwnAltitudes(),
+                                        now: model.trafficClock)) { row in
+                KV(row.label, row.value)
+            }
         }
+        KV("Position", at.map(coordText) ?? "Not known")
+        if contact?.isLive == true {
+            if let at { bearingRow(at) }
+        } else if contact.map({ TrafficDetails.isGone($0.aircraft, now: model.trafficClock) }) ?? true {
+            Text("Not in the current traffic data. These are the last values received.")
+                .font(.dsLabelS).foregroundStyle(model.palette.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let url = TrafficDetails.faaRegistryURL(contact?.aircraft.registration) {
+            Link(destination: url) {
+                Label("Owner, year and serial at faa.gov", systemImage: "arrow.up.forward.square")
+                    .font(.callout)
+            }
+            .accessibilityIdentifier("traffic-registry-link")
+        }
+    }
+
+    /// The tapped aircraft as it is now, so an open card keeps up with it; else as it was last received.
+    private func trafficContact(_ o: IdentifiedObject) -> (aircraft: Aircraft, isLive: Bool)? {
+        if let now = model.aircraft.first(where: { isTapped($0, o) }) { return (now, true) }
+        if let last = lastContact, isTapped(last, o) { return (last, false) }
         return o.traffic.map { ($0, false) }
+    }
+
+    /// Matched by ICAO address. A callsign can change in flight, and two aircraft can lack one.
+    private func isTapped(_ ac: Aircraft, _ o: IdentifiedObject) -> Bool {
+        o.traffic.map { $0.hex == ac.hex } ?? (ac.label == o.ident)
+    }
+
+    private func keepLastContact() {
+        guard let o = object, o.kind == .traffic, let now = model.aircraft.first(where: { isTapped($0, o) }) else { return }
+        lastContact = now
     }
 
     /// Bearing + distance FROM ownship TO the object — omitted when there's no position, and named for

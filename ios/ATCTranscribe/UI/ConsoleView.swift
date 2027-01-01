@@ -1872,7 +1872,8 @@ struct FlightPlanBar: View {
             if model.flightPlan?.isStale == true {
                 Label("Update plan", systemImage: "exclamationmark.triangle.fill")
                     .font(.dsLabelSBold).foregroundStyle(p.warn)
-            } else if model.flightPlan != nil, !contextReady {
+            } else if Features.transcription, model.flightPlan != nil, !contextReady {
+                // Only a transcription build downloads this model; elsewhere the label could never clear.
                 Label("AI context downloading", systemImage: "arrow.down.circle")
                     .font(.dsLabelS).foregroundStyle(p.textDim)
             }

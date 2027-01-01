@@ -72,7 +72,7 @@ final class TrafficDetailsTests: XCTestCase {
     }
 
     func testAStratuxContactCarriesItsSquawkCategoryAndClimb() throws {
-        let json = "{\"Icao_addr\": 10547612, \"Reg\": \"N172SP\", \"Alt\": 4500, \"Vvel\": 700, \"Squawk\": 363, \"Emitter_category\": 9}"
+        let json = "{\"Icao_addr\": 10547612, \"Reg\": \"N172SP\", \"Alt\": 4500, \"Vvel\": 700, \"Speed_valid\": true, \"Squawk\": 363, \"Emitter_category\": 9}"
         let ac = try XCTUnwrap(JSONDecoder().decode(StratuxTraffic.self, from: Data(json.utf8)).aircraft(receivedAt: now))
         let r = rows(ac)
         XCTAssertEqual(r["Registration"], "N172SP")
@@ -89,6 +89,40 @@ final class TrafficDetailsTests: XCTestCase {
             XCTAssertNil(ac.squawk, "\(squawk)")
             XCTAssertNil(ac.category, "\(category)")
         }
+    }
+
+    private func stratux(_ fields: String) throws -> Aircraft {
+        try XCTUnwrap(JSONDecoder().decode(StratuxTraffic.self, from: Data("{\"Icao_addr\": 10547612, \(fields)}".utf8)).aircraft(receivedAt: now))
+    }
+
+    /// 0 is what a Stratux sends before it is told a climb rate. "Level" would be a statement the aircraft never made.
+    func testAClimbRateThatWasNeverSentIsNotCalledLevel() throws {
+        XCTAssertNil(rows(try stratux("\"Alt\": 4500, \"Vvel\": 0, \"Speed_valid\": true"))["Vertical speed"])
+        XCTAssertNil(rows(try stratux("\"Alt\": 4500, \"Vvel\": 700, \"Speed_valid\": false"))["Vertical speed"])
+        XCTAssertEqual(rows(try internet("\"alt_baro\": 4500, \"baro_rate\": 0"))["Vertical speed"], "Level")
+    }
+
+    /// The registration a Stratux works out from a made-up address is some other aircraft's.
+    func testATemporaryAddressNamesNoAircraft() throws {
+        for type in [1, 3, 4, 5] {
+            for tail in ["N172SP", "ut72SP"] {
+                let ac = try stratux("\"Reg\": \"N172SP\", \"Tail\": \"\(tail)\", \"Addr_type\": \(type)")
+                XCTAssertNil(ac.label)
+                XCTAssertNil(rows(ac)["ICAO address"])
+                XCTAssertNil(TrafficDetails.faaRegistryURL(ac.registration))
+            }
+        }
+        XCTAssertEqual(try stratux("\"Reg\": \"N172SP\", \"Tail\": \"VFR\", \"Addr_type\": 1").callsign, "VFR")
+        for type in [0, 2, 6] { XCTAssertEqual(try stratux("\"Reg\": \"N172SP\", \"Addr_type\": \(type)").registration, "N172SP") }
+        let json = "{\"now\": 1782650000000, \"ac\": [{\"hex\": \"~2b3c4d\", \"seen\": 1}]}"
+        XCTAssertNil(rows(try XCTUnwrap(Aircraft.decode(Data(json.utf8), fetchedAt: now).aircraft.first))["ICAO address"])
+    }
+
+    /// The online feed empties its list for a few seconds each time it re-centers on you.
+    func testAShortGapIsNotCalledGone() throws {
+        let ac = try internet("\"seen\": 4.0, \"seen_pos\": 4.0")
+        XCTAssertFalse(TrafficDetails.isGone(ac, now: now.addingTimeInterval(10)))
+        XCTAssertTrue(TrafficDetails.isGone(ac, now: now.addingTimeInterval(27)))
     }
 
     // MARK: type names
