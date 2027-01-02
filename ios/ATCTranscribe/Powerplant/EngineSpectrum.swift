@@ -61,7 +61,7 @@ final class EngineSpectrum {
     /// numpy `np.hanning`: symmetric, N-1 denominator (vDSP's Hann is the periodic one).
     private static func makeSymmetricHann(_ n: Int) -> [Float] {
         precondition(n > 1)
-        var w = [Float](repeating: 0, count: n)
+        var w = [Float](repeating: 0, count: n)  // p10: alloc-ok once, for init
         for i in 0..<n { w[i] = Float(0.5 - 0.5 * cos(2 * Double.pi * Double(i) / Double(n - 1))) }
         return w
     }

@@ -64,7 +64,7 @@ struct RouteMapSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom) { legend(p) }
-            .safeAreaInset(edge: .bottom, spacing: 0) { ConvectiveAlertStrip() }   // this map covers the one on the console
+            .safeAreaInset(edge: .bottom, spacing: 0) { PageWarnings() }           // this map covers those on the main screen
             .navigationTitle("Route map")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -78,8 +78,8 @@ struct RouteMapSheet: View {
                 }
                 ToolbarItem(placement: .primaryAction) { layersMenu }
             }
-            .sheet(isPresented: $showRouteInfo) { routeInfoSheet }
-            .sheet(isPresented: $showUnmappedTFRs) { unmappedTFRSheet }
+            .sheet(isPresented: $showRouteInfo) { routeInfoSheet.showsEngineBanner().environmentObject(model) }
+            .sheet(isPresented: $showUnmappedTFRs) { unmappedTFRSheet.showsEngineBanner().environmentObject(model) }
             .sheet(isPresented: $showSearch) {
                 MapSearchSheet(onPick: pickSearchResult, initialQuery: searchSeed).environmentObject(model)
             }

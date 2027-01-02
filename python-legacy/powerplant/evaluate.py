@@ -2,9 +2,9 @@
 
     python3 python-legacy/powerplant/evaluate.py
 
-For each engine configuration: learn a baseline from 40 healthy 2 s windows (different seeds and
-+/-15 RPM jitter), then score healthy and faulty windows and report RPM error, HOR_dB, floor_dB and
-their z-scores against the baseline.
+For each engine configuration: 40 healthy 2 s windows (different seeds and +/-15 RPM jitter), then
+healthy and faulty ones, with their RPM error, HOR_dB, floor_dB and how many standard deviations
+of the healthy ones both are away.
 """
 
 import copy
@@ -13,7 +13,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from detector import Baseline, Powerplant, analyze_window  # noqa: E402
+import numpy as np  # noqa: E402
+
+from detector import Powerplant, analyze_window  # noqa: E402
 from synth import EngineSpec, synthesize  # noqa: E402
 
 CONFIGS = {
@@ -45,29 +47,31 @@ def faults(spec: EngineSpec):
             "10% weak": weak(0.10), "5% random misfire": intermittent}
 
 
-def build_baseline(spec: EngineSpec, pp: Powerplant) -> Baseline:
-    base = Baseline()
+def healthy_windows(spec: EngineSpec, pp: Powerplant) -> np.ndarray:
+    """HOR_dB and floor_dB of 40 windows."""
+    out = []
     for i in range(40):
         s = copy.deepcopy(spec)
         s.seed = 1000 + i
         s.rpm0 = spec.rpm0 + ((i * 7) % 31 - 15)
-        base.learn(analyze_window(synthesize(s), pp))
-    return base
+        r = analyze_window(synthesize(s), pp)
+        out.append((r.hor_db, r.floor_db))
+    return np.array(out)
 
 
 def main():
     for name, (spec, pp) in CONFIGS.items():
-        base = build_baseline(spec, pp)
+        healthy = healthy_windows(spec, pp)
+        usual, spread = healthy.mean(0), np.maximum(healthy.std(0, ddof=1), 0.75)
         print(f"\n== {name}")
         print(f"{'case':<20}{'rpm err':>9}{'conf':>7}{'HOR dB':>9}{'floor dB':>10}{'z HOR':>8}{'z floor':>9}")
         for case, s in faults(spec).items():
             s = copy.deepcopy(s)
             s.seed = 777
             r = analyze_window(synthesize(s), pp)
-            z = base.score(r) or (float("nan"), float("nan"))
+            z = (np.array([r.hor_db, r.floor_db]) - usual) / spread
             print(f"{case:<20}{r.rpm - s.rpm0:>9.1f}{r.confidence:>7.2f}{r.hor_db:>9.1f}"
                   f"{r.floor_db:>10.1f}{z[0]:>8.1f}{z[1]:>9.1f}")
-
 
 
 def rpm_sensitivity():

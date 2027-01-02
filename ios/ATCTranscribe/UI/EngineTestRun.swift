@@ -13,7 +13,10 @@ enum EngineTestRun: String, CaseIterable, Identifiable {
     case thirdPlace = "4 mag check, third place"
     case engineOff = "5 engine off"
 
-    static let atTheAirplane: [EngineTestRun] = [.steady, .usualPlace, .secondPlace, .thirdPlace, .engineOff]
+    /// A diesel has no mags to check.
+    static func atTheAirplane(_ s: PowerplantSpec) -> [EngineTestRun] {
+        [.steady] + (s.hasMags ? [.usualPlace, .secondPlace, .thirdPlace] : []) + [.engineOff]
+    }
 
     var id: String { rawValue }
     var isMagCheck: Bool { self == .usualPlace || self == .secondPlace || self == .thirdPlace }
@@ -59,7 +62,7 @@ enum EngineTestRun: String, CaseIterable, Identifiable {
                     "\(low), 20 seconds.",
                     "\(medium), 20 seconds.",
                     "\(high), 20 seconds.",
-                    "Run-up RPM, switch on BOTH, 1 minute. Touch nothing.",
+                    "Run-up RPM, \(s.hasMags ? "switch on BOTH, " : "")1 minute. Touch nothing.",
                     "100 RPM less, 15 seconds. Then run-up RPM again, 15 seconds.",
                     "\(low). Tap Done."]
         case .usualPlace: return magCheck("Leave the device where it is.", ["LEFT", "RIGHT"], s)
@@ -116,18 +119,20 @@ enum EngineTestRun: String, CaseIterable, Identifiable {
             + (s.ignition == .magnetos ? "" : ". Ignition: \(s.ignition.rawValue)")
     }
 
-    static let safety = [
-        "This does not replace your run-up. Do the normal one first, by checklist and tach. If it finds something, stop here.",
-        "Open each run in the list and read it now, so that nobody has to read with the engine running. Then tap Not now.",
-        "Take a second person if you can: one holds the airplane, one taps.",
-        "Run-up area, nose into the wind, nobody behind. Hold the brakes and look outside at every step.",
-        "The device must not slide. Never loose on the glareshield.",
-        "Only a few seconds on one mag. One minute at low RPM on BOTH between runs. Watch oil temperature and CHT.",
-        "Do not turn the key past the last mag to OFF. If it happens: throttle to idle first, then follow your POH.",
-        "Radio, traffic and people come first. Stop the test whenever you need to.",
-        "Notes come after shutdown. A phone in a mount that films tach and key helps more than any note.",
-        "On the ground only.",
-    ]
+    /// A diesel has no mags, so nothing is said about them.
+    static func safety(hasMags: Bool) -> [String] {
+        ["This does not replace your run-up. Do the normal one first, by checklist and \(hasMags ? "tach" : "gauges"). If it finds something, stop here.",
+         "Open each run in the list and read it now, so that nobody has to read with the engine running. Then tap Not now.",
+         "Take a second person if you can: one holds the airplane, one taps.",
+         "Run-up area, nose into the wind, nobody behind. Hold the brakes and look outside at every step.",
+         "The device must not slide. Never loose on the glareshield."]
+            + (hasMags ? ["Only a few seconds on one mag. One minute at low RPM on BOTH between runs. Watch oil temperature and CHT.",
+                          "Do not turn the key past the last mag to OFF. If it happens: throttle to idle first, then follow your POH."]
+                : ["Watch the temperatures of the engine and its gearbox."])
+            + ["Radio, traffic and people come first. Stop the test whenever you need to.",
+               "Notes come after shutdown. A phone in a mount that films the \(hasMags ? "tach and the key" : "gauges") helps more than any note.",
+               "On the ground only."]
+    }
 
     // MARK: is it done?
 
@@ -192,13 +197,13 @@ struct EngineReadyCheck: Equatable {
     var problems: [String] {
         var p: [String] = [], i = power
         i.runUpOpen = true
-        if microphone == .undetermined { p.append("Obelisk may not use the microphone yet.") }
-        if microphone == .denied { p.append("Obelisk may not use the microphone. Turn it on in this device's Settings app.") }
+        if microphone == .undetermined { p.append("Obelisk is not allowed to use the microphone yet.") }
+        if microphone == .denied { p.append("Obelisk is not allowed to use the microphone. You can allow it in this device's Settings app.") }
         if ListenerPowerPolicy.decide(i) != .listen { p.append("The device is too hot to record. Put it in the shade.") }       // nothing else stops a run
         if let freeBytes, freeBytes < 2 * EngineRecorder.minFreeBytes { p.append("Less than 1 GB is free. Make room for the recordings.") }
         return p
     }
 
     /// Shown while there is no problem.
-    var line: String { "Ready: the microphone is allowed" + (freeBytes.map { ", and \($0 / 1_000_000_000) GB are free." } ?? ".") }
+    var line: String { "Ready: the microphone is allowed" + (freeBytes.map { ", with \($0 / 1_000_000_000) GB free." } ?? ".") }
 }

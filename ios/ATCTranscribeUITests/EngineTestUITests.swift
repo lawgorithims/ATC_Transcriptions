@@ -141,12 +141,12 @@ final class EngineTestUITests: XCTestCase {
     private static let planBar = ["-atc.bar.plan", "YES"]
 
     /// The saved aircraft come as launch arguments, so nothing that is already on the simulator is changed or read. Nothing is filed:
-    /// what an earlier test filed would be the first choice.
+    /// what an earlier test filed would be the first choice. And nobody listens in flight, or the aircraft page would ask for the microphone.
     private func launch(_ aircraft: [[String: Any]], _ arguments: [String]) -> XCUIApplication {
         let app = XCUIApplication()
         let list = aircraft.enumerated().map { i, a in a.merging(["id": "00000000-0000-0000-0000-00000000000\(i + 1)"]) { $1 } }
         let data = (try? JSONSerialization.data(withJSONObject: list)) ?? Data()
-        app.launchArguments += ["-atc.onboardingDismissed", "YES", "--reset-widgets", "-atc.flightPlan", "",
+        app.launchArguments += ["-atc.onboardingDismissed", "YES", "--reset-widgets", "-atc.flightPlan", "", "-atc.engineListener.flight", "off",
                                 "-atc.aircraftProfiles", "<" + data.map { String(format: "%02x", $0) }.joined() + ">"] + arguments
         app.resetAuthorizationStatus(for: .microphone)
         app.launch()

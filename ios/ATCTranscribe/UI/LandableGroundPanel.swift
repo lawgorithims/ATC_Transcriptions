@@ -76,7 +76,7 @@ struct LandableGroundPanelView: View {
         }
         .task(id: readiness) { await search() }
         .sheet(item: $rehearsal) { r in
-            LZGlidePlanSheet(plan: r.plan, rank: r.rank).environmentObject(model)
+            LZGlidePlanSheet(plan: r.plan, rank: r.rank).showsEngineBanner().environmentObject(model)
         }
     }
 

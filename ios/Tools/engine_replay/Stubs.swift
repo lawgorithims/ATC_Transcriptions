@@ -21,5 +21,10 @@ final class SystemDeviceConditions: DeviceConditions {
     func keepScreenOn(_ on: Bool) {}
 }
 
+/// A replay makes no sound.
+enum EngineSignal {
+    static func play(_ moment: EngineMoment, _ engine: PowerplantSpec) {}
+}
+
 /// `Features` names what the app sells. Nothing here asks.
 enum Capability { case transcription }

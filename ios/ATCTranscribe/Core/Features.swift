@@ -69,19 +69,6 @@ enum Features {
     static let engineListener = false
     #endif
 
-    /// Whether a build with the engine listener also listens in flight: learns how this engine normally
-    /// sounds and shows an advisory when it differs. Off means nothing is learned, judged or alerted,
-    /// whatever screen is open, and no screen offers it.
-    ///
-    /// Off because it is not good enough yet. In simulated flights (2026-12-29) it raised a false alert
-    /// on 33% to 92% of an airplane's first flights, depending on the cabin, and missed most dead
-    /// cylinders. The code and its tests stay. Turn it on once it has been tuned on real recordings.
-    ///
-    /// A plain constant, not a compilation condition: it adds no Info.plist key, so there is nothing
-    /// for it to disagree with. When it changes, change the microphone purpose string in `project.yml`
-    /// to match what the build does.
-    static let engineInFlightListening = false
-
     /// Whether the pilot can also record what the engine listener hears, with a log of what it made of it
     /// (`EngineRecording`), and has the test runs (`EngineTestView`). For a TestFlight build
     /// (`ios/engine-test.yml`) and not for the App Store: the recordings are there to set the listener's limits on
@@ -94,6 +81,17 @@ enum Features {
     #else
     static let engineRecorder = false
     #endif
+
+    /// Whether a build with the engine listener also listens in flight (`EngineFlightMonitor`): it compares the engine with
+    /// itself earlier in the same flight and says when it differs. The pilot switches it on; until then it does nothing.
+    ///
+    /// Only in a test build, because its limits come from simulated flights and no real engine has been heard yet. What such a
+    /// build keeps of each flight (`EngineFlightLog`) is there to find out how often it is wrong on real ones. Only then may
+    /// it go to the App Store.
+    ///
+    /// When this changes, change the microphone purpose string of that build: it has to say when the app listens.
+    /// `TranscriptionGateTests` asserts that they agree.
+    static let engineInFlightListening = engineRecorder
 
     /// Whether any compiled-in feature may open the microphone. The Info.plist must declare
     /// `NSMicrophoneUsageDescription` exactly when this is true.

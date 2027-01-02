@@ -98,10 +98,10 @@ struct ConsoleView: View {
                 .environmentObject(account)
         }
         .sheet(isPresented: $model.showWhatsNew) {
-            WhatsNewSheet().environmentObject(model)
+            WhatsNewSheet().showsEngineBanner().environmentObject(model)
         }
         .sheet(isPresented: $model.showMicCalibration) {
-            MicCalibrationSheet().environmentObject(model)
+            MicCalibrationSheet().showsEngineBanner().environmentObject(model)
         }
         .sheet(isPresented: $model.showDemoClimate) {          // --demo-climate: synthetic Airport Climate card
             AirportClimateView(palette: model.palette, theme: model.theme, ident: "KDEN",
@@ -122,7 +122,7 @@ struct ConsoleView: View {
             RouteMapSheet().environmentObject(model)
         }
         .sheet(isPresented: $model.showDownloads) {
-            NavigationStack { DownloadsView(bag: model.plateBag).environmentObject(model) }
+            NavigationStack { DownloadsView(bag: model.plateBag) }.showsEngineBanner().environmentObject(model)
         }
         .sheet(isPresented: $model.showMapSearch) {
             MapSearchSheet(onPick: {
@@ -159,7 +159,7 @@ struct ConsoleView: View {
         // the map: over a LIVE recording the X keeps recording (nothing pending is left behind then),
         // and over a stopped one "Close and keep for later" holds the flight and says REC opens it again.
         .sheet(item: $model.pendingLoggedFlight) { flight in   // recording stopped → save-to-logbook prompt
-            SaveFlightSheet(flight: flight, live: model.flightRecorder.isRecording).environmentObject(model)
+            SaveFlightSheet(flight: flight, live: model.flightRecorder.isRecording).showsEngineBanner().environmentObject(model)
                 .interactiveDismissDisabled()
         }
         // The pulsing search highlight lives only while ITS object card is the active probe. When that card
@@ -1519,7 +1519,7 @@ struct FlightPlanBar: View {
         .onChange(of: altitudeFocused) { _, focused in if !focused { commitAltitude() } }
         .onChange(of: alternateFocused) { _, focused in if !focused { commitAlternate() } }
         .task(id: model.flightPlan) { fplURL = await model.writeFPLFile() }
-        .sheet(item: $editingAircraft) { AircraftSheet(profile: $0).environmentObject(model) }
+        .sheet(item: $editingAircraft) { AircraftSheet(profile: $0).showsEngineBanner().environmentObject(model) }
         .fullScreenCover(item: $checkingMags) { MagCheckSheet(aircraft: $0).environmentObject(model) }
         .fullScreenCover(isPresented: $showEngineTest) { EngineTestSheet().environmentObject(model) }
         // The hangar supplies no chrome of its own (Settings pushes it), so the stack + Done are here.
@@ -1650,7 +1650,7 @@ struct FlightPlanBar: View {
 
     @ViewBuilder
     private var engineEntries: some View {
-        if let a = model.selectedAircraft, a.canListenToEngine {
+        if let a = model.selectedAircraft, a.canListenToEngine, a.powerplant?.hasMags == true, !model.isMovingFast {        // never in the air
             Button { checkingMags = a } label: { Label("Mag check (beta), \(a.callsign)…", systemImage: "waveform") }
                 .accessibilityIdentifier("aircraft-magcheck")
         }
@@ -1869,7 +1869,7 @@ struct FlightPlanBar: View {
             .buttonStyle(.plain)
             .disabled(model.routeGlideExposure == nil)
             .accessibilityIdentifier("plan-glide-exposure")
-            .popover(isPresented: $showGlideGaps) { RouteGlideGapView().environmentObject(model) }
+            .popover(isPresented: $showGlideGaps) { RouteGlideGapView().showsEngineBanner(isShown: hSize == .compact).environmentObject(model) }
             // The pre-flight briefing; its value is the pilot's own turn-back number, or "–" when
             // there is none (and the briefing then says land ahead).
             Button { showBriefing = true } label: {
@@ -1884,6 +1884,7 @@ struct FlightPlanBar: View {
                     // A sheet cannot present while the popover is still on screen.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { editingAircraft = a }
                 })
+                .showsEngineBanner(isShown: hSize == .compact)
                 .environmentObject(model)
                 .environmentObject(metars)
             }

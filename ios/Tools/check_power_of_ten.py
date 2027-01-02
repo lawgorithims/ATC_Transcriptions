@@ -7,8 +7,10 @@ of a Swift target, so the mechanical rules are checked here instead:
 
   rule 1  no direct recursion (a function calling itself by name, with or without `self.`)
   rule 3  no allocating calls (.append / .insert / .map / .compactMap / .flatMap / .filter / .sorted /
-          .reduce / .joined / Array( / string interpolation, except in a check's message) unless the
-          line carries `// p10: alloc-ok <why>`
+          .reduce / .joined / .split / .reserveCapacity / .replaceSubrange / Array( / Set( / Dictionary( / String( / Data( /
+          [Type](something) / string interpolation, except in a check's message) unless the line carries
+          `// p10: alloc-ok <why>`. [Type](repeating: ...) may stand in an init and as the value of a property: that is
+          where the buffers are made
   rule 4  function bodies <= 60 lines
   rule 5  reported: checks (assert / precondition / guard) per function; average must be >= 2 over
           functions longer than 5 lines
@@ -26,10 +28,13 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent / "ATCTranscribe" / "Powerplant"
 MAX_BODY = 60
-FUNC_RE = re.compile(r"^\s*(?:@\w+\s+)*(?:(?:private|fileprivate|internal|public|static|final|override|mutating|class)\s+)*"
-                     r"(func\s+(\w+)|init\??)\b")
-ALLOC_RE = re.compile(r"\.append\(|\.insert\(|\.(?:compactMap|flatMap|map|filter|sorted)\s*[{(]|\.reduce\(|\.joined\(|\bArray\(")
+FUNC_RE = re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:[a-z]+(?:\(\w+\))?\s+)*(func\s+(\w+)|init\??)\s*[(<]")
+ALLOC_RE = re.compile(r"\.(?:compactMap|flatMap|map|filter|sorted)\s*[{(]|\.(?:append|insert|reduce|joined|split|reserveCapacity|replaceSubrange)\("
+                      r"|\b(?:Array|ContiguousArray|Set|Dictionary|String|Data)(?:<[^>()]*>)?\((?!\))"
+                      r"|\[+[A-Z][\w.: \[\]?]*\]\((?!\)|repeating:)")
+FILL_RE = re.compile(r"\]\(repeating:")
 TEXT_RE = re.compile(r"\\\(")          # "\(value)": builds a String
+MESSAGE_RE = re.compile(r"\b(assert|precondition)\b")
 CHECK_RE = re.compile(r"\b(assert|precondition|guard)\b")
 BANNED = [(re.compile(r"^\s*#if\b"), "rule 8: #if"), (re.compile(r"@escaping"), "rule 9: @escaping"),
           (re.compile(r"Unsafe\w*Pointer<\s*Unsafe"), "rule 9: pointer to pointer"),
@@ -75,9 +80,12 @@ def check_file(path: pathlib.Path, errors: list, stats: list):
             if rx.search(strip_comment(line)):
                 errors.append(f"{path.name}:{n}: {why}")
         code = strip_comment(line)
-        if (ALLOC_RE.search(code) or (TEXT_RE.search(code) and not CHECK_RE.search(code))) and "p10: alloc-ok" not in line:
+        if (ALLOC_RE.search(code) or (TEXT_RE.search(code) and not MESSAGE_RE.search(code))) and "p10: alloc-ok" not in line:
             errors.append(f"{path.name}:{n}: rule 3: allocating call (mark `// p10: alloc-ok <why>` if off the hot path)")
     for name, a, b in functions(lines):
+        for n in range(a, b + 1) if name != "init" else ():
+            if FILL_RE.search(strip_comment(lines[n])) and "p10: alloc-ok" not in lines[n]:
+                errors.append(f"{path.name}:{n + 1}: rule 3: {name} makes an array each time it is called")
         body = b - a - 1
         if body > MAX_BODY:
             errors.append(f"{path.name}:{a + 1}: rule 4: {name} body is {body} lines (> {MAX_BODY})")

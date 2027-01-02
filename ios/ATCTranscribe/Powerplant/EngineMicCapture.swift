@@ -24,6 +24,8 @@ final class EngineMicCapture: EngineMicrophone {
     let raw: EngineRawBuffer?
     private(set) var rawRate = 0
     private var engine: AVAudioEngine?
+    /// The session is active for this microphone, running or not.
+    private var holdsSession = false
 
     init(buffer: EngineCaptureBuffer, raw: EngineRawBuffer? = nil) { self.buffer = buffer; self.raw = raw }
 
@@ -41,12 +43,13 @@ final class EngineMicCapture: EngineMicrophone {
     /// Start listening. Returns nil on success, or why it could not start (for the pilot to read).
     func start() -> String? {
         stop(releasingSession: false)       // configured again right below
-        if let problem = Self.configureSession() { return problem }
+        if let problem = Self.configureSession() { holdsSession = false; return problem }
+        holdsSession = true
         let engine = AVAudioEngine()
         let input = engine.inputNode
         let inFormat = input.outputFormat(forBus: 0)
         guard let intake = EngineIntake(from: inFormat, to: buffer, keeping: raw) else {
-            Self.releaseSession()
+            release()
             return "No microphone input is available."
         }
         rawRate = Int(inFormat.sampleRate.rounded())
@@ -55,7 +58,7 @@ final class EngineMicCapture: EngineMicrophone {
         engine.prepare()
         do { try engine.start() } catch {
             input.removeTap(onBus: 0)
-            Self.releaseSession()
+            release()
             return "The microphone did not start."
         }
         self.engine = engine        // a route change may have stopped it already: `isRunning` tells the listener
@@ -64,11 +67,19 @@ final class EngineMicCapture: EngineMicrophone {
 
     /// Stop, and release the audio session so other apps' audio resumes. Safe to call when stopped.
     func stop(releasingSession: Bool) {
-        guard let e = engine else { return }
-        e.inputNode.removeTap(onBus: 0)
-        if e.isRunning { e.stop() }
-        engine = nil
-        if releasingSession { Self.releaseSession() }
+        if let e = engine {
+            e.inputNode.removeTap(onBus: 0)
+            if e.isRunning { e.stop() }
+            engine = nil
+        }
+        if releasingSession { release() }
+        assert(engine == nil)
+    }
+
+    private func release() {
+        guard holdsSession else { return }
+        holdsSession = false
+        Self.releaseSession()
         assert(engine == nil)
     }
 
@@ -78,11 +89,11 @@ final class EngineMicCapture: EngineMicrophone {
         assert(rawRate >= 0)
         return ["port": port?.portName ?? "", "source": port?.selectedDataSource?.dataSourceName ?? "",
                 "pattern": port?.selectedDataSource?.selectedPolarPattern?.rawValue ?? "",
-                "channels": String(engine?.inputNode.outputFormat(forBus: 0).channelCount ?? 0),
-                "gain": session.isInputGainSettable ? String(session.inputGain) : "fixed",
-                "block": String(session.ioBufferDuration), "mode": session.mode.rawValue,
+                "channels": String(engine?.inputNode.outputFormat(forBus: 0).channelCount ?? 0),  // p10: alloc-ok once per recording
+                "gain": session.isInputGainSettable ? String(session.inputGain) : "fixed",  // p10: alloc-ok once per recording
+                "block": String(session.ioBufferDuration), "mode": session.mode.rawValue,  // p10: alloc-ok once per recording
                 "output": session.currentRoute.outputs.first?.portType.rawValue ?? "",
-                "other sound": String(session.isOtherAudioPlaying), "muted": String(AVAudioApplication.shared.isInputMuted)]
+                "other sound": String(session.isOtherAudioPlaying), "muted": String(AVAudioApplication.shared.isInputMuted)]  // p10: alloc-ok once per recording
     }
 
     // MARK: - Session

@@ -33,6 +33,7 @@ struct MapSearchSheet: View {
             .navigationTitle("Search").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
+        .showsEngineBanner()
         .tint(p.accent)
         .preferredColorScheme(model.theme.colorScheme)
         .onChange(of: query) { _, q in refresh(q) }

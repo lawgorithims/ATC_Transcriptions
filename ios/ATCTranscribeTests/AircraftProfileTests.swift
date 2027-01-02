@@ -72,6 +72,7 @@ final class AircraftProfileTests: XCTestCase {
         XCTAssertEqual(spec.gearRatio, 1.0)
         XCTAssertEqual(spec.induction, .carbureted)
         XCTAssertEqual(spec.ignition, .magnetos)
+        XCTAssertEqual(spec.propeller, .fixedPitch)
     }
 
     func testPowerplantValidation() {
@@ -79,7 +80,8 @@ final class AircraftProfileTests: XCTestCase {
         XCTAssertTrue(PowerplantSpec(cylinders: 6, propBlades: 3, gearRatio: 0.667, rpmMax: 3_400).isValid,
                       "GTSIO-520")
         XCTAssertTrue(PowerplantSpec(gearRatio: 1 / 2.43, rpmMin: 1_400, rpmMax: 5_800).isValid, "Rotax 912")
-        XCTAssertEqual(PowerplantSpec(cylinders: 5).problems(), [.cylinders])
+        XCTAssertTrue(PowerplantSpec(cylinders: 9, rpmMax: 2_300).isValid, "R-985")
+        for n in [2, 3, 10, 12] { XCTAssertEqual(PowerplantSpec(cylinders: n).problems(), [.cylinders]) }
         XCTAssertEqual(PowerplantSpec(propBlades: 6).problems(), [.blades])
         XCTAssertEqual(PowerplantSpec(gearRatio: 2.43).problems(), [.gearRatio], "ratio is prop/crank, not crank/prop")
         XCTAssertEqual(PowerplantSpec(gearRatio: .nan).problems(), [.gearRatio])

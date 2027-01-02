@@ -167,8 +167,7 @@ final class EngineRecorderTests: XCTestCase {
     /// on a device, and not at the 4 kHz of the simulated engine.
     @MainActor
     private func cockpit(_ recorder: EngineRecorder, seed: UInt64 = 1, blocks: Int? = nil) -> SimCockpit {
-        let store = PowerplantBaselineStore(directory: folder.appendingPathComponent("baselines", isDirectory: true))
-        let c = SimCockpit(SimEngine(SimEngine.o360, seed: seed, rpm: 1_000), store: store, recorder: recorder)
+        let c = SimCockpit(SimEngine(SimEngine.o360, seed: seed, rpm: 1_000), recorder: recorder)
         if let blocks { c.mic.hardware = SimHardware(to: c.mic.buffer, keeping: recorder.raw, blocks: blocks) }
         addTeardownBlock { @MainActor in c.listener.shutdown() }
         return c
@@ -490,7 +489,11 @@ final class EngineRecorderTests: XCTestCase {
     @MainActor
     func testTheListNeedsNoRecorder() throws {
         let rec = recorder(), c = cockpit(rec), files = FileManager.default
-        XCTAssertFalse(EngineRecordingList(in: rec.directory).isAnything)
+        var nothing = EngineRecordingList(in: rec.directory)
+        XCTAssertFalse(nothing.isAnything)
+        XCTAssertTrue(nothing.isEmpty)
+        nothing.hasFlights = true
+        XCTAssertFalse(nothing.isEmpty, "what is left of flights can be deleted")
         c.device.inputs.lowPowerMode = true
         XCTAssertTrue(c.listener.beginWatching(c.aircraft))
         var list = EngineRecordingList(in: rec.directory)
@@ -517,6 +520,70 @@ final class EngineRecorderTests: XCTestCase {
         c.run(6)
         c.listener.endWatching()
         XCTAssertEqual(EngineRecordingList(in: rec.directory).all.count, 1, "the recorder makes the folder again")
+    }
+
+    /// The log of the flight that is under way is in no list, and "Delete all" leaves it alone: the rest of it would go into a file that is gone.
+    @MainActor
+    func testWhatIsBeingWrittenStays() throws {
+        let rec = recorder(), log = EngineFlightLog(directory: rec.directory), c = cockpit(rec)
+        XCTAssertTrue(c.listener.beginWatching(c.aircraft))
+        c.run(8)
+        c.listener.endWatching()
+        log.begin(EngineFlightReport(aircraftID: c.aircraft.id, engine: PowerplantSpec(), start: Date()), at: 0)
+        let open = try XCTUnwrap(log.folder)
+        XCTAssertEqual(EngineRecordingList(in: rec.directory, except: rec.folder, log.folder).all.count, 1, "the recording")
+        XCTAssertTrue(EngineRecordingList.deleteAll(in: rec.directory, except: rec.folder, log.folder))
+        XCTAssertFalse(EngineRecordingList(in: rec.directory, except: rec.folder, log.folder).isAnything, "nothing is left to delete")
+        log.climbed(FlightConditions(altitudeFt: 4_500), at: 60)
+        log.end("the flight is over")
+        let all = EngineRecordingList(in: rec.directory, except: rec.folder, log.folder).all
+        XCTAssertEqual(all.map(\.folder.lastPathComponent), [open.lastPathComponent])
+        XCTAssertEqual(try XCTUnwrap(EngineRecording.readLog(open)).1.map(\.event), [.air, .end], "the whole flight is in it")
+        XCTAssertTrue(EngineRecordingList.deleteAll(in: rec.directory, except: rec.folder, log.folder))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: open.path))
+    }
+
+    /// A build without a list of flights has no other place to delete what a test build noted about them, and one with such a list leaves them in it.
+    func testDeleteAllTakesTheNotesAboutFlightsWhereNothingElseDoes() throws {
+        let rec = folder.appendingPathComponent("recordings"), store = EngineFlightStore(directory: folder.appendingPathComponent("flights"))
+        func fill() throws {
+            try FileManager.default.createDirectory(at: rec, withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: rec.appendingPathComponent(EngineRecording.problemsName))
+            XCTAssertTrue(store.save(EngineFlightReport(aircraftID: UUID(), engine: PowerplantSpec(), start: Date())))
+        }
+        try fill()
+        XCTAssertTrue(EngineRecordingList.deleteAll(in: rec, except: nil))
+        XCTAssertFalse(EngineRecordingList(in: rec).isAnything)
+        XCTAssertFalse(store.isEmpty, "they stand in their own list")
+        try fill()
+        XCTAssertTrue(EngineRecordingList.deleteAll(in: rec, flights: store, except: nil))
+        XCTAssertFalse(EngineRecordingList(in: rec).isAnything)
+        XCTAssertTrue(store.isEmpty)
+        XCTAssertTrue(EngineRecordingList.deleteAll(in: rec, flights: store, except: nil), "nothing is there")
+    }
+
+    /// Nobody is told to share what cannot be shared, and nobody deletes more than they were asked about.
+    func testTheListSaysWhatCanBeSharedAndWhatIsDeleted() {
+        typealias W = EngineRecordingWords
+        var list = EngineRecordingList()
+        list.hasFlights = true
+        for text in [W.about(list, records: false, listens: false), W.deleteAll(list).question, W.deleteAll(list).text] {
+            XCTAssertFalse(text.lowercased().contains("share"), text)
+            XCTAssertFalse(text.contains("recording"), text)
+        }
+        XCTAssertEqual(W.deleteAll(list).question, "Delete the notes about your flights?")
+        list.isAnything = true
+        list.problems = ["2027-01-01T10:00:00Z N1: no sound"]
+        XCTAssertEqual(W.deleteAll(list).question, "Delete this list?")
+        XCTAssertTrue(W.deleteAll(list).text.contains("your flights goes too"), W.deleteAll(list).text)
+        XCTAssertTrue(W.about(list, records: false, listens: false).contains("your flights"))
+        list.hasFlights = false
+        XCTAssertFalse(W.deleteAll(list).text.contains("flights"), W.deleteAll(list).text)
+        XCTAssertFalse(W.about(list, records: false, listens: false).contains("flights"))
+        list.problems = []
+        XCTAssertEqual(W.deleteAll(list).question, "Delete what is left?")
+        XCTAssertTrue(W.about(list, records: true, listens: true).contains("adds a file for each flight"))
+        XCTAssertFalse(W.about(list, records: true, listens: false).contains("for each flight"))
     }
 
     /// At home, nobody knows any more why a recording is missing.

@@ -351,6 +351,7 @@ struct NRSTSheet: View {
                     ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 }
         }
+        .showsEngineBanner()
         .tint(model.palette.accent)
         .preferredColorScheme(model.theme.colorScheme)
     }

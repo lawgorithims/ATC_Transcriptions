@@ -110,6 +110,14 @@ final class TranscriptionGateTests: XCTestCase {
         XCTAssertEqual(s.contains("records the sound"), Features.engineRecorder, "\"\(s)\"")
     }
 
+    /// Listening in flight happens without an engine screen on the display, so the question has to say so.
+    func testMicrophoneStringSaysWhetherItListensInFlight() throws {
+        XCTAssertTrue(Features.engineListener || !Features.engineInFlightListening, "listening in flight is a part of the listener")
+        try XCTSkipIf(!Features.engineListener || Features.transcription, "only meaningful for an engine-listener-only build")
+        let s = (info["NSMicrophoneUsageDescription"] as? String ?? "").lowercased()
+        XCTAssertEqual(s.contains("in flight"), Features.engineInFlightListening, "\"\(s)\"")
+    }
+
     /// `microphoneCompiledIn` is the OR of the two gates, nothing more.
     func testMicrophoneGateIsTheOrOfTheFeatureGates() {
         XCTAssertEqual(Features.microphoneCompiledIn, Features.transcription || Features.engineListener)

@@ -174,6 +174,30 @@ final class EngineAnalyzer {
                                   floorDB: f.floorDB, clipped: clipped, fireDB: f.fireDB)
     }
 
+    /// Take a window in, for the two searches below. False when it cannot be used.
+    func load(_ window: UnsafeBufferPointer<Float>) -> Bool {
+        assert(spectrum.power.count == PowerplantDSP.specCount)
+        return window.count == PowerplantDSP.windowLength && spectrum.analyze(window)
+    }
+
+    /// The number of crank rates that `finder` needs room for.
+    var rates: Int { tracker.scores.count }
+
+    /// Tell `finder` how well each RPM of `band` fits the loaded window. False when it cannot be used.
+    func rate(in band: ClosedRange<Double>, for finder: inout RPMFinder) -> Bool {
+        assert(band.lowerBound > 0)
+        guard let all = spectrum.logPower.withUnsafeBufferPointer({ tracker.fits($0, band: band) }) else { return false }
+        return finder.add(tracker.scores, count: all.count, lowest: all.lowest)
+    }
+
+    /// RPM of the loaded window within a share of a known one.
+    func find(near rpm: Double, within share: Double) -> RPMEstimate {
+        assert(rpm > 0 && share > 0 && share < 0.2)
+        return spectrum.logPower.withUnsafeBufferPointer {
+            tracker.track($0, previousRPM: .nan, band: rpm * (1 - share)...rpm * (1 + share))
+        }
+    }
+
     private func search(previousRPM: Double, band: ClosedRange<Double>?) -> RPMEstimate {
         assert(spectrum.logPower.count == PowerplantDSP.specCount)
         return spectrum.logPower.withUnsafeBufferPointer {
@@ -188,10 +212,10 @@ final class EngineAnalyzer {
 
     /// Fill the display frame from the window just analysed (call right after `analyze`; the
     /// spectrum still holds that window). No allocation: the frame owns its buffers.
-    func render(into frame: EngineDisplayFrame, result: EngineWindowResult, baseline: PowerplantBaseline) {
+    func render(into frame: EngineDisplayFrame, result: EngineWindowResult) {
         assert(spectrum.power.count == PowerplantDSP.specCount)
         spectrum.power.withUnsafeBufferPointer {
-            frame.update(power: $0, result: result, orders: orders, baseline: baseline)
+            frame.update(power: $0, result: result, orders: orders)
         }
     }
 }

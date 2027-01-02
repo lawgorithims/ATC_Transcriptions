@@ -30,7 +30,10 @@ struct AircraftHangarView: View {
     /// What a test build recorded before this one was installed. They have everybody's voices, so the pilot must be able to share and
     /// delete them in a build that has nothing else to do with engines.
     @State private var recordings = EngineRecordingList()
-    private func findRecordings() { if !Features.engineRecorder { recordings = .now() } }
+    private func findRecordings() {
+        if !Features.engineRecorder { recordings = .now() }
+        if Features.engineInFlightListening { EngineListener.shared.flight.loadReports() }          // the card of these flights shows only when it knows of them
+    }
 
     /// At the cap `AppModel.saveAircraft` rejects a new profile outright and says nothing. That was
     /// survivable while the hangar was invisible; on a screen that lists the airplanes, a button
@@ -59,7 +62,8 @@ struct AircraftHangarView: View {
                 addButton(p)
                 OwnshipIconPickerCard()
                 if Features.engineListener { EngineSoundHangarCard() }
-                if !Features.engineRecorder && recordings.isAnything { EngineRecordingsCard(list: recordings, changed: findRecordings) }
+                EngineFlightHangarCard()
+                if !Features.engineRecorder && !recordings.isEmpty { EngineRecordingsCard(list: recordings, changed: findRecordings) }
                 Card(title: "What these numbers do") {
                     Text("Cruise speed and fuel burn drive the flight-plan strip's ETE, ETA and fuel. "
                          + "Glide ratio ranks the nearest airports after an engine failure. Approach "
@@ -73,6 +77,7 @@ struct AircraftHangarView: View {
             .padding(16)
         }
         .background(p.bg)
+        .showsEngineBanner()
         .navigationTitle("Aircraft")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("aircraft-hangar")
@@ -80,7 +85,7 @@ struct AircraftHangarView: View {
         // ⚠️ `filesOnSave: false` is the whole reason this screen is safe to open mid-flight: a
         // correction made here must not re-file the plan for whichever airplane the pilot tapped.
         .sheet(item: $editing) { a in
-            AircraftSheet(profile: a, filesOnSave: false).environmentObject(model)
+            AircraftSheet(profile: a, filesOnSave: false).showsEngineBanner().environmentObject(model)
         }
     }
 

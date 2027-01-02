@@ -351,7 +351,9 @@ final class AppModel: ObservableObject {
         didSet { if didFinishInit, showRouteMap != oldValue { syncEONET(); syncTFRs(); syncConvective(); syncRadarCells() } }
     }
     /// A full-screen page of the engine listener is open. It must not get hot: that closes the microphone.
-    @Published var isEngineScreenOpen = false
+    @Published var isEngineScreenOpen = false {
+        didSet { if oldValue && !isEngineScreenOpen { Task { @MainActor in sayUnsaidStorm() } } }      // listening in flight can go on without a pause
+    }
     /// The page with the engine test runs is open, full screen. The device cools there between two runs.
     @Published var isEngineTestOpen = false
     /// Nobody can see the moving map, so it is not drawn.
@@ -559,7 +561,8 @@ final class AppModel: ObservableObject {
         gpsAlert = nil
     }
 
-    private func gpsAlertSource() -> GPSAlertPolicy.Live? {
+    /// What the best source says now. Also for the engine listener.
+    func gpsAlertSource() -> GPSAlertPolicy.Live? {
         if let s = freshStratuxGPS, let at = stratuxGPSAt {
             let ground = s.coordinate.flatMap { TerrainElevation.shared.elevationM(at: $0) }
             let agl = s.altMSLft.flatMap { ft in ground.map { ft - $0 * GPSReadout.mToFt } }
@@ -1542,8 +1545,10 @@ final class AppModel: ObservableObject {
     private var stormAnnouncer = StormAnnouncer()
     /// The sound, haptic and VoiceOver line for a new storm warning. A test listens here instead.
     var stormSignal: @MainActor (String) -> Void = { StormSignal.play($0) }
-    /// The engine listener has the microphone open. A test answers for it.
-    var isMicrophoneOpen: @MainActor () -> Bool = { EngineListener.shared.status == .listening }
+    /// Can a sound be heard now? The engine listener closes the microphone for it, unless one of its screens is open. A test answers for it.
+    var makeRoomForSignal: @MainActor () -> Bool = { EngineListener.shared.makeRoom() }
+    /// A new storm warning that nobody was told about, because of the microphone.
+    private var isStormUnsaid = false
     private var convectiveEpoch = 0
     /// Ownship position at the last recompute — the movement dedup anchor.
     private var lastConvectiveCenter: Coord?
@@ -2238,7 +2243,7 @@ final class AppModel: ObservableObject {
         // A storm that came up while the microphone was open has not been signalled yet (`announceNewStorm`). Deferred for the
         // same reason.
         microphoneCancellable = EngineListener.shared.$status.map { $0 == .listening }.removeDuplicates().filter { !$0 }.dropFirst()
-            .sink { [weak self] _ in Task { @MainActor in self?.refreshConvectiveAlert() } }
+            .sink { [weak self] _ in Task { @MainActor in self?.sayUnsaidStorm() } }
         observeGPSIntegrity()   // mirror the integrity verdict + stamp it onto the transcript log
         observePlates()
         // Bring the traffic providers in line with the restored state: the Stratux link is decoupled
@@ -4771,8 +4776,8 @@ final class AppModel: ObservableObject {
             return
         }
         // Read BEFORE the write, while the stored profile still carries the old callsign the plan
-        // was matched on.
-        let wasFiled = selectedAircraft?.id == profile.id
+        // was matched on. An airplane that was filed without one is matched by its type.
+        let wasFiled = (selectedAircraft ?? engineListenerFiled)?.id == profile.id
         aircraftProfiles[i] = profile
         if wasFiled {
             selectAircraft(profile)        // carries a corrected tail onto the filed plan, + stats
@@ -5604,11 +5609,20 @@ final class AppModel: ObservableObject {
 
     /// Signal a warning the pilot has not been told about. Only with the app on screen: behind another app
     /// there is no banner to look at, and the signal would be spent on nobody. While the microphone is open iOS plays neither
-    /// the sound nor the haptic, so then it waits. VoiceOver does speak.
+    /// the sound nor the haptic: listening in flight makes room for it, and with an engine screen open it waits. VoiceOver does speak.
     @MainActor private func announceNewStorm(_ threats: [ConvectiveThreat], now: Date) {
-        guard scenePhaseActive, !isMicrophoneOpen() || UIAccessibility.isVoiceOverRunning,
-              let new = stormAnnouncer.newWarning(in: threats, live: convectiveCells + radarCells, now: now) else { return }
-        stormSignal(ConvectiveAlertText.spoken(new))
+        guard scenePhaseActive else { return }
+        var announcer = stormAnnouncer
+        let new = announcer.newWarning(in: threats, live: convectiveCells + radarCells, now: now)
+        isStormUnsaid = new != nil && !makeRoomForSignal() && !UIAccessibility.isVoiceOverRunning
+        guard !isStormUnsaid else { return }        // not told, so still new the next time
+        stormAnnouncer = announcer
+        if let new { stormSignal(ConvectiveAlertText.spoken(new)) }
+    }
+
+    /// The microphone is off, or no engine screen needs it any more.
+    @MainActor private func sayUnsaidStorm() {
+        if isStormUnsaid { refreshConvectiveAlert() }
     }
 
     /// The projection is a function of time as well as position, so it rides the ownship movement edge

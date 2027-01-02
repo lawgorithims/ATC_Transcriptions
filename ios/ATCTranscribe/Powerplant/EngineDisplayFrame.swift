@@ -9,9 +9,6 @@ import Foundation
 ///    of them, exactly as the detector measures them (see `RoughnessFeatures`).
 ///    A healthy engine is quiet in the between-firing slots; a cylinder not doing its share fills
 ///    them. Plotting by order rather than Hz keeps the picture still when RPM moves.
-///  - **Normal band.** Where this engine's between-firing average normally sits at this RPM, from
-///    the learned baseline (mean ± 2σ of the half-order ratio, which is that same average). NaN
-///    until the baseline has enough windows near this RPM.
 ///  - **Spectrum and waterfall.** The sound as heard, 25–1000 Hz on a linear axis (engine
 ///    harmonics are evenly spaced in Hz), and the last 30 s of it as a waterfall.
 ///
@@ -28,27 +25,13 @@ final class EngineDisplayFrame {
     static let rows = 60                                        // 30 s at 2 windows/s
     static let rangeDB: Float = 60
     static let refDecayDB: Float = 0.5                          // per window
-    static let bandSigmas = 2.0
 
     private(set) var rpm = Double.nan
     private(set) var confidence = 0.0
     private(set) var clipped = false
+    /// The average of the lines between the beats, against the beats beside them. Single lines scatter around it.
     private(set) var horDB = Double.nan
     private(set) var floorDB = Double.nan
-    private(set) var zHOR = Double.nan
-    private(set) var zFloor = Double.nan
-    private(set) var baselineWindows = 0
-    /// Normal band of the between-firing average, dB re neighbouring firing lines (NaN: no baseline).
-    private(set) var normalLowDB = Double.nan
-    private(set) var normalHighDB = Double.nan
-    /// The same band expressed as the noise floor's normal (dB re the mean firing line).
-    private(set) var floorNormalHighDB = Double.nan
-    /// How far this window's half-order ratio and floor sit from their learned means, dB (NaN: no baseline).
-    private(set) var horDeltaDB = Double.nan
-    /// The between-firing lines' average now: the half-order ratio itself, the quantity the normal
-    /// band describes. Individual lines scatter around it; the band does not apply to them one by one.
-    private(set) var betweenLevelDB = Double.nan
-    private(set) var floorDeltaDB = Double.nan
 
     /// Order comb, index m-1 for order m/2. NaN when the line is outside 25–1000 Hz.
     private(set) var lineDB = [Double](repeating: .nan, count: EngineDisplayFrame.slots)
@@ -69,7 +52,7 @@ final class EngineDisplayFrame {
         assert(waterfall.count == EngineDisplayFrame.rows * EngineDisplayFrame.columns)
     }
 
-    var hasLock: Bool { rpm.isFinite && confidence >= RoughnessMonitor.minConfidence }
+    var hasLock: Bool { rpm.isFinite && confidence >= EngineWindowState.minConfidence }
 
     /// Start of waterfall row `age` (0 = newest) in `waterfall`, or nil when not yet filled.
     func rowStart(age: Int) -> Int? {
@@ -88,9 +71,7 @@ final class EngineDisplayFrame {
 
     func reset() {
         rpm = .nan; confidence = 0; clipped = false
-        horDB = .nan; floorDB = .nan; zHOR = .nan; zFloor = .nan
-        normalLowDB = .nan; normalHighDB = .nan; floorNormalHighDB = .nan; baselineWindows = 0
-        horDeltaDB = .nan; floorDeltaDB = .nan; betweenLevelDB = .nan
+        horDB = .nan; floorDB = .nan
         for i in 0..<EngineDisplayFrame.slots { lineDB[i] = .nan }
         rowsFilled = 0; head = 0; refDB = -.infinity
         assert(rowsFilled == 0)
@@ -98,17 +79,11 @@ final class EngineDisplayFrame {
 
     // MARK: - Update (once per analysis window)
 
-    func update(power: UnsafeBufferPointer<Float>, result r: EngineWindowResult,
-                orders: EngineOrders, baseline: PowerplantBaseline) {
+    func update(power: UnsafeBufferPointer<Float>, result r: EngineWindowResult, orders: EngineOrders) {
         guard power.count == PowerplantDSP.specCount else { return }
         rpm = r.rpm; confidence = r.confidence; clipped = r.clipped
         horDB = r.horDB; floorDB = r.floorDB
-        let z = baseline.score(r)
-        zHOR = z?.zHOR ?? .nan
-        zFloor = z?.zFloor ?? .nan
-        baselineWindows = r.rpm.isFinite ? baseline.windows(near: r.rpm) : 0
         fillComb(power, orders: orders)
-        fillBand(baseline)
         fillSpectrum(power)
         assert(head >= 0 && head < EngineDisplayFrame.rows)
     }
@@ -151,23 +126,6 @@ final class EngineDisplayFrame {
         }
         assert(n <= 2)
         return n > 0 ? sum / Double(n) : .nan
-    }
-
-    /// The half-order ratio IS the between-firing average on the comb's scale, so the band is the
-    /// baseline's mean ± 2σ as is.
-    private func fillBand(_ baseline: PowerplantBaseline) {
-        normalLowDB = .nan; normalHighDB = .nan; floorNormalHighDB = .nan
-        horDeltaDB = .nan; floorDeltaDB = .nan
-        betweenLevelDB = horDB
-        guard rpm.isFinite, let n = baseline.normal(near: rpm) else { return }
-        let hs = max(n.hor.std, PowerplantBaseline.minStdDB) * EngineDisplayFrame.bandSigmas
-        let fs = max(n.floor.std, PowerplantBaseline.minStdDB) * EngineDisplayFrame.bandSigmas
-        normalLowDB = n.hor.mean - hs
-        normalHighDB = n.hor.mean + hs
-        floorNormalHighDB = n.floor.mean + fs
-        horDeltaDB = horDB - n.hor.mean
-        floorDeltaDB = floorDB - n.floor.mean
-        assert(normalLowDB <= normalHighDB)
     }
 
     /// Max-hold each column (so a line narrower than a column still shows), then write the row.

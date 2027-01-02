@@ -14,15 +14,18 @@ Pipeline, per analysis window (2 s of 4 kHz mono audio, hop 0.5 s):
                    (prop-only lines, e.g. a geared engine's k*B*ratio orders, are excluded)
         floor_dB = between-line spectral floor relative to the mean firing line
                    (random/intermittent misfire raises the floor, not the lines)
-  4. Per-aircraft baseline per 100-RPM bin (Welford mean/variance) -> z-scores.
-  5. Monitor: gated (confidence, RPM slew, clipping, baseline size), alert on 3 of the last 5 windows.
+
+The app uses these windows for its screens and for the mag check. In flight it works in another way, with 8 s of
+sound at a time and the crank's angle (`EngineWatch.swift`): there is no Python version of that. The version before
+it compared the windows here with a saved normal of the airplane, and in simulated flights it was wrong on 40 of
+50 healthy ones.
 
 This is the order analysis in the frequency domain on a short, slew-gated window. Angle-domain
 resampling (computed order tracking) is deliberately not in v1: with the slew gate the smear at
 16E stays inside the line tolerance (0.1E), and it keeps the Swift port simple and allocation-free.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import math
 
 import numpy as np
@@ -146,6 +149,7 @@ EXTRA_LINE_DROP = 0.5      # a lower peak's extra lines must be within 5 dB of t
 FAULT_LINE_DROP = 0.75     # extra lines > 7.5 dB weaker than shared ones are fault lines: move up
 UP_MULTIPLES = (2, 3)      # dead cylinder: a 4-cyl looks like E/2 or E/4, a 6-cyl like E/2 or E/3
 TRACK_WINDOW = 0.15        # once locked, search only +/-15% of the previous RPM
+OVER_REDLINE = 1.05        # with a band, RPM can be this much over the redline: a fixed-pitch prop speeds up in a descent
 
 
 @dataclass(frozen=True)
@@ -280,7 +284,7 @@ def track_rpm(P: np.ndarray, pp: Powerplant, prev_rpm: float = math.nan, band=No
     """
     e_lo, e_hi = pp.rpm_min / 60.0, pp.rpm_max / 60.0
     if band is not None:
-        e_lo, e_hi = max(e_lo, band[0] / 60.0), min(e_hi, band[1] / 60.0)
+        e_lo, e_hi = max(e_lo, band[0] / 60.0), min(e_hi * OVER_REDLINE, band[1] / 60.0)
     if math.isfinite(prev_rpm):
         e_lo = max(e_lo, prev_rpm / 60.0 * (1 - TRACK_WINDOW))
         e_hi = min(e_hi, prev_rpm / 60.0 * (1 + TRACK_WINDOW))
@@ -379,92 +383,6 @@ def analyze_window(x: np.ndarray, pp: Powerplant, prev_rpm: float = math.nan,
         return WindowResult(rpm, 0.0, math.nan, math.nan, clipped)
     hor, floor = features(P, rpm, pp)
     return WindowResult(rpm, conf, hor, floor, clipped)
-
-
-@dataclass
-class _Stats:
-    n: int = 0
-    mean: float = 0.0
-    m2: float = 0.0
-
-    def add(self, v: float):
-        self.n += 1
-        d = v - self.mean
-        self.mean += d / self.n
-        self.m2 += d * (v - self.mean)
-
-    def merge(self, o: "_Stats"):
-        """Chan et al. parallel combination of two Welford accumulators."""
-        if o.n == 0:
-            return
-        n = self.n + o.n
-        d = o.mean - self.mean
-        self.mean += d * o.n / n
-        self.m2 += o.m2 + d * d * self.n * o.n / n
-        self.n = n
-
-    def z(self, v: float, min_std: float) -> float:
-        std = math.sqrt(self.m2 / (self.n - 1)) if self.n > 1 else 0.0
-        return (v - self.mean) / max(std, min_std)
-
-
-@dataclass
-class Baseline:
-    """Per-100-RPM-bin running stats for HOR_dB and floor_dB on this aircraft."""
-    bin_rpm: float = 100.0
-    min_windows: int = 30
-    min_std_db: float = 0.75
-    bins: dict = field(default_factory=dict)
-
-    def _key(self, rpm: float) -> int:
-        return int(rpm // self.bin_rpm)
-
-    def learn(self, r: WindowResult):
-        hor, floor = self.bins.setdefault(self._key(r.rpm), (_Stats(), _Stats()))
-        hor.add(r.hor_db)
-        floor.add(r.floor_db)
-
-    def _pooled(self, rpm: float):
-        """Stats of the RPM bin and its two neighbours combined (tracker jitter straddles bins)."""
-        hor, floor = _Stats(), _Stats()
-        k = self._key(rpm)
-        for key in (k - 1, k, k + 1):
-            if key in self.bins:
-                hor.merge(self.bins[key][0])
-                floor.merge(self.bins[key][1])
-        return hor, floor
-
-    def score(self, r: WindowResult):
-        """(z_hor, z_floor) or None when the pooled bins hold too little baseline."""
-        hor, floor = self._pooled(r.rpm)
-        if hor.n < self.min_windows:
-            return None
-        return hor.z(r.hor_db, self.min_std_db), floor.z(r.floor_db, self.min_std_db)
-
-
-@dataclass
-class Monitor:
-    """Gating + k-of-n persistence. `update` returns one of: 'no_assessment', 'normal', 'rough'."""
-    baseline: Baseline
-    min_confidence: float = 0.5   # 5 dB line-over-gap contrast
-    max_slew_rpm_s: float = 30.0
-    z_alert: float = 4.0
-    need: int = 3
-    of: int = 5
-    history: list = field(default_factory=list)
-    last_rpm: float = math.nan
-
-    def update(self, r: WindowResult) -> str:
-        slew = abs(r.rpm - self.last_rpm) / (HOP / SR) if math.isfinite(self.last_rpm) else 0.0
-        self.last_rpm = r.rpm
-        gated = r.clipped or r.confidence < self.min_confidence or slew > self.max_slew_rpm_s
-        z = None if gated else self.baseline.score(r)
-        if z is None:
-            self.history.clear()
-            return "no_assessment"
-        self.history.append(max(z) > self.z_alert)
-        del self.history[:-self.of]
-        return "rough" if sum(self.history) >= self.need else "normal"
 
 
 def windows(x: np.ndarray):

@@ -65,7 +65,8 @@ settings:
     # The engine-sound listener (mag-check assist + engine sound screen) opens the microphone too, so it
     # needs a purpose string as transcription does -- but is its own product decision: it must ship
     # without the transcription UI, and its mic dialog must talk about the engine. Listening in flight has
-    # a second switch, Features.engineInFlightListening, which stays off until real recordings say it works.
+    # a second switch, Features.engineInFlightListening: only test builds have it, until real engines say that it works
+    # (docs/ENGINE_IN_FLIGHT.md).
     #
     # FOR A TESTFLIGHT BUILD: `OBELISK_ENGINE_TEST=YES xcodegen generate`. That includes engine-test.yml, which has
     # both conditions and the purpose string, and nothing has to be edited here. Not for the App Store. What THIS file

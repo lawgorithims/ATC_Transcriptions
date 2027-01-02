@@ -67,7 +67,7 @@ enum EngineReplay {
             case .tap: return MagCheckAssist.Position.allCases.first { "\($0)" == e.position }.map { Step(at: at, what: .tap($0)) }
             case .startOver: return Step(at: at, what: .startOver)
             case .gap: return e.isHole == true ? Step(at: at, what: .hole) : nil
-            case .lost, .state, .result, .device, .end: return nil
+            case .lost, .state, .result, .device, .end, .look, .air, .notice: return nil
             }
         }
     }
@@ -103,8 +103,8 @@ enum EngineReplay {
         let recorder = EngineRecorder(directory: scratch.appendingPathComponent("recording \(UUID().uuidString)", isDirectory: true),
                                       minFreeBytes: 1, always: true)
         let mic = ReplayMicrophone(sound, keeping: recorder.raw), device = ReplayDevice(), start = device.now
-        let store = PowerplantBaselineStore(directory: scratch.appendingPathComponent("baselines", isDirectory: true))
-        let listener = EngineListener(store: store, mic: mic, device: device, recorder: recorder, isBuiltIn: true, inFlightAllowed: false)
+        let flights = EngineFlightStore(directory: scratch.appendingPathComponent("flights", isDirectory: true))
+        let listener = EngineListener(mic: mic, device: device, recorder: recorder, flight: EngineFlightMonitor(store: flights), isBuiltIn: true, inFlightAllowed: false)
         var a = AircraftProfile()
         a.callsign = header.callsign
         a.type = header.type
@@ -127,6 +127,40 @@ enum EngineReplay {
     }
 }
 
+extension EngineReplay {
+    /// The numbers of a flight (`EngineFlightLog`) through the watch of this checkout.
+    struct Flight {
+        struct Notice: Equatable { var at: Double, kind: EngineNotice.Kind, isSure: Bool }
+        /// What the watch said in the app, and what it says now.
+        var before: [Notice] = [], after: [EngineNotice] = []
+        var looks: [EngineLook] = []
+
+        var isSame: Bool {
+            before.count == after.count && zip(before, after).allSatisfy { $0.kind == $1.kind && $0.isSure == $1.isSure && abs($0.at - $1.time) < 0.1 }
+        }
+    }
+
+    /// nil: this engine is not watched in flight.
+    static func fly(_ log: [EngineRecording.Event], _ engine: PowerplantSpec) -> Flight? {
+        guard let map = EngineFlightWatch(spec: engine)?.map else { return nil }
+        let watch = EngineWatch(spec: engine, map: map)
+        var f = Flight()
+        for e in log {
+            switch e.event {
+            case .air: watch.note(altitudeFt: e.feet, at: e.t)
+            case .look:
+                guard let look = EngineFlightLog.look(e, map: map) else { continue }
+                if e.isMoved == true { watch.deviceMoved() }
+                f.looks.append(look)
+                if let n = watch.take(look, groundKt: e.knots).notice { f.after.append(n) }
+            case .notice: if let kind = e.kind { f.before.append(.init(at: e.t, kind: kind, isSure: e.isSure == true)) }
+            default: break
+            }
+        }
+        return f
+    }
+}
+
 /// A sound file as the listener gets it: 4 kHz.
 final class ReplaySound {
     private(set) var samples: [Float] = []
@@ -139,13 +173,22 @@ final class ReplaySound {
         guard let block = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(format.sampleRate / 10)),
               let intake = EngineIntake(from: format, to: sink, keeping: nil) else { throw EngineReplay.Problem.noSound(url) }
         var some = [Float](repeating: 0, count: sink.capacity)
-        while file.framePosition < file.length {
-            try file.read(into: block)
+        func take() {
             intake.take(block)
             let n = some.withUnsafeMutableBufferPointer { sink.drain(into: $0) }
             samples.append(contentsOf: some[0..<n.count])
             while loud.count * ReplaySound.piece < samples.count { loud.append(n.clipped) }
         }
+        while file.framePosition < file.length {
+            try file.read(into: block)
+            take()
+        }
+        // The converter keeps the last 0.1 s back until more sound comes: silence gets it out.
+        guard let ch = block.floatChannelData else { return }
+        block.frameLength = block.frameCapacity
+        for c in 0..<Int(format.channelCount) { ch[c].update(repeating: 0, count: Int(block.frameLength)) }
+        take()
+        samples.removeLast(max(0, samples.count - Int(Double(file.length) / format.sampleRate * PowerplantDSP.sampleRate)))
     }
 
     func isLoud(_ r: Range<Int>) -> Bool {

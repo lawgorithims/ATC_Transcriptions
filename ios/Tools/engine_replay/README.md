@@ -2,6 +2,8 @@
 
 A test build of Obelisk (`ios/docs/ENGINE_TEST.md`) can record what the engine listener hears. This tool plays such a recording through the engine listener of this checkout. It answers two questions: what did the app make of a real engine, and what does changed code make of the same sound?
 
+Of a flight there is no sound, only the numbers that the watch got. The tool gives them to the watch of this checkout: see [A flight](#a-flight).
+
 ```bash
 bash ios/Tools/engine_replay/replay.sh ~/Downloads/"2026-12-30 14.32.05 N12345 mag check.zip"
 ```
@@ -36,13 +38,21 @@ Each line goes from one tap to the next.
 | --- | --- |
 | `read` | The reading that got the check mark |
 | `RPM`, `+/-` | The middle value and the spread of the settled windows. A steady engine stays well inside `MagCheckAssist.steadySpanRPM` |
-| `confidence` | How clearly the engine stands out. Below `RoughnessMonitor.minConfidence` a window does not count |
+| `confidence` | How clearly the engine stands out. Below `EngineWindowState.minConfidence` a window does not count |
 | `between` | The level of the lines that a rough cylinder raises, against the firing lines. The mag check has a finer measure of its own, which is printed as "LEFT rise" and "RIGHT rise" below the result |
 | `clipped` | Windows in which the microphone was overdriven. They do not count for roughness |
 
 "This code reads all N windows the same" means that every window, and every reading that got a check mark, came out as it did in the app. Otherwise a second table shows what this code makes of the sound. A changed limit does not show there, but in the two results below.
 
 Below the result, each number stands beside its limits, or beside the reason why it is not judged. "At other moments" is what the same code gets when it looks at the same sound 0.1 to 0.4 seconds later. iOS decides when an app gets to run, so this much is chance, and no limit can be set finer than that.
+
+## A flight
+
+When the pilot lets the app listen in flight, a test build keeps a log of it (`EngineFlightLog`): the numbers of each look at the sound (8 seconds of it, about every half minute), the altitudes that the watch took, the speed over the ground, when the device was moved, and what the watch noticed. No sound and no position. The tool gives these numbers to `EngineWatch` again and prints what it noticed in the app and what it notices now.
+
+The numbers were measured in the air, with the engine details of that day. So `--engine` with other cylinders or another gear does not show what the app would have noticed with the right details, and the tool says so.
+
+With unchanged code both are the same. After a change of the limits, the flights in which nothing was wrong are the ones to look at first: every notice in them is a false one. `--windows` prints a line for each look.
 
 ## A second opinion on the RPM
 

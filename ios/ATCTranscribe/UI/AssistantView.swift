@@ -10,6 +10,7 @@ struct AssistantSheet: View {
             AssistantView()
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
         }
+        .showsEngineBanner()
         .tint(model.palette.accent)
     }
 }

@@ -12,7 +12,11 @@ struct EngineRecording: Identifiable, Equatable {
     /// What went wrong when there is no recording: one line of text each time, next to the recordings.
     static let problemsName = "problems.txt"
 
-    enum Kind: String, Codable { case magCheck = "mag check", sound = "sound screen" }
+    enum Kind: String, Codable {
+        case magCheck = "mag check", sound = "sound screen"
+        /// Only the log: numbers about the engine in flight, and no sound (`EngineFlightLog`).
+        case flight
+    }
 
     /// The first line of the log. Recordings have to stay readable, so everything that is added to these types later has to be
     /// optional.
@@ -50,11 +54,18 @@ struct EngineRecording: Identifiable, Equatable {
             case startOver
             /// The state of the device, once a minute.
             case device
-            /// Sound is missing here: the app did not run for seconds. The listener did get it.
+            /// Sound is missing here: the app did not run for more than 8 seconds. The listener had only the last 4 of them, and started over.
             case lost
             /// Sound is missing here that never came from the hardware.
             case gap
             case end
+            // Of a flight.
+            /// The listener looked at 8 seconds of sound, from `t` on.
+            case look
+            /// An altitude that the listener took.
+            case air
+            /// What the listener had to say about the engine.
+            case notice
         }
 
         /// Seconds from the start of `sound.wav`.
@@ -103,6 +114,26 @@ struct EngineRecording: Identifiable, Equatable {
         var quality: Quality?
         /// end: samples in the shortest and the longest block that the hardware delivered.
         var blocks: [Int]?
+        // look. With `rpm`, everything that the watch gets, to the last digit: the replay has to come to the same notices.
+        var spread: Double?
+        /// 32 half orders each, as `Float`: the tones' two parts, their noise, and 1 where the microphone hears them.
+        var tones: Data?
+        var jumps: Double?
+        var jumpNoise: Double?
+        /// How far RPM swung, and between which values. Also when the look had no `rpm`.
+        var swing: Double?
+        var top: Double?
+        var low: Double?
+        /// Speed over the ground, and whether the device was moved.
+        var knots: Double?
+        var isMoved: Bool?
+        /// For a reader: how loud the engine was, and the lines between the beats against one cylinder, dB.
+        var level: Double?
+        /// air
+        var feet: Double?
+        /// notice
+        var kind: EngineNotice.Kind?
+        var isSure: Bool?
     }
 
     /// Whether the sound is of use. Everything else can be put right at home: the replay can change the taps, the engine and
@@ -191,7 +222,8 @@ struct EngineRecording: Identifiable, Equatable {
     init?(_ folder: URL) {
         let d = Self.decoder(), log = folder.appendingPathComponent(Self.logName), newline = UInt8(ascii: "\n")
         guard let data = try? Data(contentsOf: log, options: .mappedIfSafe),
-              let header = try? d.decode(Header.self, from: data[..<(data.firstIndex(of: newline) ?? data.endIndex)]), header.rate > 0
+              let header = try? d.decode(Header.self, from: data[..<(data.firstIndex(of: newline) ?? data.endIndex)]),
+              header.rate > 0 || header.kind == .flight
         else { return nil }
         self.folder = folder
         self.header = header
@@ -204,8 +236,8 @@ struct EngineRecording: Identifiable, Equatable {
         result = last(.result)
         quality = last(.end)?.quality
         let size = (try? folder.appendingPathComponent(Self.soundName).resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-        bytes = size
-        seconds = Double(max(0, size - Self.soundHeaderBytes) / 2) / Double(header.rate)
+        bytes = size + (header.kind == .flight ? data.count : 0)
+        seconds = header.kind == .flight ? (last(.end) ?? last(.look))?.t ?? 0 : Double(max(0, size - Self.soundHeaderBytes) / 2) / Double(header.rate)
         notes = (try? Data(contentsOf: folder.appendingPathComponent(Self.notesName)))
             .flatMap { try? Self.decoder().decode(Notes.self, from: $0) } ?? Notes()
     }
@@ -260,14 +292,32 @@ struct EngineRecordingList {
     var problems: [String] = []
     /// There is something to share or delete, even if it is a recording that cannot be read and is not in `all`.
     var isAnything = false
+    /// A test build has left reports of flights, and this build has no list of them. They can only be deleted, with everything else.
+    var hasFlights = false
+    var isEmpty: Bool { !isAnything && !hasFlights }
 }
 
 extension EngineRecordingList {
-    /// `except`: the recording that is being made.
-    init(in directory: URL, except: URL? = nil) {
-        all = EngineRecording.all(in: directory).filter { $0.id != except?.lastPathComponent }
+    /// `except`: what is being written just now, a recording and the log of a flight.
+    init(in directory: URL, except: URL?...) {
+        let open = Set(except.compactMap { $0?.lastPathComponent })
+        all = EngineRecording.all(in: directory).filter { !open.contains($0.id) }
         let text = (try? String(contentsOf: directory.appendingPathComponent(EngineRecording.problemsName), encoding: .utf8)) ?? ""
         problems = text.split(separator: "\n").reversed().map(String.init)
-        isAnything = (try? FileManager.default.contentsOfDirectory(atPath: directory.path))?.isEmpty == false
+        isAnything = Self.names(directory).contains { !open.contains($0) }
+    }
+
+    private static func names(_ directory: URL) -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] }
+
+    /// Also what no list shows: a recording that cannot be read, and the list of what was not recorded. But not what is being written just now,
+    /// because the rest of it would go into a file that is gone. `flights`: what a test build noted about flights goes too, in a build that has no
+    /// list of them. False: something could not be deleted.
+    static func deleteAll(in directory: URL, flights: EngineFlightStore? = nil, except: URL?...) -> Bool {
+        let open = Set(except.compactMap { $0?.lastPathComponent })
+        var isDone = flights?.removeAll() ?? true
+        for name in names(directory) where !open.contains(name) {
+            if (try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))) == nil { isDone = false }
+        }
+        return isDone
     }
 }

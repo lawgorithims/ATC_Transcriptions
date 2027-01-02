@@ -15,6 +15,7 @@ struct MapObjectSheet: View {
             MapObjectView(result: result, onCommit: onCommit, onClose: { dismiss() })
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+        .showsEngineBanner()
         .presentationDetents([.medium, .large])
         .tint(model.palette.accent)
         .preferredColorScheme(model.theme.colorScheme)

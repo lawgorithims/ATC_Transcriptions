@@ -80,6 +80,8 @@ requirements.txt
 Engine recordings*
 *[0-9][0-9].[0-9][0-9].[0-9][0-9]*mag check*
 *[0-9][0-9].[0-9][0-9].[0-9][0-9]*sound screen*
+# The log of a flight has no sound, but the tail number, the time, the altitude and the speed.
+*[0-9][0-9].[0-9][0-9].[0-9][0-9]*flight*
 
 # Exception: short proof-of-life snippets for diagnostics/diagnostic.py travel with the repo
 !python-legacy/tests/diagnostic_data/*.wav

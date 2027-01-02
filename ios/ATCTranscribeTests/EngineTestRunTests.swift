@@ -25,6 +25,14 @@ final class EngineTestRunTests: XCTestCase {
         XCTAssertFalse((EngineTestRun.steady.steps(lycoming) + EngineTestRun.usualPlace.steps(lycoming)).contains { $0.contains("ngines") || $0.contains("One engine") })
     }
 
+    func testADieselHasNoMagsToCheck() {
+        let diesel = PowerplantSpec(cylinders: 4, propBlades: 3, gearRatio: 0.59, rpmMin: 800, rpmMax: 3_880, ignition: .diesel, propeller: .constantSpeed)
+        XCTAssertEqual(EngineTestRun.atTheAirplane(diesel), [.steady, .engineOff])
+        XCTAssertEqual(EngineTestRun.atTheAirplane(lycoming), [.steady, .usualPlace, .secondPlace, .thirdPlace, .engineOff])
+        XCTAssertFalse(EngineTestRun.steady.steps(diesel).contains { $0.contains("BOTH") })
+        XCTAssertTrue(EngineTestRun.steady.steps(lycoming).contains { $0.contains("switch on BOTH") })
+    }
+
     func testTheRPMFitsTheEngine() {
         XCTAssertEqual([0.37, 0.445, 0.555].map { EngineTestRun.rpm($0, lycoming) }, ["1000 RPM", "1200 RPM", "1500 RPM"])
         let rotax = PowerplantSpec(engineCount: 1, cylinders: 4, propBlades: 3, gearRatio: 1 / 2.43, rpmMin: 1_400, rpmMax: 5_800)
@@ -109,7 +117,7 @@ final class EngineTestRunTests: XCTestCase {
         XCTAssertEqual(state(.home, [try made(.home, good, started: lastWeek)]), .done("2:30 recorded"))
         // So is each airplane: neither the rehearsal of the same morning nor the airplane before counts for this one.
         for (tail, type) in [("PRACTICE", "C172"), ("N67890", "PA28"), ("N12345", "PA28"), ("", "C172")] {
-            for run in EngineTestRun.atTheAirplane {
+            for run in EngineTestRun.atTheAirplane(lycoming) {
                 let other = try made(run, good, hasResult: true, callsign: tail, type: type)
                 XCTAssertEqual(state(run, [other]), .open, "\(run.rawValue) of \(tail) \(type)")
                 XCTAssertEqual(run.state([other], of: airplane(tail, type)), .done("2:30 recorded"))
@@ -188,8 +196,8 @@ final class EngineTestRunTests: XCTestCase {
         XCTAssertEqual(problem { _ in }, "")
         XCTAssertEqual(problem { $0.power.batteryLevel = 0.1; $0.power.lowPowerMode = true }, "")
         XCTAssertTrue(problem { $0.power.thermal = .serious }.contains("too hot"))
-        XCTAssertTrue(problem { $0.microphone = .denied }.contains("Settings app"))
-        XCTAssertTrue(problem { $0.microphone = .undetermined }.contains("microphone"))
+        XCTAssertEqual(problem { $0.microphone = .denied }, "Obelisk is not allowed to use the microphone. You can allow it in this device's Settings app.")
+        XCTAssertEqual(problem { $0.microphone = .undetermined }, "Obelisk is not allowed to use the microphone yet.")
         XCTAssertTrue(problem { $0.freeBytes = 900_000_000 }.contains("1 GB"))
         XCTAssertEqual(problem { $0.freeBytes = nil }, "", "nobody knows")
     }

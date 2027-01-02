@@ -59,6 +59,82 @@ final class AircraftHangarTests: XCTestCase {
         model.aircraftProfiles = [robinson, cessna]
         XCTAssertEqual(model.engineListenerAircraft?.callsign, cessna.callsign, "the only one left")
         XCTAssertNil(hangar(filing: robinson, cessna).engineListenerAircraft, "never another one than the filed one")
+        // An airplane that is deleted from the hangar stays in the flight plan.
+        let sold = skyhawk(), after = hangar(filing: sold, AircraftProfile(callsign: "N1", type: "C182", powerplant: PowerplantSpec()))
+        after.deleteAircraft(sold)
+        XCTAssertEqual(after.engineListenerOnly?.callsign, "N1")
+        XCTAssertNil(after.engineListenerAircraft, "the plan names another one")
+        XCTAssertEqual(after.engineListenerFiled?.callsign, sold.callsign)
+        XCTAssertEqual(after.engineListenerFiled?.id, after.engineListenerFiled?.id, "the same airplane each time")
+    }
+
+    /// In flight a cleared plan changes nothing for the listener, and another filed airplane does, also one that it cannot listen to.
+    @MainActor
+    func testTheListenerKnowsThatAnAirplaneIsFiled() {
+        let robinson = AircraftProfile(callsign: "N44RH", type: "R44", isRotorcraft: true, powerplant: PowerplantSpec()), cessna = skyhawk()
+        for filed in [robinson, cessna] {
+            let model = hangar(filing: filed)
+            XCTAssertNil(model.engineListenerAircraft, filed.callsign)
+            XCTAssertEqual(model.engineListenerFiled?.id, filed.id, filed.callsign)
+        }
+        FlightPlan.clear()
+        XCTAssertNil(AppModel().engineListenerFiled)
+    }
+
+    /// An airplane can be saved with a type alone. Filing it counted as filing nothing, and the listener took the engine details of another one.
+    @MainActor
+    func testTheListenerKnowsAnAirplaneWithoutACallsign() {
+        let own = AircraftProfile(callsign: "N1", type: "Aquila A210", powerplant: PowerplantSpec()), rented = AircraftProfile(type: "C172")
+        let model = hangar(filing: own, rented)
+        XCTAssertEqual(model.engineListenerAircraft?.id, own.id)
+        model.selectAircraft(rented)
+        XCTAssertEqual(model.flightPlan?.callsign, "", "setup")
+        XCTAssertEqual(model.engineListenerFiled?.id, rented.id)
+        XCTAssertNil(model.engineListenerAircraft, "nobody described its engine, and it is not the other one")
+        model.aircraftProfiles[1].powerplant = PowerplantSpec()
+        XCTAssertEqual(model.engineListenerAircraft?.id, rented.id)
+    }
+
+    /// It gets another type, and then its callsign. The plan has to follow, or nobody knows any more which airplane is filed.
+    @MainActor
+    func testThePlanFollowsAnAirplaneThatWasFiledWithoutACallsign() {
+        var mine = AircraftProfile(type: "Cessna 172", powerplant: PowerplantSpec())
+        let model = AppModel()
+        model.aircraftProfiles = [mine, seneca()]
+        model.selectAircraft(mine)
+        mine.type = "Cessna 172S"
+        model.updateAircraft(mine)
+        XCTAssertEqual(model.flightPlan?.aircraftType, "Cessna 172S")
+        XCTAssertEqual(model.engineListenerAircraft?.id, mine.id)
+        mine.callsign = "N345AB"
+        model.updateAircraft(mine)
+        XCTAssertEqual(model.flightPlan?.callsign, "N345AB")
+        XCTAssertEqual(model.selectedAircraft?.id, mine.id)
+        XCTAssertEqual(model.engineListenerAircraft?.id, mine.id)
+        // The other one is not filed, and its edit leaves the plan alone.
+        var other = model.aircraftProfiles[1]
+        other.type = "Seneca II"
+        model.updateAircraft(other)
+        XCTAssertEqual(model.flightPlan?.aircraftType, "Cessna 172S")
+    }
+
+    /// OK on "cannot listen to this airplane" counts for that one for good. Two that are not in the hangar any more are still two.
+    @MainActor
+    func testEachAirplaneThatIsMissingHasItsOwnId() {
+        var seen: Set<UUID> = []
+        for (callsign, type) in [("N1", "C172"), ("N2", "C172"), ("", "C172"), ("", "C182"), ("N345AB", "Cessna 172"), ("N345AC", "Cessna 172")] {
+            let sold = AircraftProfile(callsign: callsign, type: type), model = AppModel()
+            model.aircraftProfiles = [sold]
+            model.selectAircraft(sold)
+            model.deleteAircraft(sold)
+            let filed = model.engineListenerFiled
+            XCTAssertEqual(filed?.displayLine, sold.displayLine)
+            XCTAssertNil(model.engineListenerAircraft)
+            XCTAssertEqual(filed?.id, model.engineListenerFiled?.id, "the same airplane each time")
+            if let filed { XCTAssertTrue(seen.insert(filed.id).inserted, sold.displayLine) }
+            FlightPlan.clear()
+        }
+        XCTAssertEqual(seen.count, 6)
     }
 
     /// THE REPORTED BUG. Correcting the airplane you are not flying must leave the plan alone.

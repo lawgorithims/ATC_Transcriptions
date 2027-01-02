@@ -5,7 +5,7 @@ import Foundation
 
 let usage = """
 usage: replay.sh [options] <recording folder, folder of recordings, or zip file> ...
-  --windows          every reading, not only one line for each tap
+  --windows          every reading, not only one line for each tap; of a flight, every look at the sound
   --taps "both 5, left 14, both 23, right 32, both 41"
                      play it as a mag check with these taps, in seconds from the start of the sound
   --engine "cylinders 4, blades 2, gear 1, engines 1, mags 2"
@@ -141,7 +141,8 @@ func table(_ title: String, _ log: [EngineRecording.Event]) {
     }
 }
 
-/// What was found and how the check ended, without the numbers in it: they are never twice the same.
+/// What was found, without the numbers in it: they are never twice the same. Not how the check ended, because a recording that begins a little
+/// later can be over before the last BOTH is confirmed.
 func kinds(_ s: MagCheckAssist.Summary) -> [String] {
     let found = s.findings.map { f -> String in
         switch f {
@@ -153,7 +154,7 @@ func kinds(_ s: MagCheckAssist.Summary) -> [String] {
         }
     }
     if case .differs = s.closing { return found + ["differs"] }
-    return found + ["\(s.closing)"]
+    return found
 }
 
 /// How far each number of the result is from its limit, and by how much it changes when the listener looks at other moments:
@@ -190,9 +191,46 @@ func notes(_ r: EngineRecording) {
     print("  notes: " + said.joined(separator: ". "))
 }
 
+func about(_ h: EngineRecording.Header) {
+    print("  \(h.callsign.isEmpty ? h.type : h.callsign): \(h.powerplant.engineCount == 2 ? "2 engines, each " : "")\(h.powerplant.cylinders) cylinders, "
+          + "\(h.powerplant.propBlades) blades, gear ratio \(text(h.powerplant.gearRatio, 3)), \(h.powerplant.ignition.rawValue)"
+          + h.about.sorted { $0.key < $1.key }.map { ", \($0.key): \($0.value)" }.joined())
+    print("  \(h.app) on \(h.device)")
+}
+
+/// A flight has no sound: its numbers go to the watch again.
+@MainActor
+func flight(_ folder: URL, _ r: EngineRecording, _ log: [EngineRecording.Event]) throws {
+    let h = options.corrected(r.header)
+    guard h.powerplant.isValid else { throw EngineReplay.Problem.engineOutOfRange(h.powerplant.problems()) }
+    print("== \(folder.lastPathComponent)")
+    about(h)
+    if !options.taps.isEmpty { print("  A flight has no sound, so it cannot be played as a mag check.") }
+    if (h.powerplant.cylinders, h.powerplant.gearRatio) != (r.header.powerplant.cylinders, r.header.powerplant.gearRatio) {
+        print("  RPM and the tones were measured in the air with the details that the pilot had entered, so this does not show what the app would have noticed with these.")
+    }
+    guard let f = EngineReplay.fly(log, h.powerplant) else { return print("  This engine is not watched in flight.\n") }
+    let heard = f.looks.filter(\.isHeard), last = f.looks.last?.time ?? 0
+    print("  \(f.looks.count) looks at the sound in \(text(last / 60)) minutes, engine heard in \(heard.count), device moved \(log.filter { $0.isMoved == true }.count) times")
+    notes(r)
+    func line(_ at: Double, _ kind: EngineNotice.Kind, _ isSure: Bool) -> String { "    \(pad(text(at / 60, 1), 6)) min  \(pad(kind.rawValue, 14)) \(isSure ? "told in flight" : "for the list")" }
+    let was = f.before.map { line($0.at, $0.kind, $0.isSure) }, now = f.after.map { line($0.time, $0.kind, $0.isSure) }
+    print("  noticed in the app:" + (was.isEmpty ? " nothing" : "\n" + was.joined(separator: "\n")))
+    print("  noticed by this code:" + (f.isSame ? " the same" : now.isEmpty ? " nothing" : "\n" + now.joined(separator: "\n")))
+    if options.showsWindows {
+        let widths = [9, 9, 9, 9, 9]
+        print("\n  " + row(["min", "RPM", "level", "between", "jumps"], widths))
+        for l in f.looks {
+            print("  " + row([text(l.time / 60, 1)] + (l.isHeard ? [text(l.rpm), text(l.levelDB, 1), text(l.between, 1), text(l.unevenness, 1)] : ["not heard"]), widths))
+        }
+    }
+    print("")
+}
+
 @MainActor
 func report(_ folder: URL) throws {
     guard let r = EngineRecording(folder), let log = EngineRecording.readLog(folder) else { throw EngineReplay.Problem.notARecording(folder) }
+    if r.header.kind == .flight { return try flight(folder, r, log.events) }
     let sound = folder.appendingPathComponent(EngineRecording.soundName), played = try ReplaySound(sound), h = options.corrected(r.header)
     guard h.powerplant.isValid else { throw EngineReplay.Problem.engineOutOfRange(h.powerplant.problems()) }
     let steps = options.taps.isEmpty ? EngineReplay.steps(log.events, rate: h.rate) : EngineReplay.steps(taps: options.taps, in: played)
@@ -203,10 +241,7 @@ func report(_ folder: URL) throws {
     let o = play(0), others = o.summary == nil ? [] : [400, 800, 1_200, 1_600].map(play), isAsItWas = options.taps.isEmpty && options.engine.isEmpty
 
     print("== \(folder.lastPathComponent)")
-    print("  \(h.callsign.isEmpty ? h.type : h.callsign): \(h.powerplant.engineCount == 2 ? "2 engines, each " : "")\(h.powerplant.cylinders) cylinders, "
-          + "\(h.powerplant.propBlades) blades, gear ratio \(text(h.powerplant.gearRatio, 3)), \(h.powerplant.ignition.rawValue)"
-          + h.about.sorted { $0.key < $1.key }.map { ", \($0.key): \($0.value)" }.joined())
-    print("  \(h.app) on \(h.device)")
+    about(h)
     print("  " + h.microphone.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
     if let l = level(sound) {
         print("  \(text(r.seconds, 1)) s at \(h.rate) a second, loudest \(decibels(l.peak)) dBFS, average \(decibels(l.average)) dBFS, \(l.full) samples at full scale")

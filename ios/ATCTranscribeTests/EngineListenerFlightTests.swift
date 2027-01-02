@@ -6,51 +6,31 @@ import XCTest
 /// analysis, mag check. Each test pins something that was wrong, or would be easy to break:
 ///  - the mag check read BOTH wrong in 460 of 480 simulated checks (it locked onto half or double the RPM);
 ///  - it took the tap for the switch, so a mag that stays live could hide behind the other mag's drop;
-///  - listening stopped after about 10 minutes, because every duty cycle counted as a failed start;
-///  - in-flight alerts were false on a third or more of first flights, so this build must not make any.
+///  - listening stopped after about 10 minutes, because every pause of the microphone counted as a failed start.
+/// Listening in flight has its own tests (`EngineFlightTests`).
 @MainActor
 final class EngineListenerFlightTests: XCTestCase {
     typealias Position = MagCheckAssist.Position
 
-    override func setUp() async throws {
-        let key = EngineListener.inFlightKey, before = UserDefaults.standard.object(forKey: key)
-        UserDefaults.standard.set(false, forKey: key)
-        addTeardownBlock { UserDefaults.standard.set(before, forKey: key) }
-    }
-
     /// `otherIdle`: a twin, and the RPM of its other engine.
     private func cockpit(_ kind: SimEngine.Kind = SimEngine.o360, seed: UInt64 = 1, tailpipes: Int = 1, rpm: Double? = nil,
-                         otherIdle: Double? = nil, inFlightAllowed: Bool = false) -> SimCockpit {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("EngineFlight-\(UUID().uuidString)", isDirectory: true)
+                         otherIdle: Double? = nil) -> SimCockpit {
         let engine = SimEngine(kind, seed: seed, tailpipes: tailpipes, rpm: rpm ?? 0.37 * Double(kind.spec.rpmMax))
         let other = otherIdle.map { SimEngine(kind, seed: seed + 500_000, tailpipes: tailpipes, rpm: $0) }
         other?.power = 0.12
         other?.wind = 0         // the first engine has it already
-        let c = SimCockpit(engine, other: other, store: PowerplantBaselineStore(directory: dir), inFlightAllowed: inFlightAllowed)
-        addTeardownBlock { @MainActor in
-            c.listener.shutdown()
-            try? FileManager.default.removeItem(at: dir)
-        }
+        let c = SimCockpit(engine, other: other)
+        addTeardownBlock { @MainActor in c.listener.shutdown() }
         return c
-    }
-
-    private func judged(_ c: SimCockpit) -> Bool {
-        switch c.listener.assessment {
-        case .normal, .differsFromBaseline: return true
-        case .noAssessment, nil: return false
-        }
-    }
-
-    private func savedFiles(_ c: SimCockpit) -> Int {
-        (try? FileManager.default.contentsOfDirectory(atPath: c.store.directory.path).count) ?? 0
     }
 
     // MARK: - A run-up
 
     private func guide(_ c: SimCockpit) -> MagCheckGuide { MagCheckGuide(c.listener, c.aircraft.powerplant ?? PowerplantSpec()) }
 
-    /// RPM on BOTH: about where every run-up is.
-    private func runUpRPM(_ c: SimCockpit) -> Double { 0.67 * Double(c.engine.kind.spec.rpmMax) }
+    /// RPM on BOTH, as a share of redline: about where most run-ups are.
+    private var runUpShare = 0.67
+    private func runUpRPM(_ c: SimCockpit) -> Double { runUpShare * Double(c.engine.kind.spec.rpmMax) }
 
     /// The sheet opens at idle, and then the throttle goes to run-up RPM.
     private func open(_ c: SimCockpit) {
@@ -139,6 +119,37 @@ final class EngineListenerFlightTests: XCTestCase {
             assertDrops(c, 75, 100, kind.name)
             XCTAssertEqual(c.listener.magSummary?.findings, [], "\(kind.name): nothing is wrong with it")
             XCTAssertLessThan(hold, 9, "\(kind.name): the pilot should not have to hold a position for long")
+        }
+    }
+
+    /// A Rotax 915 is checked at 2,500 RPM, a ULPower at 1,500 and a converted VW from 1,600. On other engines that is a taxi.
+    func testEnginesThatAreCheckedAtLowRPM() {
+        let fours = [0, 0, 1, 1], low: [(SimEngine.Kind, Double)] = [
+            (.init(name: "Rotax 915", spec: PowerplantSpec(cylinders: 4, propBlades: 3, gearRatio: 0.393, rpmMin: 1_800, rpmMax: 5_800), stack: fours), 2_500),
+            (.init(name: "UL350", spec: PowerplantSpec(cylinders: 4, propBlades: 2, rpmMin: 800, rpmMax: 3_300), stack: fours), 1_500),
+            (.init(name: "AeroVee", spec: PowerplantSpec(cylinders: 4, propBlades: 2, rpmMin: 850, rpmMax: 3_400), stack: fours), 1_600),
+        ]
+        for (i, (kind, rpm)) in low.enumerated() {
+            runUpShare = rpm / Double(kind.spec.rpmMax)
+            let c = cockpit(kind, seed: 20 + UInt64(i))
+            XCTAssertLessThan(runUp(c, left: 70, right: 85), 12, kind.name)
+            assertDrops(c, 70, 85, kind.name)
+            XCTAssertEqual(c.listener.magSummary?.findings, [], kind.name)
+        }
+        XCTAssertEqual(MagCheckAssist.runUp(SimEngine.fleet[5].spec).lowerBound, 0.5, "a Rotax 912 warms up at 2,500 RPM and is checked at 4,000")
+    }
+
+    /// Six cylinders fire three times a turn and two blades pass twice: that sound fits one and a half times the RPM nearly as well. Nobody
+    /// runs such an engine up so high, so it is not looked for there.
+    func testSixesWithTwoBladesAreNotReadTooHigh() {
+        let six = PowerplantSpec(cylinders: 6, propBlades: 2), fast = PowerplantSpec(cylinders: 6, propBlades: 2, rpmMin: 800, rpmMax: 3_300)
+        for (spec, rpm) in [(six, 1_600.0), (PowerplantSpec(cylinders: 6, propBlades: 2, rpmMax: 2_850), 1_700), (fast, 1_500)] {
+            let range = MagCheckAssist.runUp(spec), top = Double(spec.rpmMax)
+            XCTAssertTrue(range.contains(rpm / top))
+            XCTAssertFalse(range.contains(1.5 * rpm / top), "\(rpm) of \(top)")
+        }
+        for other in [PowerplantSpec(cylinders: 6, propBlades: 3), PowerplantSpec(cylinders: 4), PowerplantSpec(cylinders: 6, propBlades: 2, gearRatio: 0.667)] {
+            XCTAssertEqual(MagCheckAssist.runUp(other), MagCheckAssist.runUpShare)
         }
     }
 
@@ -493,7 +504,7 @@ final class EngineListenerFlightTests: XCTestCase {
                 XCTAssertTrue(guide(c).text.contains("If the engine quit, stop the check: RIGHT does not fire, or the switch was on OFF."), "\(kind.name): \(guide(c).text)")
                 XCTAssertNil(c.listener.magRPM[2], "\(kind.name): RIGHT was not read")
                 check(c, .both, both)
-                XCTAssertTrue(guide(c).text.contains("If the engine quit or ran badly on RIGHT, stop the check: that mag is bad, or the switch was on OFF."), "\(kind.name): \(guide(c).text)")
+                XCTAssertTrue(guide(c).text.contains("If the engine quit on RIGHT, stop the check: that mag does not fire, or the switch was on OFF."), "\(kind.name): \(guide(c).text)")
             }
         }
     }
@@ -510,7 +521,7 @@ final class EngineListenerFlightTests: XCTestCase {
                 c.run(comesBack ?? 0)
                 if comesBack != nil { c.engine.settling = 0.7; c.engine.power = 0.35; c.engine.rpmTarget = both }
                 c.run(10) { self.guide(c).text.contains("quit") }
-                XCTAssertTrue(guide(c).text.contains("ran badly on RIGHT, stop the check: that mag is bad, or the switch was on OFF."), "\(what): \(guide(c).text)")
+                XCTAssertTrue(guide(c).text.contains("quit on RIGHT, stop the check: that mag does not fire, or the switch was on OFF."), "\(what): \(guide(c).text)")
                 XCTAssertTrue(guide(c).needsAttention, what)
                 guard comesBack == nil else { continue }
                 c.run(30) {
@@ -607,9 +618,9 @@ final class EngineListenerFlightTests: XCTestCase {
         c.engine.rpmTarget = 0.55 * 1_800
         c.run(12) { c.listener.magRestart != nil }
         XCTAssertEqual(c.listener.magRestart, .fellFar)
-        XCTAssertTrue(guide(c).text.contains("RPM fell very far on RIGHT. If the engine quit or nearly quit, stop the check: that mag is bad"), guide(c).text)
+        XCTAssertTrue(guide(c).text.contains("RPM fell very far on RIGHT. If the engine quit or nearly quit, stop the check: that mag does not fire as it should"), guide(c).text)
         check(c, .both, 1_800)
-        XCTAssertTrue(guide(c).text.contains("ran badly on RIGHT"), guide(c).text)
+        XCTAssertTrue(guide(c).text.contains("quit on RIGHT, stop the check"), guide(c).text)
     }
 
     /// The reason for a wait goes away when nothing is heard any more: nobody knows whether it still holds.
@@ -837,9 +848,8 @@ final class EngineListenerFlightTests: XCTestCase {
         }
     }
 
-    /// The result stays, and the microphone is off, until the pilot starts over.
+    /// Half of run-up RPM. On these airplanes twice that was read, and the check was over with everything in order.
     func testAnIdleIsNotTakenForBoth() {
-        // Half of run-up RPM. On these airplanes twice that was read, and the check was over with everything in order.
         for (kind, seed, tailpipes, both, idle, isLive, taps) in [(0, UInt64(700_000), 1, 1_738.0, 873.0, false, true), (3, 700_024, 2, 1_853, 913, false, false),
                                                                   (4, 700_032, 1, 2_103, 1_058, false, false), (0, 700_049, 2, 1_681, 842, true, false)] {
             let c = cockpit(SimEngine.fleet[kind], seed: seed, tailpipes: tailpipes), what = "\(c.engine.kind.name), airplane \(seed)"
@@ -856,6 +866,7 @@ final class EngineListenerFlightTests: XCTestCase {
         }
     }
 
+    /// The result stays, and the microphone is off, until the pilot starts over.
     func testTheResultStaysUntilStartOver() {
         let c = cockpit(seed: 81)
         runUp(c, left: 60, right: 95)
@@ -869,10 +880,10 @@ final class EngineListenerFlightTests: XCTestCase {
         c.run(15)
         XCTAssertEqual(c.listener.magSummary, result)
         XCTAssertEqual(c.mic.starts, 1)
-        c.engineListenerAirborne = true
+        c.engineListenerConditions = SimCockpit.cruise
         c.run(60)
         XCTAssertEqual(c.mic.starts, 1, "nor in flight, when nobody tapped Done")
-        c.engineListenerAirborne = false
+        c.engineListenerConditions = SimCockpit.parked
         c.listener.resetMagCheck()
         assertEmpty(c, "Start over")
         XCTAssertTrue(c.mic.isRunning, "and listens again")
@@ -1010,18 +1021,6 @@ final class EngineListenerFlightTests: XCTestCase {
 
     // MARK: - Listening for a long time
 
-    /// The old limit of 20 microphone starts counted every duty cycle, so listening ended after 10 minutes.
-    func testInFlightListeningOutlastsTheRestartLimit() {
-        let c = cockpit(rpm: 2_400, inFlightAllowed: true)
-        c.engineListenerAirborne = true
-        c.listener.inFlightEnabled = true
-        c.run(12 * 60)
-        XCTAssertGreaterThan(c.mic.starts, EngineListener.maxMicStarts, "the test must pass the old limit")
-        let heard = c.listener.displayRevision
-        c.run(2 * 60)
-        XCTAssertGreaterThan(c.listener.displayRevision, heard + 5, "still listening after 12 minutes")
-    }
-
     func testAMicrophoneThatFailsIsRetriedGentlyAndRecovers() {
         let c = cockpit()
         c.mic.refusal = "The microphone could not start."
@@ -1153,46 +1152,6 @@ final class EngineListenerFlightTests: XCTestCase {
             c.run(5)
             XCTAssertEqual(c.listener.latest?.rpm ?? 0, 600, accuracy: 30, "airplane \(seed)")
         }
-    }
-
-    // MARK: - In flight, this build only listens when asked
-
-    /// An older build, or one with in-flight listening, learned this airplane's normal and saved it.
-    func testASavedNormalIsNeitherUsedNorChanged() {
-        let c = cockpit(rpm: 2_400)
-        c.engine.power = 0.7
-        var normal = PowerplantBaseline()
-        for i in 0..<60 {
-            normal.learn(EngineWindowResult(rpm: 2_400, confidence: 3, horDB: -30 + Double(i % 3), floorDB: -40, clipped: false))
-        }
-        XCTAssertTrue(c.store.save(normal, aircraft: c.aircraft.id, spec: c.engine.kind.spec))
-        c.engineListenerAirborne = true
-        c.listener.beginWatching(c.aircraft)
-        c.run(30) { judged(c) }
-        XCTAssertFalse(judged(c), "\(String(describing: c.listener.assessment))")
-        XCTAssertEqual(c.listener.baselineWindows, 0)
-        c.listener.shutdown()
-        XCTAssertEqual(c.store.load(aircraft: c.aircraft.id, spec: c.engine.kind.spec), normal)
-    }
-
-    func testNothingIsJudgedLearnedOrSavedInFlight() {
-        XCTAssertFalse(Features.engineInFlightListening, "needs real recordings first: see Features")
-        let c = cockpit(rpm: 2_400)
-        c.engine.power = 0.7
-        c.engineListenerAirborne = true
-        c.listener.inFlightEnabled = true          // left on by an older build
-        c.run(2 * 60)
-        XCTAssertEqual(c.mic.starts, 0, "the microphone stays off until a screen is opened")
-        c.listener.beginWatching(c.aircraft)
-        c.run(30)
-        c.engine.deadCylinder = 1
-        c.run(30) { judged(c) || c.listener.alert != nil }
-        XCTAssertGreaterThan(c.listener.displayRevision, 90, "it does listen")
-        XCTAssertFalse(judged(c), "\(String(describing: c.listener.assessment))")
-        XCTAssertNil(c.listener.alert)
-        XCTAssertEqual(c.listener.baselineWindows, 0)
-        c.listener.shutdown()
-        XCTAssertEqual(savedFiles(c), 0)
     }
 }
 

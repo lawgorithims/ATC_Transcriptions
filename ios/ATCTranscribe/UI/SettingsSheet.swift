@@ -51,7 +51,7 @@ struct SettingsSheet: View {
                     }
                     categoryLink("Account", account.isSignedIn ? "person.crop.circle.fill" : "person.crop.circle",
                                  accountSubtitle, id: "settings-cat-account") {
-                        AccountScreen()
+                        AccountScreen().showsEngineBanner().environmentObject(model)
                     }
                     categoryLink("Traffic & connections", "dot.radiowaves.up.forward", "ADS-B · Stratux · ForeFlight",
                                  id: "settings-cat-connections") {
@@ -59,17 +59,17 @@ struct SettingsSheet: View {
                     }
                     categoryLink("Charts & downloads", "map", "Offline VFR/IFR charts & approach plates",
                                  id: "settings-cat-downloads") {
-                        DownloadsView(bag: model.plateBag).environmentObject(model)
+                        DownloadsView(bag: model.plateBag).showsEngineBanner().environmentObject(model)
                     }
                     categoryLink("Data activity", "wifi.exclamationmark",
                                  "What the app is downloading \u{00B7} pause \u{00B7} prioritise",
                                  id: "settings-cat-netactivity") {
-                        NetworkActivityView().environmentObject(model)
+                        NetworkActivityView().showsEngineBanner().environmentObject(model)
                     }
                     categoryLink("Satellites", "antenna.radiowaves.left.and.right",
                                  "Predicted GPS geometry · interference check",
                                  id: "settings-cat-satellites") {
-                        SatellitesView().environmentObject(model)
+                        SatellitesView().showsEngineBanner().environmentObject(model)
                     }
                     categoryLink("General", "gearshape", "Display · GPS alerts · what’s new",
                                  id: "settings-cat-general") {
@@ -86,6 +86,7 @@ struct SettingsSheet: View {
                 .padding(16)
             }
             .background(p.bg)
+            .showsEngineBanner()
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -147,6 +148,7 @@ struct SettingsSheet: View {
             VStack(spacing: 16) { content() }.padding(16)
         }
         .background(model.palette.bg)
+        .showsEngineBanner()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -180,7 +182,7 @@ struct SettingsSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Compare globe vs flat idle cost with transcription OFF. mapFPS ≈ 0 at idle is the goal.")
                     .font(.dsLabelS).foregroundStyle(p.textDim)
-                NavigationLink { BatteryDiagnosticsView().environmentObject(model) } label: {
+                NavigationLink { BatteryDiagnosticsView().showsEngineBanner().environmentObject(model) } label: {
                     HStack {
                         Text("Live battery diagnostics").font(.callout).foregroundStyle(p.text)
                         Spacer()
@@ -545,7 +547,7 @@ struct SettingsSheet: View {
         }
         Card(title: "Battery") {
             NavigationLink {
-                BatteryDiagnosticsView().environmentObject(model)
+                BatteryDiagnosticsView().showsEngineBanner().environmentObject(model)
             } label: {
                 HStack {
                     Label("Battery diagnostics", systemImage: "battery.100.bolt")
@@ -565,7 +567,7 @@ struct SettingsSheet: View {
                 // Data sources, open-source notices and the NASA non-endorsement statement.
                 // Visible to everyone — unlike everything below it, this is not behind the unlock.
                 NavigationLink {
-                    AcknowledgementsView().environmentObject(model)
+                    AcknowledgementsView().showsEngineBanner().environmentObject(model)
                 } label: {
                     HStack {
                         Label("Acknowledgements", systemImage: "doc.text")
@@ -637,7 +639,7 @@ struct SettingsSheet: View {
                     .accessibilityIdentifier("settings-glide-bench")
                 }
                 NavigationLink {
-                    NotamCredentialView(store: model.notams, palette: p)
+                    NotamCredentialView(store: model.notams, palette: p).showsEngineBanner().environmentObject(model)
                 } label: {
                     HStack {
                         Label("NOTAM feed", systemImage: "bell.badge")
@@ -656,6 +658,7 @@ struct SettingsSheet: View {
                             .padding(16)
                     }
                     .background(p.bg)
+                    .showsEngineBanner().environmentObject(model)
                     .navigationTitle("What’s new")
                     .navigationBarTitleDisplayMode(.inline)
                 } label: {

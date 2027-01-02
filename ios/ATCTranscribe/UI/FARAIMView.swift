@@ -11,6 +11,7 @@ struct FARAIMSheet: View {
             FARAIMView()
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
         }
+        .showsEngineBanner()
         .tint(model.palette.accent)
     }
 }
@@ -639,6 +640,7 @@ struct AIMReaderView: View {
                     AIMContentsSheet(url: lib.aimURL) { page in showContents = false; pdf.go(page: page) }
                 }
             }
+            .showsEngineBanner()
             .environmentObject(model)
         }
         .task { await open() }

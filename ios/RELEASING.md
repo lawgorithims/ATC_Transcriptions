@@ -160,7 +160,7 @@ Release build above is unsigned.
 | `OBELISK_ENGINE_TEST` | What the build has | Where it may go |
 | --- | --- | --- |
 | `NO` | No engine screens, and it never asks for the microphone | TestFlight and the App Store |
-| `YES` | The mag check, the engine sound screen, a recorder and test runs ([`docs/ENGINE_TEST.md`](docs/ENGINE_TEST.md)) | Internal testers in TestFlight |
+| `YES` | The mag check, the engine sound screen, listening in flight, a recorder and test runs ([`docs/ENGINE_TEST.md`](docs/ENGINE_TEST.md)) | Internal testers in TestFlight |
 
 The limits of the listener come from simulated engines, and the App Store's privacy answers for it are not written. So the
 script marks a build with `YES` as internal, and App Store Connect then offers it neither to external testers nor for release.
@@ -171,7 +171,8 @@ Both kinds are the same app, so each upload replaces the one before it:
 - A build with `NO` takes the engine screens away from its testers. While somebody tests with real engines, let a build with
   `YES` follow it, from the same commit and with the next number.
 - After the first build with `YES`, every later one has to contain this code, with `NO` too. One without it cannot show the
-  recordings that a test build left on the device, and it forgets which ignition an aircraft has.
+  recordings that a test build left on the device (its card under Settings, Aircraft deletes them, and the notes about flights with them), and it
+  forgets which ignition and which prop pitch an aircraft has.
 - Set the website's version only to a build that every tester can get.
 
 Run the unit suite for the kind that you ship. Without the variable, `xcodegen generate` makes the kind without the

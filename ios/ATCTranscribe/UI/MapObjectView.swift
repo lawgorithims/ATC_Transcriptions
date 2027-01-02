@@ -115,12 +115,13 @@ struct MapObjectView: View {
         }
         .sheet(item: $activateTarget) { t in
             ActivateApproachSheet(candidates: t.candidates, contextLabel: t.proc.name)
-                .environmentObject(model)
+                .showsEngineBanner().environmentObject(model)
         }
         .sheet(item: $climateTarget) { target in
             // Pass the palette by value (not the whole model) so the climate sheet isn't re-rendered
             // by every live-data publish while it's open.
             AirportClimateView(palette: model.palette, theme: model.theme, ident: target.ident, coord: target.coord)
+                .showsEngineBanner().environmentObject(model)       // around it: it does not look at the model itself
         }
     }
 

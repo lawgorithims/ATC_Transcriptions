@@ -63,7 +63,8 @@ import Foundation
 struct MagCheckAssist {
     enum Position: Int, CaseIterable { case both = 0, left, right }
 
-    /// What is allowed, in crankshaft RPM. Many POHs allow less; the screen names the limits and says so.
+    /// What is allowed at most, in crankshaft RPM. Many POHs allow less, so drops within these are no pass: the screen sends the pilot to
+    /// the POH with them.
     struct Limits: Equatable {
         let maxDropRPM: Double
         let maxDifferenceRPM: Double
@@ -72,9 +73,10 @@ struct MagCheckAssist {
         static let lycoming = Limits(maxDropRPM: 175, maxDifferenceRPM: 50)
 
         /// nil where the maker's own limits count. A geared crankshaft turns faster. An electronic ignition alone loses less RPM
-        /// than a mag, so the two sides differ by more (measured by Aviation Consumer: 10 RPM on one, 110 on the mag beside it).
+        /// than a mag, so the two sides differ by more (measured by Aviation Consumer: 10 RPM on one, 110 on the mag beside it). And
+        /// radials are allowed far less: 100 RPM on an R-985, 65 on a DC-3.
         static func of(_ engine: PowerplantSpec) -> Limits? {
-            engine.gearRatio == 1 && engine.ignition == .magnetos ? .lycoming : nil
+            engine.gearRatio == 1 && engine.ignition == .magnetos && !engine.isRadial ? .lycoming : nil
         }
     }
 
@@ -185,8 +187,17 @@ struct MagCheckAssist {
     /// a small one by itself.
     static let backShare = 0.7
     /// Where a run-up can be, as a share of redline. Narrower than 2:1, so half and double the true RPM
-    /// are never both in it. RPM outside is found when it fits clearly better (`EngineAnalyzer`).
-    static let runUpShare = 0.50...0.98
+    /// are never both in it. RPM outside is found when it fits clearly better (`EngineAnalyzer`). A Cub that stands at full throttle turns
+    /// 0.92 of redline, and nobody checks the mags higher.
+    static let runUpShare = 0.50...0.93
+    /// The same for engines that turn fast and are checked low: a Rotax 915 at 2,500 RPM of 5,800, a ULPower at 1,500 of 3,300, a
+    /// converted VW from 1,600 of 3,400. A Rotax 912 is checked at 4,000 and warms up at 2,500, so that is no run-up there.
+    static let lowRunUpShare = 0.40...0.78
+    /// A six with two blades fires three times a turn and chops the air twice, so one and a half times its RPM fits the sound nearly as
+    /// well. There the top is lower, in both ranges: below one and a half times the usual run-up of nearly all of them. Of 6,000 simulated
+    /// checks of 20 engines 19 were read wrong without this and 7 with it, 6 of them of a Franklin at 1,600 RPM, and then the screen asks for
+    /// the tachometer. With a top of 0.85 there were 3, but an O-540 that is checked at 0.85 got no result in 7 of 300 (2026-12-31).
+    static let sixTop = 0.87, lowSixTop = 0.67
     /// Where one mag usually is, as a share of BOTH. Narrower than 3:2 too, and it leaves out 3/4: on a mag
     /// that brings no drop that is right at BOTH's own 3/4, which fits the sound of some engines.
     static let magShare = 0.77...1.05
@@ -242,6 +253,13 @@ struct MagCheckAssist {
     /// same, and the screen says that.
     static func judgesNoDrop(_ engine: PowerplantSpec) -> Bool { engine.ignition == .magnetos }
 
+    static func runUp(_ engine: PowerplantSpec) -> ClosedRange<Double> {
+        assert(engine.gearRatio > 0)
+        let isLow = engine.gearRatio < 0.4 || (engine.gearRatio == 1 && engine.rpmMax > 3_000), range = isLow ? lowRunUpShare : runUpShare
+        guard engine.cylinders == 6, engine.propBlades == 2, engine.gearRatio == 1 else { return range }
+        return range.lowerBound...(isLow ? lowSixTop : sixTop)
+    }
+
     /// Less than this is no drop, in whole RPM of the crankshaft.
     static func minDrop(_ engine: PowerplantSpec) -> Double {
         assert(engine.gearRatio > 0)
@@ -250,6 +268,8 @@ struct MagCheckAssist {
 
     let engine: PowerplantSpec
     let limits: Limits?
+    /// Where BOTH can be, as a share of redline.
+    let runUp: ClosedRange<Double>
     // The tolerances at this engine's crankshaft.
     private let steadySpan: Double
     private let nearBoth: Double
@@ -336,7 +356,8 @@ struct MagCheckAssist {
     private var newest = 0
 
     init(_ engine: PowerplantSpec = PowerplantSpec()) {
-        assert(MagCheckAssist.runUpShare.upperBound < 2 * MagCheckAssist.runUpShare.lowerBound, "half and double are never both in reach")
+        runUp = MagCheckAssist.runUp(engine)
+        assert(runUp.upperBound < 2 * runUp.lowerBound, "half and double are never both in reach")
         assert(MagCheckAssist.magShare.upperBound < 1.5 * MagCheckAssist.magShare.lowerBound)
         assert(PowerplantSpec.gearRatioRange.contains(engine.gearRatio))
         self.engine = engine
@@ -490,7 +511,7 @@ struct MagCheckAssist {
     func searchBand(redline: Double) -> ClosedRange<Double> {
         assert(redline.isFinite && redline > 0)
         let both = position != .both ? rpm[0] : (isInsisted ? .nan : lastBoth)
-        let share = both.isFinite ? MagCheckAssist.magShare : MagCheckAssist.runUpShare
+        let share = both.isFinite ? MagCheckAssist.magShare : runUp
         let whole = both.isFinite ? both : redline
         assert(whole > 0)
         return share.lowerBound * whole...share.upperBound * whole
@@ -501,7 +522,7 @@ struct MagCheckAssist {
     mutating func record(_ r: EngineWindowResult, lowest: Double = 0, frame: EngineDisplayFrame? = nil) {
         guard let p = position, closing == nil else { return }
         visit = min(visit + 1, MagCheckAssist.overdueWindows)
-        let usable = r.isMeasured && r.confidence >= RoughnessMonitor.minConfidence
+        let usable = r.isMeasured && r.confidence >= EngineWindowState.minConfidence
         let isIdle = usable && isReady && isIdle(r)
         unheard = usable ? 0 : unheard + 1
         if isUnheard && p != .both { visit = MagCheckAssist.overdueWindows }
@@ -772,7 +793,7 @@ struct MagCheckAssist {
         var best = 0.0
         for c in recentConfidence { best = max(best, c) }
         guard best > 0 else { return .nan }         // every window was too loud
-        assert(best >= RoughnessMonitor.minConfidence, "only windows that can be trusted are kept")
+        assert(best >= EngineWindowState.minConfidence, "only windows that can be trusted are kept")
         var sum = 0.0, n = 0
         for w in 0..<MagCheckAssist.steadyWindows where recentConfidence[w] >= MagCheckAssist.clearShare * best {
             let db = recentComb[w * MagCheckAssist.slots + k]
@@ -837,7 +858,7 @@ struct MagCheckAssist {
     func comb() -> Comb? {
         guard isReady else { return nil }
         let slots = MagCheckAssist.slots
-        var lines = [[Double]](repeating: [Double](repeating: .nan, count: slots), count: 3)
+        var lines = [[Double]](repeating: [Double](repeating: .nan, count: slots), count: 3)  // p10: alloc-ok once per run-up
         var references = lines
         for k in 0..<slots {
             for p in [Position.left, .right] {

@@ -82,7 +82,11 @@ struct MagCheckGuide: Equatable {
         let steps = "Turn the switch to BOTH, set run-up RPM, then tap BOTH."
         switch restart {
         case .interrupted: return "The sound was interrupted, so the check starts over. " + steps
-        case .rpmChanged: return "RPM changed, so BOTH is needed again. " + steps
+        case .rpmChanged:
+            return "RPM changed, so BOTH is needed again. " + steps
+                // A Rotax 915 may: its manual allows 250 RPM up or down.
+                + (engine.ignition == .electronic ? " If RPM went up by itself when one ignition was off, this check cannot measure it: go by your tach "
+                    + "and the manual." : "")
         case .notHeard:
             return "The engine was not heard for a while, so BOTH is needed again. " + ifStopped + "If it is running, turn the switch to BOTH, set run-up "
                 + "RPM, then tap BOTH."
@@ -93,8 +97,8 @@ struct MagCheckGuide: Equatable {
     }
 
     private var fellFar: String {
-        "RPM fell very far on \(suspect ?? "one mag"). If the engine quit or nearly quit, stop the check: that mag is bad, or the switch was on OFF. "
-            + "Find out which before flight. "
+        "RPM fell very far on \(suspect ?? "one mag"). If the engine quit or nearly quit, stop the check: that mag does not fire as it should, or the "
+            + "switch was on OFF. Find out which before flight. "
     }
 
     private func read(_ p: Position) -> String {
@@ -107,10 +111,11 @@ struct MagCheckGuide: Equatable {
         let first = again.map(MagCheckGuide.name).map { "RPM on BOTH was not the same as before \($0), so \($0) has to be read again. " }
             ?? "BOTH read. "
         guard let quitOn else { return first + turn.prefix(1).uppercased() + turn.dropFirst() }
-        let stop = "quit or ran badly on \(quitOn), stop the check: that mag is bad, or the switch was on OFF. "
+        let stop = "quit on \(quitOn), stop the check: that mag does not fire, or the switch was on OFF. "
+        let rough = "If it only ran rough, a plug can be fouled: go by your POH. "
         // The engine was quiet, and now nothing is heard: before anything else the pilot reads what to do with a stopped one.
         if mayHaveQuit && isLost { return "Engine not heard. If it " + stop + ifStopped + "If it runs well, " + turn }
-        return (isRead ? first : wait == .fell ? "RPM dropped. " : "") + "If the engine " + stop + "If not, " + turn
+        return (isRead ? first : wait == .fell ? "RPM dropped. " : "") + "If the engine " + stop + rough + "If neither, " + turn
     }
 
     /// In the air it is the other way round, and nobody may read here that the ignition goes off.
@@ -148,8 +153,8 @@ struct MagCheckGuide: Equatable {
     var tachNote: String? {
         guard position == .both, isRead, isUnread(.left), isUnread(.right), let both = rpm[Position.both.rawValue] else { return nil }
         return "Compare with your tach" + (engine.gearRatio == 1 ? "" : ": \(MagCheckWords.engineRPM(Double(both), engine.gearRatio))")
-            + ". More than 100 RPM apart? Set run-up RPM, then tap BOTH again. If it stays apart at run-up RPM, the engine details are wrong, and "
-            + "so are the drops."
+            + ". More than 100 RPM apart? Set run-up RPM, then tap BOTH again. If it stays apart, check the engine details. If they are right, Obelisk "
+            + "misreads this engine: go by your tach, because the drops here do not count."
     }
 
     /// Another place for the device changes how everything sounds. Each mag is compared with the BOTH before it, so while the switch is on
@@ -198,11 +203,26 @@ struct MagCheckGuide: Equatable {
     private func isUnread(_ p: Position) -> Bool { rpm[p.rawValue] == nil }
 }
 
+extension EngineListener.Status {
+    /// One line a pilot can act on. `listening` is the caller's text for the normal case.
+    func pilotText(listening: String) -> String {
+        switch self {
+        case .off: return "Not listening."
+        case .listening: return listening
+        case .waiting: return "The microphone is off."
+        case .paused(.lowPowerMode): return "Paused: Low Power Mode is on."
+        case .paused(.hot): return "Paused: the device is too hot. Put it in the shade."
+        case .paused(.lowBattery): return "Paused: battery below 20%. Charge the device."
+        case .unavailable(let why): return why
+        }
+    }
+}
+
 extension MagCheckGuide {
     @MainActor
     init(_ l: EngineListener, _ engine: PowerplantSpec) {
         let r = l.latest
-        let isFound = (r?.isMeasured ?? false) && (r?.confidence ?? 0) >= RoughnessMonitor.minConfidence
+        let isFound = (r?.isMeasured ?? false) && (r?.confidence ?? 0) >= EngineWindowState.minConfidence
         self.init(position: l.magPosition, isRead: l.magHeld, wait: l.magWait, restart: l.magRestart, again: l.magAgain,
                   unfinished: l.magUnfinished, mayHaveQuit: l.magMayHaveQuit, isUnheard: l.isEngineUnheard, isOverdue: l.isMagOverdue,
                   rpm: l.magRPM, lastBoth: l.magLastBoth, now: isFound ? r.map { Int($0.rpm.rounded()) } : nil, engine: engine)
@@ -304,31 +324,19 @@ enum MagCheckWords {
         .init(both: (r.both * gearRatio).rounded(), rpm: (r.rpm * gearRatio).rounded())
     }
 
-    /// How the verdict looks. Green only when nothing is left open, and never in a build that is there to find out
-    /// whether the limits are right.
-    enum Tone { case good, open, bad }
-
-    static func tone(_ s: MagCheckAssist.Summary, isTest: Bool = Features.engineRecorder) -> Tone {
-        if case .differs = s.closing { return .bad }
-        guard s.findings.isEmpty else { return .bad }
-        return s.isConfirmed && s.limits != nil && !isTest ? .good : .open
+    /// Something was found, or the last mag has to be read again. There is no green: only the POH of the airplane knows what is good enough, and
+    /// a check mark beside a drop of 150 RPM would pass an engine that is allowed 75.
+    static func isWarning(_ s: MagCheckAssist.Summary) -> Bool {
+        if case .differs = s.closing { return true }
+        return !s.findings.isEmpty
     }
 
-    static func symbol(_ s: MagCheckAssist.Summary) -> String {
-        switch tone(s) {
-        case .good: return "checkmark.circle"
-        case .open: return "info.circle"
-        case .bad: return "exclamationmark.triangle"
-        }
-    }
+    static func symbol(_ s: MagCheckAssist.Summary) -> String { isWarning(s) ? "exclamationmark.triangle" : "info.circle" }
 
-    /// Names the limits: many POHs allow less, 125 or 150 RPM on common trainers.
     static func verdict(_ s: MagCheckAssist.Summary) -> String {
         guard s.findings.isEmpty else { return "Find out why before you fly" }
         if case .differs = s.closing { return "Check \(MagCheckGuide.name(s.last)) again" }
-        guard let limits = s.limits else { return "Compare the drops with your POH" }
-        return "Within \(rpm(limits.maxDropRPM)) RPM drop and \(rpm(limits.maxDifferenceRPM)) RPM difference"
-            + (s.isConfirmed ? "" : ", if the throttle did not move")
+        return "Compare the drops with your POH"
     }
 
     /// The first line of the result. The last BOTH was tapped or heard, but nobody saw the switch.
@@ -372,6 +380,22 @@ enum MagCheckWords {
 
     /// One text for each finding. No drop on either mag is most often a switch that was not turned, and gets one text of its own.
     static func explanations(_ s: MagCheckAssist.Summary) -> [String] {
+        (misread(s).map { [$0] } ?? []) + eachFinding(s)
+    }
+
+    /// One bad mag can cost a third of RPM. When both do, the sound of BOTH was most likely taken for 1.5 times its RPM, and when one does, it
+    /// can have been. The range for BOTH keeps nearly all of that out (`MagCheckAssist.sixTop`), but on an airplane that does it, it can come
+    /// back in every check.
+    private static func misread(_ s: MagCheckAssist.Summary) -> String? {
+        let isLeft = s.left.drop > 0.28 * s.left.both, isRight = s.right.drop > 0.28 * s.right.both
+        guard isLeft || isRight else { return nil }
+        return (isLeft && isRight ? "Both mags seem to lose about a third of RPM, which hardly ever happens. "
+                : "\(isLeft ? "LEFT" : "RIGHT") seems to lose about a third of RPM. A mag that hardly fires can do that. But first: ")
+            + "Did your tach show \(engineRPM(isLeft ? s.left.both : s.right.both, s.engine.gearRatio)) on BOTH? If not, Obelisk misread the sound, and "
+            + "this result does not count: go by your tach."
+    }
+
+    private static func eachFinding(_ s: MagCheckAssist.Summary) -> [String] {
         let dead = s.findings.filter { if case .noDrop = $0 { return true }; return false }
         guard dead.count == 2 else { return s.findings.map { explain($0, s) } }
         return ["No drop on LEFT or RIGHT. Was the switch turned? Run the check again and watch your tach. If it does not drop either, "
@@ -380,13 +404,14 @@ enum MagCheckWords {
     }
 
     static func limitsNote(_ s: MagCheckAssist.Summary) -> String? {
-        guard s.limits != nil else {
-            let geared = s.engine.gearRatio != 1
-            return (geared ? "Geared engines have limits of their own" : "With electronic ignition other limits count")
-                + ", so the drops are not judged here. Compare them with your POH" + (geared ? ", " : " or the manual of the ignition, ")
+        guard let limits = s.limits else {
+            let geared = s.engine.gearRatio != 1, isRadial = s.engine.isRadial && !geared
+            return (geared ? "Geared engines have limits of their own" : isRadial ? "Radials have limits of their own" : "With electronic ignition other limits count")
+                + ", so the drops are not judged here. Compare them with your POH" + (geared || isRadial ? ", " : " or the manual of the ignition, ")
                 + "in the RPM that your tach shows."
         }
-        return tone(s) == .bad ? nil : "Your POH may allow less: compare these drops with it."
+        return isWarning(s) ? nil : "They are within Lycoming's \(rpm(limits.maxDropRPM)) RPM drop and \(rpm(limits.maxDifferenceRPM)) RPM difference"
+            + (s.isConfirmed ? "" : ", if the throttle did not move") + ". Many POHs allow less: 75 to 150 RPM."
     }
 
     /// What a drop can mean that is no finding, and is less than `minDropRPM` at the prop: with electronic ignition
@@ -414,9 +439,9 @@ enum MagCheckWords {
     static func explain(_ f: MagCheckAssist.Finding, _ s: MagCheckAssist.Summary) -> String {
         switch f {
         case .dropExceeds(let pos, let drop):
-            return "\(MagCheckGuide.name(pos).capitalized) mag drop is \(rpm(drop)) RPM, over \(rpm(s.limits?.maxDropRPM ?? .nan))."
+            return "\(MagCheckGuide.name(pos).capitalized) mag drop is \(rpm(drop)) RPM, over Lycoming's \(rpm(s.limits?.maxDropRPM ?? .nan))."
         case .differenceExceeds(let d):
-            return "The two mags differ by \(rpm(d)) RPM, over \(rpm(s.limits?.maxDifferenceRPM ?? .nan))."
+            return "The two mags differ by \(rpm(d)) RPM, over Lycoming's \(rpm(s.limits?.maxDifferenceRPM ?? .nan))."
         case .noDrop(let pos):
             // The switch on LEFT turns the RIGHT mag off, through its P-lead. No drop: it is still firing.
             return "No drop with the switch on \(MagCheckGuide.name(pos)) (less than \(rpm(MagCheckAssist.minDrop(s.engine))) RPM counts as none). "

@@ -71,8 +71,8 @@ struct RootTabView: View {
                 // A planned flight in a fixed-wing aircraft with no turn-back number of the pilot's own.
                 TurnbackPromptBanner()
                     .transition(.move(edge: .bottom).combined(with: .opacity))
-                // Engine-sound advisory; renders nothing without the engine-listener gate or an alert.
-                EngineSoundBanner()
+                // What was heard about the engine in flight. Nothing without the engine-listener gate, or without a notice.
+                EngineFlightBanner()
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 if model.showGPSBar {
                     GPSBottomBar().transition(.move(edge: .bottom).combined(with: .opacity))
@@ -102,6 +102,7 @@ struct RootTabView: View {
             model.refreshDataCurrency()
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)   // the bar stays pinned; the search keyboard covers it
+        .showsEngineBannerOnKeyboard()
         .tint(model.palette.accent)
         .preferredColorScheme(model.theme.colorScheme)
         .animation(.easeInOut(duration: 0.15), value: model.selectedTab)

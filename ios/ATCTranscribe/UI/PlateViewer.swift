@@ -395,8 +395,8 @@ struct PlateViewer: View {
                     offlineState
                 }
             }
-            // This page covers the tab bar, and the storm banner above it.
-            .safeAreaInset(edge: .bottom, spacing: 0) { ConvectiveAlertStrip() }
+            // This page covers the tab bar, and the warnings above it.
+            .safeAreaInset(edge: .bottom, spacing: 0) { PageWarnings() }
             // COLD TEMPERATURE RESTRICTED AIRPORT. An advisory above the plate when the reported
             // temperature is at or below the snowflake figure — never a gate; the plate stays usable.
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -505,6 +505,7 @@ struct PlateViewer: View {
                             }
                         }
                 }
+                .showsEngineBanner().environmentObject(model)
                 .tint(palette.accent)
                 .presentationDetents([.large, .medium])
             }

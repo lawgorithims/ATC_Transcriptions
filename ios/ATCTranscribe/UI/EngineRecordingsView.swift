@@ -126,6 +126,7 @@ struct EngineRecordingNotesSheet: View {
     @State private var isFailed = false
 
     private var isMagCheck: Bool { recording.header.kind == .magCheck }
+    private var isFlight: Bool { recording.header.kind == .flight }
 
     var body: some View {
         let p = model.palette
@@ -142,12 +143,18 @@ struct EngineRecordingNotesSheet: View {
                         segments("Engine", $notes.engine, Notes.Engine.allCases) { $0 == .left ? "Left" : $0 == .right ? "Right" : "Both" }
                     }
                 }
-                Section(EngineRecordingWords.tachQuestion(recording)) {
-                    segments("Tach", $notes.tachAgrees, [true, false]) { $0 ? "Yes" : "No" }
-                    if notes.tachAgrees == false && isMagCheck {
-                        TextField("What did it show on BOTH?", text: $tach).keyboardType(.numberPad).accessibilityIdentifier("engine-note-tach")
-                    } else if notes.tachAgrees == false {
-                        Text("Write below what each of them showed: for example 2000 in the app and 1000 on the tach.").font(.dsLabel)
+                if isFlight {
+                    Section("Did the engine run rough in this flight?") {
+                        segments("Rough", $notes.rough, [Notes.Rough.no, .both]) { $0 == .no ? "No" : "Yes" }
+                    }
+                } else {
+                    Section(EngineRecordingWords.tachQuestion(recording)) {
+                        segments("Tach", $notes.tachAgrees, [true, false]) { $0 ? "Yes" : "No" }
+                        if notes.tachAgrees == false && isMagCheck {
+                            TextField("What did it show on BOTH?", text: $tach).keyboardType(.numberPad).accessibilityIdentifier("engine-note-tach")
+                        } else if notes.tachAgrees == false {
+                            Text("Write below what each of them showed: for example 2000 in the app and 1000 on the tach.").font(.dsLabel)
+                        }
                     }
                 }
                 if isMagCheck {
@@ -163,7 +170,8 @@ struct EngineRecordingNotesSheet: View {
                 Section {
                     TextField("Anything else", text: $notes.text, axis: .vertical).lineLimit(3...10).accessibilityIdentifier("engine-note-text")
                 } footer: {
-                    Text("Wind, windows and doors, a radio call, a plug that is known to foul, the throttle moved.")
+                    Text(isFlight ? "When it ran rough, and what the gauges showed. Anything else that changed the sound: a vent, a window, an open door."
+                         : "Wind, windows and doors, a radio call, a plug that is known to foul, the throttle moved.")
                 }
                 if isFailed { Text("The notes could not be saved.").foregroundStyle(p.warn) }
             }
@@ -204,12 +212,6 @@ struct EngineRecordingsCard: View {
     let changed: () -> Void
     @State private var isOpen = false
 
-    private static let about = Features.engineRecorder
-        ? "Only the runs above are recorded, with all voices in the cabin. Ask everyone on board first. A recording stays on this device "
-            + "until you share or delete it, and takes about 6 MB a minute. It is in no backup, so share it before you delete Obelisk. "
-            + "What you share also has the tail number, the time and your notes."
-        : "From a test version of Obelisk. This version does not record. Share or delete them here."
-
     var body: some View {
         let p = model.palette
         Card(title: Features.engineRecorder ? "Recordings" : "Engine recordings") {
@@ -217,7 +219,8 @@ struct EngineRecordingsCard: View {
                 Button { Haptics.impact(.light); isOpen = true } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(EngineRecordingWords.count(list.all)).font(.callout.weight(.semibold))
+                            Text(list.isAnything || !list.hasFlights ? EngineRecordingWords.count(list.all) : EngineRecordingWords.onlyFlights)
+                                .font(.callout.weight(.semibold))
                             if list.all.isEmpty && !list.problems.isEmpty {
                                 Text("The list says why nothing was recorded.").font(.dsLabel).foregroundStyle(p.text)
                             }
@@ -228,13 +231,13 @@ struct EngineRecordingsCard: View {
                     }
                     .frame(minHeight: 44).contentShape(Rectangle())
                 }
-                .buttonStyle(.plainHaptic).foregroundStyle(list.isAnything ? p.accent : p.textDim)
-                .disabled(!list.isAnything)
+                .buttonStyle(.plainHaptic).foregroundStyle(list.isEmpty ? p.textDim : p.accent)
+                .disabled(list.isEmpty)
                 .accessibilityIdentifier("engine-recordings-open")
-                Text(Self.about).font(.dsLabel).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
+                Text(EngineRecordingWords.about(list)).font(.dsLabel).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .sheet(isPresented: $isOpen, onDismiss: changed) { EngineRecordingsSheet().environmentObject(model) }
+        .sheet(isPresented: $isOpen, onDismiss: changed) { EngineRecordingsSheet().showsEngineBanner().environmentObject(model) }
     }
 }
 
@@ -259,13 +262,13 @@ struct EngineRecordingsSheet: View {
             List {
                 if let problem { Text(problem).font(.callout).foregroundStyle(p.warn) }
                 ForEach(list.all) { row($0, p) }
-                if list.all.isEmpty { Text("No recordings yet.").foregroundStyle(p.textDim) }
+                if list.all.isEmpty { Text(list.hasFlights ? EngineRecordingWords.onlyFlights + "." : "No recordings yet.").foregroundStyle(p.textDim) }
                 if !list.problems.isEmpty {
                     Section("Not recorded") {
                         ForEach(Array(list.problems.prefix(Self.shownProblems).enumerated()), id: \.offset) { Text(EngineRecordingWords.problem($1)).font(.dsLabel).foregroundStyle(p.text) }
                     }
                 }
-                if list.isAnything {        // far from "Share all"
+                if !list.isEmpty {          // far from "Share all"
                     Button("Delete all…", role: .destructive) { isDeletingAll = true }.accessibilityIdentifier("engine-recordings-delete-all")
                 }
             }
@@ -279,11 +282,10 @@ struct EngineRecordingsSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
-            .alert(list.all.isEmpty ? "Delete this list?" : list.all.count == 1 ? "Delete the only recording?" : "Delete all \(list.all.count) recordings?",
-                   isPresented: $isDeletingAll) {
+            .alert(EngineRecordingWords.deleteAll(list).question, isPresented: $isDeletingAll) {
                 Button("Delete all", role: .destructive, action: deleteAll)
                 Button("Cancel", role: .cancel) {}
-            } message: { Text("What you delete is gone for good, with its notes. Share it first if it is still needed.") }
+            } message: { Text(EngineRecordingWords.deleteAll(list).text) }
             .alert("Delete this recording?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { r in
                 Button("Delete", role: .destructive) { delete(r) }
                 Button("Cancel", role: .cancel) {}
@@ -293,7 +295,7 @@ struct EngineRecordingsSheet: View {
         .preferredColorScheme(model.theme.colorScheme)
         .pageSheet()
         .onAppear(perform: load)
-        .sheet(item: $noting, onDismiss: load) { EngineRecordingNotesSheet(recording: $0).environmentObject(model) }
+        .sheet(item: $noting, onDismiss: load) { EngineRecordingNotesSheet(recording: $0).showsEngineBanner().environmentObject(model) }
         .sheet(item: $shared) { ActivityShareView(items: [$0.file]) }
         .accessibilityIdentifier("engine-recordings")
     }
@@ -309,11 +311,9 @@ struct EngineRecordingsSheet: View {
             }
             if let verdict = r.result?.verdict { Text("Result: " + verdict).font(.dsLabel).foregroundStyle(p.text) }
             Text(EngineRecordingWords.notes(r) ?? "No notes yet.").font(.dsLabel).foregroundStyle(r.notes.isEmpty ? p.textDim : p.text)
-            HStack(spacing: 24) {
-                button("Notes", "pencil", p.accent) { noting = r }
-                button("Share", "square.and.arrow.up", p.accent) { share(r.folder) }
-                Spacer()
-                button("Delete", "trash", p.bad) { deleting = r }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 24) { useButtons(r, p); Spacer(minLength: 0); deleteButton(r, p) }
+                VStack(alignment: .leading, spacing: 0) { useButtons(r, p); deleteButton(r, p) }          // for large text
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -321,8 +321,19 @@ struct EngineRecordingsSheet: View {
         .accessibilityElement(children: .contain)
     }
 
+    @ViewBuilder private func useButtons(_ r: EngineRecording, _ p: Palette) -> some View {
+        button("Notes", "pencil", p.accent) { noting = r }
+        button("Share", "square.and.arrow.up", p.accent) { share(r.folder) }
+    }
+
+    private func deleteButton(_ r: EngineRecording, _ p: Palette) -> some View { button("Delete", "trash", p.bad) { deleting = r } }
+
     private func button(_ title: String, _ symbol: String, _ color: Color, _ act: @escaping () -> Void) -> some View {
-        Button(action: act) { Label(title, systemImage: symbol).font(.dsLabelBold).frame(minHeight: 44).contentShape(Rectangle()) }
+        // Not a `Label`: in a list that one breaks its word, or leaves it out, rather than say that it does not fit.
+        Button(action: act) {
+            HStack(spacing: 10) { Image(systemName: symbol).accessibilityHidden(true); Text(title) }
+                .fixedSize().font(.dsLabelBold).frame(minHeight: 44).contentShape(Rectangle())
+        }
             .buttonStyle(.plainHaptic).foregroundStyle(color)
     }
 
@@ -334,9 +345,8 @@ struct EngineRecordingsSheet: View {
         load()
     }
 
-    /// Also what no list shows: a recording that cannot be read, and tail numbers in the list of what was not recorded.
     private func deleteAll() {
-        do { try FileManager.default.removeItem(at: EngineRecordingList.directory) } catch { problem = "Not everything could be deleted." }
+        if !EngineRecordingList.deleteAllNow() { problem = "Not everything could be deleted." }
         EngineRecording.deleteZip()
         load()
     }
@@ -365,7 +375,16 @@ extension View {
 extension EngineRecordingList {
     /// A build without a recorder still has the recordings of the test build before it.
     static var directory: URL { EngineListener.shared.recorder?.directory ?? EngineRecorder.directory }
-    static func now() -> EngineRecordingList { EngineRecordingList(in: directory, except: EngineListener.shared.recorder?.folder) }
+    private static var recording: URL? { EngineListener.shared.recorder?.folder }
+    private static var flight: URL? { EngineListener.shared.flight.log?.folder }
+    static func now() -> EngineRecordingList {
+        var list = EngineRecordingList(in: directory, except: recording, flight)
+        list.hasFlights = !Features.engineInFlightListening && !EngineFlightStore().isEmpty
+        return list
+    }
+    static func deleteAllNow() -> Bool {
+        deleteAll(in: directory, flights: Features.engineInFlightListening ? nil : EngineFlightStore(), except: recording, flight)
+    }
 }
 
 enum EngineRecordingWords {
@@ -382,8 +401,32 @@ enum EngineRecordingWords {
 
     static func line(_ r: EngineRecording) -> String {
         let run = r.header.about["run"]
-        let what = run.flatMap(EngineTestRun.init)?.title ?? run ?? r.header.kind.rawValue
+        let what = run.flatMap(EngineTestRun.init)?.title ?? run ?? (r.header.kind == .flight ? "numbers of a flight, no sound" : r.header.kind.rawValue)
         return [what, clock(Int(r.seconds)), size(r.bytes)].joined(separator: ", ")
+    }
+
+    static let onlyFlights = "No recordings, only notes about flights"
+
+    /// On the card: what a test build records, and in any other build what such a one has left here.
+    static func about(_ list: EngineRecordingList, records: Bool = Features.engineRecorder, listens: Bool = Features.engineInFlightListening) -> String {
+        if records {
+            return "Only the runs above are recorded, with all voices in the cabin. Ask everyone on board first. A recording stays on this device "
+                + "until you share or delete it, and takes about 6 MB a minute. It is in no backup, so share it before you delete Obelisk. "
+                + "What you share also has the tail number, the time and your notes."
+                + (listens ? " Listening in flight adds a file for each flight: numbers about the engine, altitude and speed, and no sound." : "")
+        }
+        guard list.isAnything || !list.hasFlights else { return "A test version of Obelisk noted them. This version does not listen in flight. You can delete them here." }
+        return "From a test version of Obelisk. This version does not record. Share or delete them here."
+            + (list.hasFlights ? " \u{201C}Delete all\u{201D} also deletes what that version noted about your flights." : "")
+    }
+
+    /// What "Delete all" asks. Only recordings can be shared: what was noted about flights cannot.
+    static func deleteAll(_ list: EngineRecordingList) -> (question: String, text: String) {
+        let n = list.all.count
+        guard list.isAnything || !list.hasFlights else { return ("Delete the notes about your flights?", "They are gone for good then.") }
+        return (n > 1 ? "Delete all \(n) recordings?" : n == 1 ? "Delete the only recording?" : list.problems.isEmpty ? "Delete what is left?" : "Delete this list?",
+                "What you delete is gone for good, with its notes. Share it first if it is still needed."
+                    + (list.hasFlights ? " What was noted about your flights goes too. That cannot be shared." : ""))
     }
 
     static func count(_ all: [EngineRecording]) -> String {
@@ -436,6 +479,7 @@ enum EngineRecordingWords {
     /// The same for one recording, by what its run is there for. nil: the app was closed in the middle of it.
     static func sound(_ r: EngineRecording) -> (text: String, isGood: Bool)? {
         guard let q = r.quality else { return nil }
+        if r.header.kind == .flight { return ("The engine was heard in \(q.heard) of \(q.windows) looks at the sound.", q.heard * 2 >= q.windows) }
         guard let run = r.header.about["run"].flatMap(EngineTestRun.init), !run.needsEngine else { return (quality(q), isGood(q)) }
         return run.soundProblem(q).map { ($0, false) } ?? ("The sound was recorded.", true)
     }
@@ -463,7 +507,7 @@ enum EngineRecordingWords {
         guard !n.isEmpty else { return nil }
         let tach = n.tachAgrees.map { $0 ? "Tach agrees" : n.tachBoth.map { "Tach showed \($0)" } ?? "Tach does not agree" }
         let turned = n.switchFollowed.map { $0 == .yes ? "Switch as tapped" : $0 == .no ? "Switch not as tapped" : "Not sure about the switch" }
-        let rough = n.rough.map { $0 == .no ? "Not rough" : $0 == .left ? "Rough on LEFT" : $0 == .right ? "Rough on RIGHT" : "Rough on both mags" }
+        let rough = n.rough.map { $0 == .no ? "Not rough" : r.header.kind == .flight ? "Rough" : $0 == .left ? "Rough on LEFT" : $0 == .right ? "Rough on RIGHT" : "Rough on both mags" }
         let engine = n.engine.map { $0 == .left ? "Left engine" : $0 == .right ? "Right engine" : "Both engines" } ?? "Which engine: not noted yet"
         return [n.place.map(place) ?? "Place: not noted yet", r.isTwin ? engine : nil, tach, turned, rough, n.text.isEmpty ? nil : n.text]
             .compactMap { $0 }.joined(separator: ". ")

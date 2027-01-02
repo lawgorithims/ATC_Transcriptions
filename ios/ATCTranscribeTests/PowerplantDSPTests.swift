@@ -5,8 +5,7 @@ import XCTest
 ///  1. PARITY: on deterministic synthetic engines, the Swift detector lands where the Python
 ///     reference (`python-legacy/powerplant/detector.py`) did. Fixtures come from
 ///     `ios/Tools/gen_powerplant_fixtures.py`; regenerate them when the Python changes.
-///  2. BEHAVIOUR: no octave errors, the lock holds against a dead cylinder, the baseline + monitor
-///     flag a dead cylinder and stay quiet on a healthy one, gating, mag check, power policy.
+///  2. BEHAVIOUR: no octave errors, the lock holds against a dead cylinder, what a window is worth, mag check, power policy.
 final class PowerplantDSPTests: XCTestCase {
 
     struct Fixture {
@@ -133,7 +132,7 @@ final class PowerplantDSPTests: XCTestCase {
     }
 
     func testInvalidSpecIsRefused() {
-        XCTAssertNil(EngineAnalyzer(spec: PowerplantSpec(cylinders: 5)))
+        XCTAssertNil(EngineAnalyzer(spec: PowerplantSpec(cylinders: 3)))
         XCTAssertNil(EngineSoundPipeline(spec: PowerplantSpec(gearRatio: 2.43)))
     }
 
@@ -142,81 +141,23 @@ final class PowerplantDSPTests: XCTestCase {
         XCTAssertFalse(r.isMeasured)
     }
 
-    // MARK: baseline + monitor
-
-    private func healthyBaseline() throws -> PowerplantBaseline {
-        var b = PowerplantBaseline()
-        let a = try XCTUnwrap(EngineAnalyzer(spec: Self.o360))
-        for i in 0..<40 {
-            let s = EngineSynth.Spec(rpm0: 2_400 + Double((i * 7) % 31 - 15), seed: UInt32(1_000 + i))
-            let r = EngineSynth.synthesize(s).withUnsafeBufferPointer { a.analyze($0, previousRPM: .nan, clipped: false) }
-            b.learn(r)
-        }
-        return b
-    }
-
-    func testMonitorFlagsDeadCylinderAfterPersistenceAndStaysQuietWhenHealthy() throws {
-        let baseline = try healthyBaseline()
-        let a = try XCTUnwrap(EngineAnalyzer(spec: Self.o360))
-        let healthy = RoughnessMonitor(baseline: baseline)
-        let rough = RoughnessMonitor(baseline: baseline)
-        var roughVerdicts: [EngineSoundAssessment] = []
-        for i in 0..<5 {
-            let seed = UInt32(5_000 + i)
-            let h = EngineSynth.synthesize(.init(seed: seed))
-                .withUnsafeBufferPointer { a.analyze($0, previousRPM: 2_400, clipped: false) }
-            XCTAssertEqual(healthy.update(h, learn: false), .normal, "healthy window \(i)")
-            let d = EngineSynth.synthesize(.init(strength: [1, 0, 1.02, 0.99], seed: seed))
-                .withUnsafeBufferPointer { a.analyze($0, previousRPM: 2_400, clipped: false) }
-            roughVerdicts.append(rough.update(d, learn: false))
-        }
-        XCTAssertEqual(roughVerdicts[0], .normal, "one window is not enough")
-        XCTAssertEqual(roughVerdicts[1], .normal)
-        guard case .differsFromBaseline(let z) = roughVerdicts[2] else {
-            return XCTFail("3 of 5 flagged windows should alert, got \(roughVerdicts[2])")
-        }
-        XCTAssertGreaterThan(z, RoughnessMonitor.zAlert)
-    }
-
     private func result(rpm: Double, conf: Double = 3, hor: Double = -30, clipped: Bool = false, fire: Double = .nan) -> EngineWindowResult {
         EngineWindowResult(rpm: rpm, confidence: conf, horDB: hor, floorDB: -33, clipped: clipped, fireDB: fire)
     }
 
-    func testMonitorGates() {
-        let m = RoughnessMonitor()
-        XCTAssertEqual(m.update(result(rpm: .nan), learn: false), .noAssessment(.notMeasured))
-        XCTAssertEqual(m.update(result(rpm: 2_400, clipped: true), learn: false), .noAssessment(.clipped))
-        XCTAssertEqual(m.update(result(rpm: 2_400, conf: 0.2), learn: false), .noAssessment(.lowConfidence))
-        XCTAssertEqual(m.update(result(rpm: 2_500), learn: false), .noAssessment(.rpmChanging), "200 RPM/s")
-        XCTAssertEqual(m.update(result(rpm: 2_500), learn: false, inGrace: true), .noAssessment(.grace))
-        XCTAssertEqual(m.update(result(rpm: 2_500), learn: false), .noAssessment(.noBaseline))
-    }
-
-    func testMonitorLearnsOnlyWhenNotFlagged() {
-        let m = RoughnessMonitor()
-        for _ in 0..<PowerplantBaseline.minWindows { _ = m.update(result(rpm: 2_400), learn: true) }
-        XCTAssertEqual(m.baseline.windows(near: 2_400), PowerplantBaseline.minWindows)
-        XCTAssertEqual(m.update(result(rpm: 2_400), learn: true), .normal)
-        let before = m.baseline.windows(near: 2_400)
-        _ = m.update(result(rpm: 2_400, hor: -10), learn: true)        // 20 dB up: flagged
-        XCTAssertEqual(m.baseline.windows(near: 2_400), before, "a flagged window must not teach the baseline")
-    }
-
-    func testBaselineCodableRoundTripAndShapeGuard() throws {
-        var b = PowerplantBaseline()
-        b.learn(result(rpm: 2_400))
-        let back = try JSONDecoder().decode(PowerplantBaseline.self, from: JSONEncoder().encode(b))
-        XCTAssertEqual(back, b)
-        let bad = Data(#"{"hor":[],"floor":[]}"#.utf8)
-        XCTAssertEqual(try JSONDecoder().decode(PowerplantBaseline.self, from: bad), PowerplantBaseline(),
-                       "a stored baseline of the wrong shape is discarded")
-    }
-
-    func testRunningStatStaysBounded() {
-        var s = RunningStat()
-        for i in 0..<(RunningStat.cap * 3) { s.add(Double(i % 10)) }
-        XCTAssertLessThanOrEqual(s.n, RunningStat.cap)
-        XCTAssertEqual(s.mean, 4.5, accuracy: 0.1)
+    /// Each window says why it is of no use, in words that the screen has.
+    func testWhatAWindowIsWorth() throws {
+        let p = try XCTUnwrap(EngineSoundPipeline(spec: Self.o360)), n = PowerplantDSP.windowLength
+        func state(_ x: [Float], clipped: Bool = false) -> EngineWindowState? { x.withUnsafeBufferPointer { p.feed($0, clipped: clipped, search: .anywhere) }?.1 }
+        XCTAssertEqual(state([Float](repeating: 0, count: n)), .faint, "no tone stands out of silence")
+        p.resetAudio()
+        XCTAssertEqual(state([Float](repeating: .nan, count: n)), .notFound)
+        p.resetAudio()
+        XCTAssertEqual(state(EngineSynth.synthesize(.init(seed: 99))), .heard)
+        XCTAssertEqual(state(EngineSynth.synthesize(.init(rpm0: 2_100, seed: 99))), .changing, "300 RPM in half a second")
+        XCTAssertEqual(state(EngineSynth.synthesize(.init(rpm0: 2_100, seed: 98)), clipped: true), .tooLoud)
+        p.resetAudio()
+        XCTAssertEqual(state(EngineSynth.synthesize(.init(rpm0: 2_400, seed: 99))), .heard, "after a gap nobody knows how fast it changed")
     }
 
     // MARK: pipeline + ring
@@ -239,15 +180,12 @@ final class PowerplantDSPTests: XCTestCase {
         var start = 0
         while start < audio.count {
             let end = min(start + chunk, audio.count)
-            let out = audio[start..<end].withUnsafeBufferPointer { p.feed($0, clipped: false, learn: true) }
+            let out = audio[start..<end].withUnsafeBufferPointer { p.feed($0, clipped: false) }
             if let out { results.append(out.0) }
             start = end
         }
         XCTAssertEqual(results.count, 5, "4 s of audio: first window at 2 s, then every 0.5 s")
         for r in results { XCTAssertEqual(r.rpm, 2_400, accuracy: 3) }
-        XCTAssertTrue(p.monitor.trackingRPM.isFinite)
-        p.resetAudio()
-        XCTAssertTrue(p.monitor.trackingRPM.isNaN, "a gap in the audio forces re-acquisition")
     }
 
     /// The timer comes late now and then, with two hops of sound. Only the newest window is new, so there is
@@ -255,17 +193,15 @@ final class PowerplantDSPTests: XCTestCase {
     func testLateSoundIsAnalyzedOnce() throws {
         let p = try XCTUnwrap(EngineSoundPipeline(spec: Self.o360)), hop = PowerplantDSP.hopLength
         let audio = EngineSynth.synthesize(.init(seconds: 8, seed: 99))
-        var learned: [Int] = [], end = 0
+        var end = 0
         for hops in [4, 1, 1, 2, 1, 2] {
-            let out = audio[end..<end + hops * hop].withUnsafeBufferPointer { p.feed($0, clipped: false, learn: true) }
+            let out = audio[end..<end + hops * hop].withUnsafeBufferPointer { p.feed($0, clipped: false) }
             end += hops * hop
-            XCTAssertNotNil(out)
-            learned.append(p.monitor.baseline.windows(near: 2_400))
+            XCTAssertNotNil(out, "one window with each call")
         }
-        XCTAssertEqual(learned, Array(learned[0]..<learned[0] + 6), "one more with each call")
         // The hops that were missed are not made up for: the next window comes a hop later.
         for (samples, isWindow) in [(3 * hop, true), (hop / 2, false), (hop / 2, true)] {
-            let out = audio[end..<end + samples].withUnsafeBufferPointer { p.feed($0, clipped: false, learn: true) }
+            let out = audio[end..<end + samples].withUnsafeBufferPointer { p.feed($0, clipped: false) }
             end += samples
             XCTAssertEqual(out != nil, isWindow, "\(samples) samples")
         }
@@ -277,7 +213,7 @@ final class PowerplantDSPTests: XCTestCase {
         let audio = EngineSynth.synthesize(.init(seconds: 7, seed: 99)), hop = PowerplantDSP.hopLength
         var clipped: [Bool] = []
         for h in 0..<audio.count / hop {
-            let out = audio[h * hop..<(h + 1) * hop].withUnsafeBufferPointer { p.feed($0, clipped: h == 5, learn: false) }
+            let out = audio[h * hop..<(h + 1) * hop].withUnsafeBufferPointer { p.feed($0, clipped: h == 5) }
             if let out { clipped.append(out.0.clipped) }
         }
         XCTAssertEqual(clipped, [false, false, true, true, true, true, false, false, false, false, false])
@@ -290,7 +226,7 @@ final class PowerplantDSPTests: XCTestCase {
             let p = try XCTUnwrap(EngineSoundPipeline(spec: Self.o360))
             for end in stride(from: n, through: audio.count, by: n) {
                 let out = audio[end - n..<end].withUnsafeBufferPointer {
-                    p.feed($0, clipped: (end - n..<end).contains(clipAt), learn: false)
+                    p.feed($0, clipped: (end - n..<end).contains(clipAt))
                 }
                 guard let out, (end - PowerplantDSP.windowLength..<end).contains(clipAt) else { continue }
                 XCTAssertTrue(out.0.clipped, "clip at \(clipAt), window ends at \(end)")
@@ -1340,10 +1276,11 @@ final class PowerplantDSPTests: XCTestCase {
         XCTAssertEqual(P.decide(i), .idle, "on the ground with no mag check: microphone off")
         i.soundOpen = true
         XCTAssertEqual(P.decide(i), .listen)
-        i.soundOpen = false; i.airborne = true
-        i.elapsed = 3; XCTAssertEqual(P.decide(i), .listen, "inside the 8 s duty window")
-        i.elapsed = 15; XCTAssertEqual(P.decide(i), .idle, "outside it")
-        i.suspicious = true; XCTAssertEqual(P.decide(i), .listen, "suspicious: stay on")
+        i.soundOpen = false; i.isFlying = true
+        XCTAssertEqual(P.decide(i), .idle, "in flight, between two looks")
+        i.isLookDue = true; XCTAssertEqual(P.decide(i), .listen)
+        i.isLookDue = false; i.batteryLevel = 0.1; XCTAssertEqual(P.decide(i), .paused(.lowBattery), "the card says so between two looks too")
+        i.isLookDue = true
         i.batteryLevel = 0.1; XCTAssertEqual(P.decide(i), .paused(.lowBattery))
         i.charging = true; XCTAssertEqual(P.decide(i), .listen, "plugged in: battery is not a reason")
         i.thermal = .serious; XCTAssertEqual(P.decide(i), .paused(.hot))

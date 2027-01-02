@@ -42,6 +42,7 @@ struct AircraftSheet: View {
     @State private var rpmMaxText = ""
     @State private var induction = PowerplantSpec.Induction.carbureted
     @State private var ignition = PowerplantSpec.Ignition.magnetos
+    @State private var propeller = PowerplantSpec.Propeller.fixedPitch
     /// Which catalogue entry filled the form, so the sheet can say where the numbers came from.
     ///
     /// DELIBERATELY NOT CLEARED ON EDIT. Editing one field does not change the provenance of the
@@ -204,7 +205,7 @@ struct AircraftSheet: View {
         .preferredColorScheme(model.theme.colorScheme)
         .onAppear(perform: seed)
         .sheet(isPresented: $showPicker) {
-            AircraftPickerSheet { e in fill(from: e) }.environmentObject(model)
+            AircraftPickerSheet { e in fill(from: e) }.showsEngineBanner().environmentObject(model)
         }
     }
 
@@ -252,6 +253,7 @@ struct AircraftSheet: View {
         rpmMaxText = String(pp.rpmMax)
         induction = pp.induction
         ignition = pp.ignition
+        propeller = pp.propeller
     }
 
     /// The form's engine description, or nil when it is switched off or out of range. Out of range
@@ -265,7 +267,7 @@ struct AircraftSheet: View {
                                   gearRatio: ratio,
                                   rpmMin: Int(rpmMinText.filter(\.isNumber)) ?? defaults.rpmMin,
                                   rpmMax: Int(rpmMaxText.filter(\.isNumber)) ?? defaults.rpmMax,
-                                  induction: induction, ignition: ignition)
+                                  induction: induction, ignition: ignition, propeller: propeller)
         return spec.isValid ? spec : nil
     }
 
@@ -389,13 +391,24 @@ struct AircraftSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("aircraft-ignition")
                     }
-                    if Features.engineInFlightListening {        // nothing reads it on the ground
-                        named("Induction") {
-                            Picker("Induction", selection: $induction) {
-                                ForEach(PowerplantSpec.Induction.allCases) { Text($0.title).tag($0) }
+                    if Features.engineInFlightListening {        // nothing reads them on the ground
+                        Text("The next ones matter in flight. With the wrong prop pitch there can be false warnings.")
+                            .font(.dsLabelS).foregroundStyle(p.textDim).fixedSize(horizontal: false, vertical: true)
+                        if ignition != .diesel {
+                            named("Induction") {
+                                Picker("Induction", selection: $induction) {
+                                    ForEach(PowerplantSpec.Induction.allCases) { Text($0.title).tag($0) }
+                                }
+                                .pickerStyle(.segmented)
+                                .accessibilityIdentifier("aircraft-induction")
+                            }
+                        }
+                        named("Prop pitch") {
+                            Picker("Prop pitch", selection: $propeller) {
+                                ForEach(PowerplantSpec.Propeller.allCases) { Text($0.title).tag($0) }
                             }
                             .pickerStyle(.segmented)
-                            .accessibilityIdentifier("aircraft-induction")
+                            .accessibilityIdentifier("aircraft-propeller")
                         }
                     }
                 }
@@ -406,7 +419,8 @@ struct AircraftSheet: View {
                         .accessibilityIdentifier("aircraft-powerplant-wrong")
                 }
                 Text("The listener uses cylinder and blade counts to tell the engine's normal tones "
-                       + "from the ones a rough-running cylinder adds. Gear ratio matters only for geared "
+                       + "from the ones a rough-running cylinder adds. It knows four-stroke engines, radials with 5, 7 or 9 cylinders "
+                       + "among them, and no two-strokes. Gear ratio matters only for geared "
                        + "engines, such as the GTSIO-520 (0.667) or the Rotax 912 (0.412 with 100 hp, most often 0.44 "
                        + "with 80 hp: check your manual). Their RPM here is the crankshaft's, even if your "
                        + "tachometer shows the prop's. With electronic ignition the mag check shows the RPM drops "

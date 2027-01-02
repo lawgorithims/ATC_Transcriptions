@@ -256,7 +256,7 @@ final class NewFeaturesLiveUITests: XCTestCase {
         try XCTSkipIf(UITestFeatures.engineListener, "this build has it: see EngineTestUITests")
         let app = launch(["--open-settings"])
         openAircraftSettings(app)
-        for id in ["engine-sound-inflight", "engine-sound-open", "engine-sound-magcheck"] {
+        for id in ["engine-flight-off", "engine-sound-open", "engine-sound-magcheck"] {
             XCTAssertFalse(el(app, id).exists, "\(id) is on the aircraft page")
         }
         // With no aircraft saved, the card would have no buttons to find.

@@ -18,10 +18,11 @@ struct EngineTestView: View {
     @State private var open: Open?
     @State private var editing: AircraftProfile?
     @AppStorage(EngineSafetyPage.key) private var isSafetyRead = false
+    @AppStorage(EngineSafetyPage.dieselKey) private var isDieselSafetyRead = false
 
     /// What covers this page.
     private enum Open: Identifiable {
-        case safety, run(EngineTestRun, AircraftProfile)
+        case safety(AircraftProfile), run(EngineTestRun, AircraftProfile)
         var id: String {
             switch self {
             case .safety: return "safety"
@@ -65,7 +66,7 @@ struct EngineTestView: View {
         .fullScreenCover(item: $open, onDismiss: closed) { o in
             Group {
                 switch o {
-                case .safety: EngineSafetyPage { open = nil }
+                case .safety(let a): EngineSafetyPage(hasMags: a.powerplant?.hasMags ?? true) { open = nil }
                 case .run(let run, let a): EngineTestRunScreen(run: run, aircraft: a)
                 }
             }
@@ -73,7 +74,7 @@ struct EngineTestView: View {
             .tint(model.palette.accent).preferredColorScheme(model.theme.colorScheme)
         }
         // Not filed on saving: a corrected number must not change the flight plan.
-        .sheet(item: $editing) { AircraftSheet(profile: $0, filesOnSave: false).environmentObject(model) }
+        .sheet(item: $editing) { AircraftSheet(profile: $0, filesOnSave: false).showsEngineBanner().environmentObject(model) }
     }
 
     /// SwiftUI can tell this page that the run is closed before it tells the engine screen, and the recording ends with that.
@@ -81,7 +82,8 @@ struct EngineTestView: View {
         let listener = EngineListener.shared
         listener.endMagCheck()
         listener.endWatching()
-        SystemDeviceConditions().keepScreenOn(false)
+        listener.recorder?.run = nil            // also when the run never opened its screen
+        listener.isPageOpen = false
         refresh()
     }
 
@@ -153,12 +155,13 @@ struct EngineTestView: View {
     }
 
     private func runs(_ a: AircraftProfile, _ p: Palette) -> some View {
-        VStack(spacing: 0) {
+        let hasMags = a.powerplant?.hasMags ?? true
+        return VStack(spacing: 0) {
             row(.home, a, p)
             Divider()
-            row(EngineSafetyPage.title, "2 minutes. Read it while the engine is off.", isSafetyRead ? .done("Read") : .open,
-                "engine-run-safety", p) { open = .safety }
-            ForEach(EngineTestRun.atTheAirplane) { run in
+            row(EngineSafetyPage.title, "2 minutes. Read it while the engine is off.", isSafetyRead || (isDieselSafetyRead && !hasMags) ? .done("Read") : .open,
+                "engine-run-safety", p) { open = .safety(a) }
+            ForEach(EngineTestRun.atTheAirplane(a.powerplant ?? PowerplantSpec())) { run in
                 Divider()
                 row(run, a, p)
             }
@@ -195,7 +198,7 @@ struct EngineTestView: View {
     }
 }
 
-/// The same page from the flight-plan bar, full screen: with Done, and with the storm warning that the covered map would show.
+/// The same page from the flight-plan bar, full screen: with Done, and with the warnings that the covered map would show.
 struct EngineTestSheet: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -205,7 +208,7 @@ struct EngineTestSheet: View {
             EngineTestView()
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { ConvectiveAlertStrip().dynamicTypeSize(...DynamicTypeSize.accessibility1) }
+        .safeAreaInset(edge: .bottom, spacing: 0) { PageWarnings() }
         .tint(model.palette.accent)
         .preferredColorScheme(model.theme.colorScheme)
         .onAppear { model.isEngineTestOpen = true }
@@ -220,6 +223,7 @@ struct EngineTestRunScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @AppStorage(EngineSafetyPage.key) private var isSafetyRead = false
+    @AppStorage(EngineSafetyPage.dieselKey) private var isDieselSafetyRead = false
     @State private var isRunning = false
 
     var body: some View {
@@ -234,8 +238,8 @@ struct EngineTestRunScreen: View {
                 try? await Task.sleep(for: .seconds(run.limit))
                 if !Task.isCancelled { dismiss() }
             }
-        } else if run.needsEngine && !isSafetyRead {
-            EngineSafetyPage {}
+        } else if run.needsEngine && !(isSafetyRead || (isDieselSafetyRead && !s.hasMags)) {
+            EngineSafetyPage(hasMags: s.hasMags) {}
         } else {
             EngineStepsPage(title: run.title, steps: run.steps(s), ending: run.ending, button: "Start",
                             airplane: (aircraft.callsign.isEmpty ? aircraft.type : aircraft.callsign) + ": " + EngineTestRun.summary(s),
@@ -243,13 +247,13 @@ struct EngineTestRunScreen: View {
                 EngineListener.shared.recorder?.run = run.rawValue      // before the screen opens the microphone
                 isRunning = true
             }
-            // The engine cools for a minute with this page open, and nobody unlocks a device while holding the brakes. Again each
-            // time the app comes back: the listener lets the screen go dark then. While the run is open, it keeps the screen on.
+            // The engine cools for a minute with this page open, and nobody unlocks a device while holding the brakes. But a page that was
+            // forgotten lets the screen go dark. While the run is open, the listener keeps the screen on.
             .task(id: phase) {
                 guard phase == .active else { return }
-                SystemDeviceConditions().keepScreenOn(true)
+                EngineListener.shared.isPageOpen = true
                 try? await Task.sleep(for: .seconds(600))
-                if !Task.isCancelled { SystemDeviceConditions().keepScreenOn(false) }
+                if !Task.isCancelled { EngineListener.shared.isPageOpen = false }
             }
         }
     }
@@ -258,13 +262,17 @@ struct EngineTestRunScreen: View {
 /// In the list it has its own row, before the first run with the engine: what it asks for has to be there before the drive.
 struct EngineSafetyPage: View {
     static let key = "atc.engine.safetyRead"
+    /// The one without a word about mags was read: that is enough for a diesel only.
+    static let dieselKey = "atc.engine.safetyReadDiesel"
     static let title = "Before the engine starts"
     @AppStorage(EngineSafetyPage.key) private var isRead = false
+    @AppStorage(EngineSafetyPage.dieselKey) private var isDieselRead = false
+    let hasMags: Bool
     let done: () -> Void
 
     var body: some View {
-        EngineStepsPage(title: EngineSafetyPage.title, steps: EngineTestRun.safety, ending: "", button: "I have read this") {
-            isRead = true
+        EngineStepsPage(title: EngineSafetyPage.title, steps: EngineTestRun.safety(hasMags: hasMags), ending: "", button: "I have read this") {
+            if hasMags { isRead = true } else { isDieselRead = true }
             done()
         }
     }
@@ -312,7 +320,7 @@ private struct EngineStepsPage: View {
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)         // nor can this scroll
         }
         .frame(maxWidth: .infinity).background(p.bg)
-        .safeAreaInset(edge: .bottom, spacing: 0) { ConvectiveAlertStrip().dynamicTypeSize(...DynamicTypeSize.accessibility1) }
+        .safeAreaInset(edge: .bottom, spacing: 0) { PageWarnings() }
         .task {
             try? await Task.sleep(for: .seconds(1))
             isArmed = true

@@ -50,7 +50,7 @@ struct RPMEstimate: Equatable {
 /// four cylinders, geared, eight cylinders), so the surest guard is not to search where the engine
 /// cannot be.
 enum RPMSearch: Equatable {
-    /// Within 15% of the last window, or anywhere after a gap. For cruise, where RPM holds still.
+    /// Within 15% of the last window, or anywhere after a gap. Only the tests use it, for the comparison with the Python reference.
     case nearLast
     /// Idle to redline, afresh each window. For a throttle that may move: a lock follows it onto half
     /// or double the RPM and stays there.
@@ -83,6 +83,8 @@ final class RPMTracker {
     static let extraLineDrop = 0.5
     static let faultLineDrop = 0.75
     static let trackWindow = 0.15
+    /// With a range to look in, RPM can be this much over the redline: a fixed-pitch prop speeds up in a descent.
+    static let overRedline = 1.05
     private static let maxHarmonics = 64
     private static let maxGaps = 128
     /// Dead cylinder: a 4-cyl looks like E/2 or E/4, a 6-cyl like E/2 or E/3.
@@ -104,7 +106,7 @@ final class RPMTracker {
     let orders: EngineOrders
     private let capacity: Int
     private var grid: [Double]
-    private var scores: [Double]
+    private(set) var scores: [Double]
     private var peaks: [Int]
     private var gridCount = 0
     private var peakCount = 0
@@ -114,7 +116,7 @@ final class RPMTracker {
 
     init(orders: EngineOrders) {
         self.orders = orders
-        let span = (orders.rpmMax - orders.rpmMin) / 60 + PowerplantDSP.gridHz
+        let span = (orders.rpmMax * RPMTracker.overRedline - orders.rpmMin) / 60 + PowerplantDSP.gridHz
         capacity = Int((span / PowerplantDSP.gridHz).rounded(.up)) + 2
         grid = [Double](repeating: 0, count: capacity)
         scores = [Double](repeating: -.infinity, count: capacity)
@@ -138,12 +140,22 @@ final class RPMTracker {
         return RPMEstimate(rpm: refine(chosen) * 60, confidence: scores[chosen])
     }
 
+    /// How well every crank rate of `band` fits, in `scores` from its start. The first rate, and how many there are; nil when there are too few.
+    func fits(_ logPower: UnsafeBufferPointer<Float>, band: ClosedRange<Double>) -> (lowest: Double, count: Int)? {
+        guard logPower.count == PowerplantDSP.specCount else { return nil }
+        fillGrid(previousRPM: .nan, band: band)
+        guard gridCount > 2 else { return nil }
+        for i in 0..<gridCount { scores[i] = templateScore(logPower, crankHz: grid[i]) }
+        assert(gridCount <= scores.count)
+        return (grid[0], gridCount)
+    }
+
     // MARK: grid
 
     /// numpy `arange(lo, hi + g/2, g)`, clipped to the preallocated capacity.
     private func fillGrid(previousRPM: Double, band: ClosedRange<Double>?) {
         var lo = max(orders.rpmMin, band?.lowerBound ?? 0) / 60
-        var hi = min(orders.rpmMax, band?.upperBound ?? .infinity) / 60
+        var hi = min(band == nil ? orders.rpmMax : orders.rpmMax * RPMTracker.overRedline, band?.upperBound ?? .infinity) / 60
         if previousRPM.isFinite && previousRPM > 0 {
             lo = max(lo, previousRPM / 60 * (1 - RPMTracker.trackWindow))
             hi = min(hi, previousRPM / 60 * (1 + RPMTracker.trackWindow))

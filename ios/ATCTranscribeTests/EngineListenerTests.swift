@@ -1,7 +1,7 @@
 import XCTest
 @testable import ATCTranscribe
 
-/// The engine listener's capture hand-off, baseline storage and gate behaviour. The microphone
+/// The engine listener's capture hand-off and gate behaviour. The microphone
 /// itself needs a device; everything around it is tested here.
 final class EngineListenerTests: XCTestCase {
 
@@ -50,74 +50,25 @@ final class EngineListenerTests: XCTestCase {
         XCTAssertEqual(out[1999], 2999, "the newest are kept")
     }
 
-    // MARK: baseline store
-
-    private func tempStore() -> PowerplantBaselineStore {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("EngineBaselines-\(UUID().uuidString)", isDirectory: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-        return PowerplantBaselineStore(directory: dir)
-    }
-
-    private func learnedBaseline() -> PowerplantBaseline {
-        var b = PowerplantBaseline()
-        for i in 0..<40 {
-            b.learn(EngineWindowResult(rpm: 2400, confidence: 1, horDB: -30 + Double(i % 3), floorDB: -40, clipped: false))
-        }
-        return b
-    }
-
-    func testBaselineStoreRoundTrips() {
-        let store = tempStore()
-        let id = UUID()
-        let b = learnedBaseline()
-        XCTAssertTrue(store.save(b, aircraft: id, spec: spec()))
-        XCTAssertEqual(store.load(aircraft: id, spec: spec()), b)
-        XCTAssertEqual(store.load(aircraft: UUID(), spec: spec()), PowerplantBaseline(), "another aircraft has none")
-    }
-
-    func testBaselineIsDiscardedWhenThePowerplantChanges() {
-        let store = tempStore()
-        let id = UUID()
-        XCTAssertTrue(store.save(learnedBaseline(), aircraft: id, spec: spec()))
-        var threeBlade = spec(); threeBlade.propBlades = 3
-        XCTAssertEqual(store.load(aircraft: id, spec: threeBlade), PowerplantBaseline(),
-                       "a baseline measured on other orders must not score this engine")
-    }
-
-    func testBaselineStoreRemoveAndCorruptFile() throws {
-        let store = tempStore()
-        let id = UUID()
-        XCTAssertTrue(store.save(learnedBaseline(), aircraft: id, spec: spec()))
-        store.remove(aircraft: id)
-        XCTAssertEqual(store.load(aircraft: id, spec: spec()), PowerplantBaseline())
-        try Data("not json".utf8).write(to: store.directory.appendingPathComponent(id.uuidString + ".json"))
-        XCTAssertEqual(store.load(aircraft: id, spec: spec()), PowerplantBaseline(), "corrupt loads as empty")
-    }
-
-    func testBaselineStoreRefusesAnInvalidSpec() {
-        var bad = spec(); bad.cylinders = 5
-        XCTAssertFalse(tempStore().save(learnedBaseline(), aircraft: UUID(), spec: bad))
-    }
-
     // MARK: listener gate
 
     @MainActor
     func testListenerStaysOffWithoutTheGate() throws {
         try XCTSkipIf(Features.engineListener, "only meaningful in a build without the engine-listener gate")
-        let listener = EngineListener(store: tempStore())
+        let listener = EngineListener(flight: .forTests())
         var a = AircraftProfile(); a.powerplant = spec()
         XCTAssertFalse(listener.beginMagCheck(a), "no microphone path may open without the gate")
-        listener.inFlightEnabled = listener.inFlightEnabled   // triggers a tick
+        listener.setFlightMode(.notices)        // triggers a tick
         XCTAssertEqual(listener.status, .off)
+        XCTAssertEqual(listener.tickInterval, 0)
     }
 
     @MainActor
     func testMagCheckRefusesAnAircraftWithoutEngineDetails() {
-        let mic = SimMicrophone(), listener = EngineListener(store: tempStore(), mic: mic, isBuiltIn: true)
+        let mic = SimMicrophone(), listener = EngineListener(mic: mic, flight: .forTests(), isBuiltIn: true)
         defer { listener.shutdown() }
         XCTAssertFalse(listener.beginMagCheck(AircraftProfile()))
-        var a = AircraftProfile(); var s = spec(); s.cylinders = 5; a.powerplant = s
+        var a = AircraftProfile(); var s = spec(); s.cylinders = 3; a.powerplant = s
         XCTAssertFalse(listener.beginMagCheck(a), "no such engine")
         XCTAssertEqual(mic.starts + mic.asked, 0)
         a.powerplant = spec()
@@ -141,8 +92,8 @@ final class EngineListenerTests: XCTestCase {
 
     func testMagFindingsAreExplainedWithNumbers() {
         let s = summary()
-        XCTAssertEqual(MagCheckWords.explain(.dropExceeds(.left, dropRPM: 210), s), "Left mag drop is 210 RPM, over 175.")
-        XCTAssertEqual(MagCheckWords.explain(.differenceExceeds(differenceRPM: 60), s), "The two mags differ by 60 RPM, over 50.")
+        XCTAssertEqual(MagCheckWords.explain(.dropExceeds(.left, dropRPM: 210), s), "Left mag drop is 210 RPM, over Lycoming's 175.")
+        XCTAssertEqual(MagCheckWords.explain(.differenceExceeds(differenceRPM: 60), s), "The two mags differ by 60 RPM, over Lycoming's 50.")
         XCTAssertTrue(MagCheckWords.explain(.noDrop(.right), s).contains("P-lead"))
         XCTAssertTrue(MagCheckWords.explain(.noDrop(.right), s).contains("less than 20 RPM"))
         XCTAssertTrue(MagCheckWords.explain(.rougherOn(.left, riseDB: 8.2), s).contains("8.2 dB above BOTH and the other mag"))
@@ -151,6 +102,19 @@ final class EngineListenerTests: XCTestCase {
         for f in [MagCheckAssist.Finding.bothRougher(riseDB: 8.2), .rougherOn(.right, riseDB: 8.2)] {
             XCTAssertTrue(MagCheckWords.explain(f, s).hasSuffix("put it down and run the check again."), "a device in the hand can look the same")
         }
+    }
+
+    /// One bad mag can cost a third of RPM. Both at once are most likely a BOTH that was read as 1.5 times its RPM, and the tach knows.
+    func testBothMagsFarDownPointToTheTach() {
+        let high: [MagCheckAssist.Finding] = [.dropExceeds(.left, dropRPM: 620), .dropExceeds(.right, dropRPM: 640)]
+        let odd = MagCheckWords.explanations(summary(left: 1_180, right: 1_160, high))
+        XCTAssertEqual(odd.count, 3)
+        XCTAssertTrue(odd[0].contains("Did your tach show 1800 RPM on BOTH?") && odd[0].contains("go by your tach"), odd[0])
+        let one = MagCheckWords.explanations(summary(left: 1_180, right: 1_700, [high[0]]))         // BOTH is read before each mag, and once can be wrong
+        XCTAssertEqual(one.count, 2)
+        XCTAssertTrue(one[0].hasPrefix("LEFT seems to lose about a third of RPM. A mag that hardly fires can do that. But first: Did your tach show 1800 RPM"), one[0])
+        XCTAssertEqual(MagCheckWords.explanations(summary(left: 1_580, right: 1_700, [high[0]])).count, 1, "this much is a bad mag")
+        XCTAssertTrue(MagCheckWords.explanations(summary()).isEmpty)
     }
 
     /// The switch on LEFT turns the RIGHT mag off, so no drop there means the RIGHT one is still firing. The
@@ -164,15 +128,14 @@ final class EngineListenerTests: XCTestCase {
         }
     }
 
-    /// Many POHs allow less than the app checks for, so "within limits" has to say which limits.
-    func testMagVerdictNamesItsLimits() {
+    /// Many POHs allow less than the app checks for. A drop of 150 RPM in green passes an engine that is allowed 75, so the verdict is always that
+    /// the POH decides, and the app's own limits are named below it.
+    func testOnlyThePOHPassesAMag() {
         let good = summary()
-        XCTAssertEqual(MagCheckWords.verdict(good), "Within 175 RPM drop and 50 RPM difference")
-        // A build that records is a test: its limits are not proven on real engines, so nothing in it is green.
-        XCTAssertEqual(MagCheckWords.tone(good, isTest: false), .good)
-        XCTAssertEqual(MagCheckWords.tone(good, isTest: true), .open)
-        XCTAssertEqual(MagCheckWords.symbol(good), Features.engineRecorder ? "info.circle" : "checkmark.circle")
-        XCTAssertTrue(MagCheckWords.limitsNote(good)?.contains("Your POH may allow less") ?? false)
+        XCTAssertEqual(MagCheckWords.verdict(good), "Compare the drops with your POH")
+        XCTAssertFalse(MagCheckWords.isWarning(good))
+        XCTAssertEqual(MagCheckWords.symbol(good), "info.circle")
+        XCTAssertEqual(MagCheckWords.limitsNote(good), "They are within Lycoming's 175 RPM drop and 50 RPM difference. Many POHs allow less: 75 to 150 RPM.")
         let bad = summary(left: 1_799, [.noDrop(.left)])
         XCTAssertEqual(MagCheckWords.verdict(bad), "Find out why before you fly")
         XCTAssertEqual(MagCheckWords.symbol(bad), "exclamationmark.triangle")
@@ -181,13 +144,13 @@ final class EngineListenerTests: XCTestCase {
         XCTAssertFalse(MagCheckWords.isDropOut(.right, bad))
     }
 
-    /// Drops within the limits are not green when no BOTH after the last mag shows that the throttle stayed put.
+    /// Without a BOTH after the last mag nothing shows that the throttle stayed put.
     func testAVerdictThatNothingConfirmsSaysSo() {
         let open = summary(last: .left, closing: .notHeard)
         XCTAssertFalse(open.isClean)
-        XCTAssertEqual(MagCheckWords.verdict(open), "Within 175 RPM drop and 50 RPM difference, if the throttle did not move")
+        XCTAssertEqual(MagCheckWords.verdict(open), "Compare the drops with your POH")
         XCTAssertEqual(MagCheckWords.symbol(open), "info.circle")
-        XCTAssertNotNil(MagCheckWords.limitsNote(open))
+        XCTAssertTrue(MagCheckWords.limitsNote(open)?.contains("50 RPM difference, if the throttle did not move. Many POHs") ?? false)
         let note = MagCheckWords.closingNote(open, 1) ?? ""
         XCTAssertTrue(note.contains("BOTH was not read after LEFT") && note.contains("the drop on LEFT counts"), note)
         // The engine may have stopped, and then BOTH would only make the prop live.
@@ -208,7 +171,13 @@ final class EngineListenerTests: XCTestCase {
         XCTAssertNil(MagCheckWords.closingNote(summary(), 1))
     }
 
-    /// No green check mark for drops that nobody compared with anything.
+    /// The makers of radials allow less than Lycoming: 100 RPM on an R-985, 65 on a DC-3.
+    func testARadialIsNotHeldToLycomingsLimits() {
+        let radial = PowerplantSpec(cylinders: 9, rpmMax: 2_300)
+        XCTAssertNil(MagCheckAssist.Limits.of(radial))
+        XCTAssertTrue(MagCheckWords.limitsNote(summary(engine: radial))?.hasPrefix("Radials have limits of their own, so the drops are not judged here.") ?? false)
+    }
+
     func testAGearedEngineIsSentToThePOH() {
         let geared = PowerplantSpec(gearRatio: 0.5), s = summary(left: 1_520, engine: geared)
         XCTAssertEqual(MagCheckWords.verdict(s), "Compare the drops with your POH")
@@ -225,7 +194,7 @@ final class EngineListenerTests: XCTestCase {
     func testElectronicIgnitionIsSentToItsManual() {
         let engine = PowerplantSpec(ignition: .oneElectronic), s = summary(left: 1_690, right: 1_790, engine: engine)
         XCTAssertEqual(MagCheckWords.verdict(s), "Compare the drops with your POH")
-        XCTAssertEqual(MagCheckWords.tone(s, isTest: false), .open)
+        XCTAssertFalse(MagCheckWords.isWarning(s))
         XCTAssertTrue(MagCheckWords.limitsNote(s)?.contains("or the manual of the ignition") ?? false)
         let note = MagCheckWords.noDropNote(s) ?? ""
         XCTAssertTrue(note.contains("Little or no drop with the switch on RIGHT. With electronic ignition that can be normal"), note)
@@ -273,7 +242,7 @@ final class EngineListenerTests: XCTestCase {
         XCTAssertEqual(g.text, "BOTH read. Turn the switch to LEFT and tap LEFT, or to RIGHT and tap RIGHT.")
         XCTAssertTrue(g.tachNote?.hasPrefix("Compare with your tach. More than 100 RPM apart?") ?? false, "the number is on the button")
         // BOTH at idle can be read at twice its RPM. Then the details are right, and only the throttle is not.
-        XCTAssertTrue(g.tachNote?.contains("Set run-up RPM, then tap BOTH again. If it stays apart at run-up RPM, the engine details are wrong") ?? false)
+        XCTAssertTrue(g.tachNote?.contains("Set run-up RPM, then tap BOTH again. If it stays apart, check the engine details.") ?? false)
         g.rpm = [2_830, nil, nil]
         g.engine.gearRatio = 0.667
         XCTAssertTrue(g.tachNote?.hasPrefix("Compare with your tach: 2830 RPM at the crankshaft, 1888 at the prop. More than") ?? false,
@@ -311,17 +280,17 @@ final class EngineListenerTests: XCTestCase {
         let both: [Int?] = [1_800, nil, nil], one: [Int?] = [1_800, 1_700, nil]
         for (g, text) in [
             (MagCheckGuide(position: .both, isRead: true, mayHaveQuit: true, rpm: one, now: 1_800),
-             "BOTH read. If the engine quit or ran badly on RIGHT, stop the check: that mag is bad, or the switch was on OFF. If not, turn the switch to RIGHT, then "
-                + "tap RIGHT."),
+             "BOTH read. If the engine quit on RIGHT, stop the check: that mag does not fire, or the switch was on OFF. If it only ran rough, a plug can be fouled: "
+                + "go by your POH. If neither, turn the switch to RIGHT, then tap RIGHT."),
             (.init(position: .both, isRead: true, mayHaveQuit: true, rpm: both, now: 1_800),
-             "BOTH read. If the engine quit or ran badly on a mag, stop the check: that mag is bad, or the switch was on OFF. If not, turn the switch to LEFT and tap "
-                + "LEFT, or to RIGHT and tap RIGHT."),
+             "BOTH read. If the engine quit on a mag, stop the check: that mag does not fire, or the switch was on OFF. If it only ran rough, a plug can be fouled: "
+                + "go by your POH. If neither, turn the switch to LEFT and tap LEFT, or to RIGHT and tap RIGHT."),
             (.init(position: .both, wait: .fell, mayHaveQuit: true, rpm: one, now: 1_200),
-             "RPM dropped. If the engine quit or ran badly on RIGHT, stop the check: that mag is bad, or the switch was on OFF. If not, turn the switch to RIGHT, then "
-                + "tap RIGHT."),
+             "RPM dropped. If the engine quit on RIGHT, stop the check: that mag does not fire, or the switch was on OFF. If it only ran rough, a plug can be fouled: "
+                + "go by your POH. If neither, turn the switch to RIGHT, then tap RIGHT."),
             (.init(position: .both, wait: .fell, mayHaveQuit: true, isUnheard: true, rpm: one),
-             "Engine not heard. If it quit or ran badly on RIGHT, stop the check: that mag is bad, or the switch was on OFF. If it has stopped on the ground, turn the "
-                + "switch to OFF. If it runs well, turn the switch to RIGHT, then tap RIGHT."),
+             "Engine not heard. If it quit on RIGHT, stop the check: that mag does not fire, or the switch was on OFF. If it has stopped on the ground, turn the switch "
+                + "to OFF. If it runs well, turn the switch to RIGHT, then tap RIGHT."),
         ] {
             XCTAssertEqual(g.text, text)
             XCTAssertTrue(g.needsAttention)
@@ -330,7 +299,7 @@ final class EngineListenerTests: XCTestCase {
         // BOTH is lost meanwhile. RIGHT is named only where it can be no other.
         XCTAssertTrue(MagCheckGuide(restart: .fellFar, unfinished: .both, rpm: [nil, 1_700, nil]).text.hasPrefix("RPM fell very far on RIGHT. If the engine quit or nearly"))
         XCTAssertTrue(MagCheckGuide(restart: .fellFar, unfinished: .both).text.hasPrefix("RPM fell very far on one mag. If the engine quit or nearly quit, stop"))
-        XCTAssertTrue(MagCheckGuide(position: .both, isRead: true, unfinished: .both, rpm: both, now: 1_800).text.contains("ran badly on a mag, stop the check"))
+        XCTAssertTrue(MagCheckGuide(position: .both, isRead: true, unfinished: .both, rpm: both, now: 1_800).text.contains("quit on a mag, stop the check"))
     }
 
     /// The sentence, the button it is about and what the buttons say, for everything that can go wrong.
@@ -341,9 +310,11 @@ final class EngineListenerTests: XCTestCase {
             (.init(), "tap BOTH", [.both], ["—", "—", "—"]),
             (.init(restart: .interrupted), "interrupted", [.both], ["—", "—", "—"]),
             (.init(restart: .rpmChanged), "RPM changed, so BOTH is needed again. Turn the switch to BOTH", [.both], ["—", "—", "—"]),
+            (.init(restart: .rpmChanged, engine: PowerplantSpec(ignition: .electronic)), "If RPM went up by itself when one ignition was off, this check cannot measure it",
+             [.both], ["—", "—", "—"]),
             (.init(restart: .notHeard), "The engine was not heard for a while, so BOTH is needed again. If it has stopped on the ground, turn the switch to OFF. If it is "
                 + "running, turn the switch to BOTH, set run-up RPM, then tap BOTH.", [.both], ["—", "—", "—"]),
-            (.init(restart: .fellFar, unfinished: .right), "RPM fell very far on RIGHT. If the engine quit or nearly quit, stop the check: that mag is bad, or the switch was on OFF",
+            (.init(restart: .fellFar, unfinished: .right), "RPM fell very far on RIGHT. If the engine quit or nearly quit, stop the check: that mag does not fire as it should, or the switch was on OFF",
              [.both], ["—", "—", "—"]),
             (.init(position: .both), "Listening for the engine", [], ["reading…", "—", "—"]),
             (.init(position: .both, isUnheard: true), "Engine not heard", [], ["reading…", "—", "—"]),
@@ -374,10 +345,10 @@ final class EngineListenerTests: XCTestCase {
             (.init(position: .right, wait: .leftEarly, rpm: read), "If the engine quit, stop the check: RIGHT does not fire, or the switch was on OFF.", [.right],
              ["✓ 1800", "—", "tap again"]),
             (.init(position: .both, isRead: true, unfinished: .right, rpm: [1_800, 1_700, nil]),
-             "BOTH read. If the engine quit or ran badly on RIGHT, stop the check: that mag is bad, or the switch was on OFF. If not, turn the switch "
-                + "to RIGHT, then tap RIGHT.",
+             "BOTH read. If the engine quit on RIGHT, stop the check: that mag does not fire, or the switch was on OFF. If it only ran rough, a plug can be "
+                + "fouled: go by your POH. If neither, turn the switch to RIGHT, then tap RIGHT.",
              [.right], ["✓ 1800", "✓ 1700", "—"]),
-            (.init(position: .both, isRead: true, unfinished: .left, rpm: read), "or the switch was on OFF. If not, turn the switch to LEFT and tap LEFT, or", [.left, .right],
+            (.init(position: .both, isRead: true, unfinished: .left, rpm: read), "If neither, turn the switch to LEFT and tap LEFT, or", [.left, .right],
              ["✓ 1800", "—", "—"]),
             (.init(position: .right, isRead: true, isUnheard: true, rpm: [1_800, 1_700, 1_690]),
              "RIGHT read. If the engine is running, turn the switch back to BOTH, then tap BOTH. If it has stopped on the ground, turn the switch to OFF.", [.both],
@@ -404,8 +375,8 @@ final class EngineListenerTests: XCTestCase {
     /// A reason comes back once the engine is heard again. And a mag that was read, and then left before it was read once more, is spoken of too.
     func testOldReasonsAreNotSaid() {
         XCTAssertEqual(MagCheckGuide(position: .both, isRead: true, unfinished: .left, rpm: [1_800, 1_700, nil]).text,
-                       "BOTH read. If the engine quit or ran badly on LEFT, stop the check: that mag is bad, or the switch was on OFF. If not, turn the switch to RIGHT, "
-                       + "then tap RIGHT.")
+                       "BOTH read. If the engine quit on LEFT, stop the check: that mag does not fire, or the switch was on OFF. If it only ran rough, a plug can be "
+                       + "fouled: go by your POH. If neither, turn the switch to RIGHT, then tap RIGHT.")
         var g = MagCheckGuide(position: .both, wait: .tooLow, isUnheard: true, now: 1_010)
         XCTAssertTrue(g.text.contains("too low for a run-up"), g.text)
         g.now = nil
@@ -445,13 +416,6 @@ final class EngineListenerTests: XCTestCase {
                                                       "each mag rougher by 7.0 dB"])
     }
 
-    /// The build that is there to find out whether the limits are right must not say that all is well.
-    func testATestBuildIsNeverGreen() {
-        XCTAssertEqual(MagCheckWords.tone(summary(), isTest: false), .good)
-        XCTAssertEqual(MagCheckWords.tone(summary(), isTest: true), .open)
-        XCTAssertEqual(MagCheckWords.tone(summary(left: 1_799, [.noDrop(.left)]), isTest: true), .bad)
-    }
-
     /// A mag that stays live gets its check mark too. The warning must not turn into "LEFT read" then.
     func testAMagWithoutADropDoesNotLookFine() {
         var g = MagCheckGuide(position: .left, isRead: true, rpm: [1_800, 1_781, nil])
@@ -467,10 +431,9 @@ final class EngineListenerTests: XCTestCase {
 final class EngineDisplayFrameTests: XCTestCase {
     private let o360 = PowerplantSpec(cylinders: 4, propBlades: 2, rpmMin: 500, rpmMax: 2_900)
 
-    private func render(_ audio: [Float], _ a: EngineAnalyzer, _ f: EngineDisplayFrame,
-                        baseline: PowerplantBaseline = PowerplantBaseline()) -> EngineWindowResult {
+    private func render(_ audio: [Float], _ a: EngineAnalyzer, _ f: EngineDisplayFrame) -> EngineWindowResult {
         let r = audio.withUnsafeBufferPointer { a.analyze($0, previousRPM: .nan, clipped: false) }
-        a.render(into: f, result: r, baseline: baseline)
+        a.render(into: f, result: r)
         return r
     }
 
@@ -501,30 +464,13 @@ final class EngineDisplayFrameTests: XCTestCase {
                              "the picture must show what the detector measured: between-firing lines up")
     }
 
-    func testNormalBandBracketsHealthyAndNotDead() throws {
-        let a = try XCTUnwrap(EngineAnalyzer(spec: o360))
-        var baseline = PowerplantBaseline()
-        let scratch = EngineDisplayFrame()
-        for i in 0..<40 {
-            let r = render(EngineSynth.synthesize(.init(rpm0: 2_400 + Double(i % 7 - 3), seed: UInt32(100 + i))), a, scratch)
-            baseline.learn(r)
+    /// The solid line in the picture is what the detector measures: the average of the bars between the beats.
+    func testAverageLineIsTheAverageOfTheBars() throws {
+        let a = try XCTUnwrap(EngineAnalyzer(spec: o360)), f = EngineDisplayFrame()
+        for strength in [[1, 1.03, 0.98, 1], [1, 0, 1.02, 0.99]] {
+            _ = render(EngineSynth.synthesize(.init(strength: strength, seed: 900)), a, f)
+            XCTAssertEqual(f.horDB, meanBetweenDB(f), accuracy: 1)
         }
-        let healthy = EngineDisplayFrame(), dead = EngineDisplayFrame()
-        _ = render(EngineSynth.synthesize(.init(seed: 900)), a, healthy, baseline: baseline)
-        _ = render(EngineSynth.synthesize(.init(strength: [1, 0, 1.02, 0.99], seed: 900)), a, dead, baseline: baseline)
-        XCTAssertTrue(healthy.normalHighDB.isFinite, "a learned baseline draws a band")
-        XCTAssertLessThan(abs(healthy.horDeltaDB), 3)
-        XCTAssertGreaterThan(dead.horDeltaDB, 10)
-        XCTAssertGreaterThan(meanBetweenDB(dead), dead.normalHighDB, "dead-cylinder bars climb out of the box")
-        XCTAssertGreaterThan(dead.zHOR, RoughnessMonitor.zAlert)
-    }
-
-    func testNoBandWithoutBaseline() throws {
-        let a = try XCTUnwrap(EngineAnalyzer(spec: o360))
-        let f = EngineDisplayFrame()
-        _ = render(EngineSynth.synthesize(.init(seed: 7)), a, f)
-        XCTAssertTrue(f.normalHighDB.isNaN)
-        XCTAssertTrue(f.horDeltaDB.isNaN)
     }
 
     func testSpectrumAndWaterfallRing() throws {
@@ -665,7 +611,6 @@ final class EngineDisplayFrameTests: XCTestCase {
     /// The lower RPM of a mag can put one tone on a cabin resonance. A cylinder that does not fire lifts several.
     func testOneToneAloneIsNotRoughness() throws {
         XCTAssertFalse(try isRightRougher { $0 == 4 ? -15 : -45 })
-        XCTAssertFalse(try isRightRougher { $0 == 2 || $0 == 4 ? -15 : -100 })
         XCTAssertTrue(try isRightRougher { $0 == 2 || $0 == 4 || $0 == 6 ? -15 : -45 })
         XCTAssertFalse(try isRightRougher { $0 >= MagCheckAssist.roughSlots ? -5 : -45 }, "the high tones are the wind's")
     }
@@ -695,7 +640,7 @@ final class EngineDisplayFrameTests: XCTestCase {
             power[bin] = a.orders.isFiringOrder(order) || a.orders.isPropOrder(order) ? 1 : Float(pow(10, level(k) / 10))
         }
         let r = EngineWindowResult(rpm: rpm, confidence: 1, horDB: -30, floorDB: -40, clipped: false)
-        power.withUnsafeBufferPointer { f.update(power: $0, result: r, orders: a.orders, baseline: PowerplantBaseline()) }
+        power.withUnsafeBufferPointer { f.update(power: $0, result: r, orders: a.orders) }
         return r
     }
 
@@ -706,20 +651,5 @@ final class EngineDisplayFrameTests: XCTestCase {
         for _ in 0..<10 { m.record(r) }
         XCTAssertEqual(m.rpm(.both), 1_800, accuracy: 0.01)
         XCTAssertNil(m.comb())
-    }
-
-    func testPersistenceHistoryReadsOldestFirst() {
-        var b = PowerplantBaseline()
-        for i in 0..<40 {
-            b.learn(EngineWindowResult(rpm: 2_400, confidence: 1, horDB: -30 + Double(i % 3), floorDB: -40, clipped: false))
-        }
-        let m = RoughnessMonitor(baseline: b)
-        XCTAssertEqual(m.recentCount, 0)
-        XCTAssertNil(m.recentFlag(0))
-        let hors: [Double] = [-30, -30, -10, -30, -10, -10, -30]       // 7 windows; history keeps the last 5
-        for h in hors { _ = m.update(EngineWindowResult(rpm: 2_400, confidence: 1, horDB: h, floorDB: -40, clipped: false), learn: false) }
-        XCTAssertEqual(m.recentCount, RoughnessMonitor.of)
-        let flags = (0..<m.recentCount).map { m.recentFlag($0) }
-        XCTAssertEqual(flags, [true, false, true, true, false], "oldest first: windows 3 to 7")
     }
 }

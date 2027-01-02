@@ -30,6 +30,7 @@ struct FlightBagView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
             .onAppear { bag.refreshCacheStats(); Task { await model.flightPacker.refresh() } }
         }
+        .showsEngineBanner()
         .tint(model.palette.accent)
         .confirmationDialog("Download region bundle?",
                             isPresented: Binding(get: { confirmRegion != nil },

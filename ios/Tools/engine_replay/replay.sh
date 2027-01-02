@@ -6,7 +6,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app="$here/../../ATCTranscribe"
 out="${TMPDIR:-/tmp}/obelisk-engine-replay"
 mkdir -p "$out"
-sources=("$here"/*.swift "$app"/Models/{PowerplantSpec,AircraftProfile,EngineRecording}.swift "$app"/Core/Features.swift "$app"/UI/MagCheckGuide.swift)
+sources=("$here"/*.swift "$app"/Models/{PowerplantSpec,AircraftProfile,EngineRecording,EngineFlightReport}.swift "$app"/Core/Features.swift "$app"/UI/MagCheckGuide.swift)
 for f in "$app"/Powerplant/*.swift; do
   case "$(basename "$f")" in EngineMicCapture.swift|SystemDeviceConditions.swift) ;; *) sources+=("$f") ;; esac
 done

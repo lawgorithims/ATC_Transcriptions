@@ -271,6 +271,14 @@ green, RNAV/GPS fixes blue, airways amber), greyed until the AI context has down
 than seven days is flagged stale on the briefcase and in the editor so it gets refiled before the
 next flight.
 
+## Engine listener (test builds only)
+
+A test build (`OBELISK_ENGINE_TEST=YES`) can listen to a piston engine through the device's microphone: it follows a mag check on
+the ground, and in flight it says when the engine sounds different from earlier in the same flight. An ordinary build has none of it,
+not even the microphone. It has been tried on simulated engines only. How it works, what it misses and how often it is wrong:
+[`docs/ENGINE_IN_FLIGHT.md`](docs/ENGINE_IN_FLIGHT.md); how to test it at an airplane: [`docs/ENGINE_TEST.md`](docs/ENGINE_TEST.md);
+simulated flights for it, which every change has to pass: [`Tools/engine_sim`](Tools/engine_sim/README.md).
+
 ## Models
 
 The two fine-tuned checkpoints convert to WhisperKit CoreML format (see

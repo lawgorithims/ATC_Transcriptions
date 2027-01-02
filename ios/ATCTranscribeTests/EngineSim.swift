@@ -197,6 +197,21 @@ final class SimEngine {
     }
 }
 
+/// Test-only: somebody talks. A voice has tones as an engine has them, but they never stay.
+struct SimVoice {
+    private var r: SimRandom, turn = 0.0, pitch = 80.0
+
+    init(seed: UInt64) { r = SimRandom(seed) }
+
+    mutating func say(_ samples: Int) -> [Float] {
+        (0..<samples).map { n -> Float in
+            if n % 400 == 0 { pitch = min(max(pitch + 5 * r.gauss(), 60), 110) }
+            turn += pitch / PowerplantDSP.sampleRate
+            return Float((1...6).reduce(0) { $0 + sin(2 * .pi * Double($1) * turn) / Double($1) } * 0.1 + 0.005 * r.gauss())
+        }
+    }
+}
+
 /// SplitMix64: small, and the same on every device.
 struct SimRandom {
     private var state: UInt64
@@ -229,6 +244,8 @@ final class SimMicrophone: EngineMicrophone {
     let details = ["port": "simulated"]
     private(set) var isRunning = false
     private(set) var starts = 0
+    /// How long it was open.
+    private(set) var openSeconds = 0.0
     /// Times the pilot would have been asked, had they never answered.
     private(set) var asked = 0
     var refusal: String?
@@ -242,7 +259,9 @@ final class SimMicrophone: EngineMicrophone {
     var gain: Float = 1
     /// The app has one audio session, which live transcription uses too.
     var sessionIsActive = false
-    private var isOpen = false
+    /// How often it was given back. A headset can click each time.
+    private(set) var releases = 0
+    private var holdsSession = false
     private var openFor = 0.0
 
     func askPermission(for listener: EngineListener) { asked += 1 }
@@ -250,17 +269,15 @@ final class SimMicrophone: EngineMicrophone {
         starts += 1
         guard refusal == nil else { return refusal }
         isRunning = true
-        isOpen = true
+        holdsSession = true
         sessionIsActive = true
         openFor = 0
         hardware?.open()
         return nil
     }
     func stop(releasingSession: Bool) {
-        guard isOpen else { return }
         isRunning = false
-        isOpen = false
-        if releasingSession { sessionIsActive = false }
+        if releasingSession && holdsSession { sessionIsActive = false; holdsSession = false; releases += 1 }
     }
     /// A phone call, or a headset plugged in: it stops by itself and still holds the session.
     func die() { isRunning = false }
@@ -268,6 +285,7 @@ final class SimMicrophone: EngineMicrophone {
     /// One step of sound, once the hardware has had a moment to open.
     func hear(_ sound: [Float]) {
         openFor += SimEngine.step
+        openSeconds += SimEngine.step
         let samples = gain == 1 ? sound : sound.map { gain * $0 }
         if openFor > 0.2 && !isDead, let hardware { hardware.hear(samples)
         } else if openFor > 0.2 && !isDead {
@@ -283,8 +301,34 @@ final class SimDevice: DeviceConditions {
     var now = Date(timeIntervalSince1970: 1_800_000_000)
     var inputs = ListenerPowerPolicy.Inputs()
     private(set) var screenStaysOn = false
+    /// Which way is down, in g. nil: a device that cannot say.
+    var gravity: SIMD3<Double>?
+    private(set) var isSensing = false
+    var isVoiceOverOn = false
+    var date: Date { now }
     func powerInputs() -> ListenerPowerPolicy.Inputs { inputs }
     func keepScreenOn(_ on: Bool) { screenStaysOn = on }
+    func acceleration() -> SIMD3<Double>? { isSensing = true; return gravity }
+    func stopSensing() { isSensing = false }
+}
+
+/// Settings in memory. Those of a suite would leave a file for each test.
+final class SettingsInMemory: UserDefaults {
+    private var all: [String: Any] = [:]
+    override func set(_ value: Any?, forKey key: String) { all[key] = value }
+    override func object(forKey key: String) -> Any? { all[key] }
+    override func string(forKey key: String) -> String? { all[key] as? String }
+    override func stringArray(forKey key: String) -> [String]? { all[key] as? [String] }
+}
+
+extension EngineFlightMonitor {
+    /// With its own folder and its own settings: nothing of it stays on the simulator. `settings`: those of the app before its last end.
+    static func forTests(_ folder: URL? = nil, mode: EngineFlightMode = .off, log: EngineFlightLog? = nil, settings: UserDefaults? = nil) -> EngineFlightMonitor {
+        let place = folder ?? FileManager.default.temporaryDirectory.appendingPathComponent("EngineFlight-" + UUID().uuidString, isDirectory: true)
+        let m = EngineFlightMonitor(store: EngineFlightStore(directory: place), log: log, settings: settings ?? SettingsInMemory(suiteName: nil) ?? .standard)
+        m.mode = mode
+        return m
+    }
 }
 
 /// An airplane with an iPad in it. `run` moves the clock, plays the engine into the microphone and
@@ -296,30 +340,36 @@ final class SimCockpit: EngineListenerContext {
     let other: SimEngine?
     let mic = SimMicrophone()
     let device = SimDevice()
-    let store: PowerplantBaselineStore
     let listener: EngineListener
     let aircraft: AircraftProfile
-    var engineListenerAirborne = false
+    /// What the app knows of the flight: at first it stands on the ground.
+    var engineListenerConditions = SimCockpit.parked
+    static let parked = FlightConditions(groundKt: 0, altitudeFt: 1_000, heightFt: 0)
+    nonisolated static let cruise = FlightConditions(groundKt: 110, altitudeFt: 5_500, heightFt: 4_500)
     var engineListenerMicBusy = false
+    /// The flight plan of the app: a pilot can clear it in flight, or file an airplane that nobody can listen to.
+    var isFiled = true, filesAnother = false
+    /// The only airplane in the hangar that can be listened to.
+    var engineListenerOnly: AircraftProfile?
     /// The app does not get to run: the microphone goes on, and nobody takes the sound.
     var isStuck = false
-    var engineListenerAircraft: AircraftProfile? { aircraft }
+    var engineListenerFiled: AircraftProfile? { !isFiled ? nil : filesAnother ? Self.stranger : aircraft }
+    static let stranger = AircraftProfile(callsign: "N999", type: "C182")
     private var block = [Float](repeating: 0, count: SimEngine.stepSamples), otherBlock: [Float]
     private var untilTick = 0.0
     private var random = SimRandom(3)
 
-    init(_ engine: SimEngine, other: SimEngine? = nil, store: PowerplantBaselineStore, recorder: EngineRecorder? = nil,
-         inFlightAllowed: Bool = false) {
+    init(_ engine: SimEngine, other: SimEngine? = nil, flight: EngineFlightMonitor? = nil, recorder: EngineRecorder? = nil) {
         self.engine = engine
         self.other = other
-        self.store = store
         otherBlock = block
         var a = AircraftProfile(), spec = engine.kind.spec
         spec.engineCount = other == nil ? 1 : 2
         a.powerplant = spec
         aircraft = a
         mic.raw = recorder?.raw
-        listener = EngineListener(store: store, mic: mic, device: device, recorder: recorder, isBuiltIn: true, inFlightAllowed: inFlightAllowed)
+        listener = EngineListener(mic: mic, device: device, recorder: recorder, flight: flight ?? .forTests(), isBuiltIn: true, inFlightAllowed: flight != nil)
+        listener.signal = { _, _ in }       // no sound on the computer that tests
         listener.context = self
     }
 

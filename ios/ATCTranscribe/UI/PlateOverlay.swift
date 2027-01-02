@@ -333,7 +333,7 @@ struct PlateMenuBar: View {
         .background(p.surface)
         .sheet(isPresented: $showActivate) {
             ActivateApproachSheet(candidates: activateCandidates, contextLabel: "\(state.airport) · \(state.name)")
-                .environmentObject(model)
+                .showsEngineBanner().environmentObject(model)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("plate-menu")

@@ -1,6 +1,6 @@
 # Testing the engine listener on a real airplane
 
-The engine listener finds the RPM of a piston engine from the sound in the cabin, compares the two mags in a mag check, and points out rough running. Its limits come from simulated engines. A test build of Obelisk has it, together with a recorder and the runs of a day at the airplane, so that the limits can be checked against real ones.
+The engine listener finds the RPM of a piston engine from the sound in the cabin, compares the two mags in a mag check, and points out rough running. In a test build it can also listen in flight and say when the engine sounds different from earlier in the same flight ([ENGINE_IN_FLIGHT.md](ENGINE_IN_FLIGHT.md)). Its limits come from simulated engines. A test build of Obelisk has it, together with a recorder and the runs of a day at the airplane, so that the limits can be checked against real ones.
 
 An Obelisk for the App Store has none of this and never asks for the microphone.
 
@@ -19,8 +19,9 @@ It adds `engine-test.yml` to `project.yml`: the conditions `OBELISK_ENGINE_LISTE
 - **Settings, Aircraft, Engine sound**: "Mag check" and "Sound" for each aircraft with "Engine & prop" details.
 - **Settings, Aircraft, Engine test**: is the device ready, the runs of the day in order, and the recordings.
 - **The aircraft menu in the flight-plan bar**: "Mag check" for the filed aircraft, and "Engine test".
+- **Settings, Aircraft, Engine in flight**: off, a list after landing, or a warning in flight. It is off until the pilot chooses.
 
-Only the runs under Engine test are recorded. Each run says so before it starts, and a bar at the bottom of the screen says so while it is recorded. On a mag check or a sound screen outside a run, the same bar says "Not recorded".
+On the ground, only the runs under Engine test are recorded. Each run says so before it starts, and a bar at the bottom of the screen says so while it is recorded. On a mag check or a sound screen outside a run, the same bar says "Not recorded".
 
 ## Rehearse at home
 
@@ -40,7 +41,7 @@ One more thing to measure at home, because no simulator can: the battery. The go
 2. Leave "Sound" open for two hours. Note the percentage in the status bar before and after.
 3. Do the same two hours with "Sound" closed and the Notes tab on the screen. The difference is what the listener takes. Not on the Settings page: the map is drawn behind it, and behind "Sound" it is not.
 
-The percentage moves in steps of one, so an hour is too short. The battery log has the word "engine" in every minute in which the microphone was on.
+The percentage moves in steps of one, so an hour is too short. With "Sound" open, the battery log has the word "engine" in every minute. In flight it has it in about every fourth in steady cruise, and in most of them after takeoff and after each change of RPM: it is written once a minute, and the microphone is on for 8 seconds at a time.
 
 ## What the testers read
 
@@ -63,8 +64,14 @@ AT THE AIRPLANE
 3. Do the runs in order: about 12 minutes with the engine running, on the ground only, with a second person.
 4. After shutdown: Recordings, Notes. Write down what your tach showed. Then "Share all".
 
+IN FLIGHT (only if you want to)
+1. Settings, Aircraft, Engine in flight: choose "List after landing" for the first flights. Nothing on the screen changes in flight, except that the orange dot of the microphone comes and goes.
+2. Keep Obelisk on the screen, put the device where it stays, and fly as always. It begins by itself after takeoff. On battery, set Auto-Lock to Never in the Settings app: when the screen goes dark, nothing listens. On a charger the screen stays on by itself.
+3. After landing, look at the list. If it noticed something and nothing was wrong, that is what we need to know: Recordings, the flight, Share.
+It compares the engine only with itself in the same flight. It misses many problems, and nothing noticed does not mean that the engine is fine.
+
 RECORDINGS
-Only these runs are recorded, with all voices in the cabin, so ask everyone on board first. The recordings stay on your device until you share or delete them. Share them the same day, and before the next update.
+On the ground only the test runs are recorded, with all voices in the cabin, so ask everyone on board first. The recordings stay on your device until you share or delete them. Share them the same day, and before the next update.
 ```
 
 ## The evening before
@@ -85,6 +92,17 @@ The page leads through it, with instructions before each run. About 12 minutes w
 
 One healthy airplane cannot say how well a fouled plug is found. Never foul a plug or take off a lead for a recording. Before the limits for roughness in `MagCheckAssist.swift` change, there have to be about 10 airplanes with three places each.
 
+## In the air
+
+Flying with it needs no plan and no second person. What the first flights are for:
+
+- **Does it notice something when nothing is wrong?** Every such flight is worth more than any other, so share it, with a note about what was going on: a new power setting, rain, an open vent, the device moved, somebody talking.
+- **Can the engine be heard at all?** After landing, the flight says how often the engine was compared with itself. "The engine was heard in only" so many "looks at the sound" on a healthy airplane means wrong engine details or a bad place for the device.
+- **What does it cost?** The battery per hour with "List after landing" and without, on two similar flights. Watch the map when the orange dot of the microphone appears: it must not stutter.
+- **What does the headset do?** With a Bluetooth or cable headset connected to the device, listen for clicks when the dot comes and goes.
+
+Choose "Warn me in flight" only after a few flights with the list, and never fly differently because of it: the gauges and the POH decide. Never cause a fault for a test.
+
 ## The recordings
 
 In the app under Recordings, with Share, also in a later Obelisk without the listener. With a cable, the Finder on a Mac shows them too: the device, Files, Obelisk, "Engine recordings". They are in no backup, so share them the same day. One folder for each recording:
@@ -95,4 +113,6 @@ In the app under Recordings, with Share, also in a later Obelisk without the lis
 
 `problems.txt` next to them lists the times when nothing could be recorded, with the reason. To play a recording through the listener on a Mac, see [`../Tools/engine_replay`](../Tools/engine_replay/README.md).
 
-They hold everything that was said in the cabin, with the tail number and the time. Do not put them into this repository: it is public.
+A flight has `log.jsonl`, with the numbers of each look at the sound, the altitude and the speed, but no sound and no position, and `notes.json` once the pilot noted something. It is there for as long as the pilot keeps it.
+
+The runs on the ground hold everything that was said in the cabin, and all of them the tail number and the time. Do not put them into this repository: it is public.

@@ -146,6 +146,7 @@ struct PlatesTabView: View {
                             }
                         }
                 }
+                .showsEngineBanner().environmentObject(model)
                 .tint(model.palette.accent)
             }
         }

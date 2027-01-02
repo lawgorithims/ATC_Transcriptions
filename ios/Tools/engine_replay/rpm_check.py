@@ -73,6 +73,8 @@ def steadiest(windows, most=12):
 
 def check(folder):
     print("==", folder.name)
+    if not (folder / "sound.wav").exists():
+        return print("  no sound in it\n")                            # a flight
     lines = [json.loads(line) for line in (folder / "log.jsonl").read_text().splitlines() if line.endswith("}")]
     with wave.open(str(folder / "sound.wav")) as f:
         rate = f.getframerate()
@@ -86,7 +88,9 @@ def check(folder):
             spectra[end] = spectrum(sound[end - n:end], rate)
         return spectra.get(end)
 
-    found = [v for v in visits(lines[1:])]
+    found = visits(lines[1:])
+    if not found:
+        return print("  no RPM in it\n")
     # A mag check has its reference on BOTH. A recording of the sound screen has it where RPM was steady.
     both = [w for name, windows in found if name == "BOTH" for w in windows if w.get("confidence", 0) >= 0.5]
     steady = steadiest(both or [w for _, windows in found for w in windows if w.get("confidence", 0) >= 0.5] or found[0][1])

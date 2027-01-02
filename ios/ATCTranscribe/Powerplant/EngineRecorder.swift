@@ -91,9 +91,9 @@ final class EngineRecorder {
         let header = EngineRecording.Header(app: EngineRecorder.app, device: EngineRecorder.device, kind: kind, callsign: a.callsign,
                                             type: a.type, powerplant: spec, rate: rate, microphone: microphone,
                                             about: run.map { ["run": $0, "aircraft": a.id.uuidString] } ?? [:])  // p10: alloc-ok once per recording
-        guard let folder = makeFolder(header),
+        guard let folder = EngineRecorder.makeFolder(header, in: directory),
               let wav = WavFile(path: folder.appendingPathComponent(EngineRecording.soundName).path, rate: rate),
-              let log = openLog(folder) else { giveUp("the files could not be made", a); return }
+              let log = EngineRecorder.openLog(folder) else { giveUp("the files could not be made", a); return }
         self.folder = folder
         self.wav = wav
         self.log = log
@@ -109,7 +109,7 @@ final class EngineRecorder {
     }
 
     /// "Obelisk 1.0.1 (123), 6eea501": the last part is the commit that it was built from.
-    private static let app: String = {
+    static let app: String = {
         func of(_ key: String) -> String? { Bundle.main.object(forInfoDictionaryKey: key) as? String }
         let version = "Obelisk \(of("CFBundleShortVersionString") ?? "?") (\(of("CFBundleVersion") ?? "?"))"  // p10: alloc-ok once per app
         let source = of("ObeliskSource") ?? ""
@@ -117,10 +117,10 @@ final class EngineRecorder {
     }()
 
     /// "iPad16,3 Version 26.1 (Build 23B85)"
-    private static let device: String = {
+    static let device: String = {
         var u = utsname()
         guard uname(&u) == 0 else { return "?" }
-        let model = withUnsafeBytes(of: &u.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        let model = withUnsafeBytes(of: &u.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }  // p10: alloc-ok once per app
         return "\(model) \(ProcessInfo.processInfo.operatingSystemVersionString)"  // p10: alloc-ok once per app
     }()
 
@@ -158,10 +158,10 @@ final class EngineRecorder {
 
     private func writeProblem(_ line: String) {
         let url = directory.appendingPathComponent(EngineRecording.problemsName)
-        guard makeDirectory() else { return }
+        guard EngineRecorder.makeDirectory(directory) else { return }
         if !FileManager.default.fileExists(atPath: url.path) { _ = FileManager.default.createFile(atPath: url.path, contents: nil) }
         guard let file = try? FileHandle(forWritingTo: url), let end = try? file.seekToEnd() else { return }
-        if end < EngineRecorder.maxProblemBytes { try? file.write(contentsOf: Data((line + "\n").utf8)) }
+        if end < EngineRecorder.maxProblemBytes { try? file.write(contentsOf: Data((line + "\n").utf8)) }  // p10: alloc-ok once per problem
         try? file.close()
         assert(!line.isEmpty)
     }
@@ -191,7 +191,7 @@ final class EngineRecorder {
     }
 
     /// The one for all recordings. They are in no backup: one can be hundreds of megabytes.
-    private func makeDirectory() -> Bool {
+    private static func makeDirectory(_ directory: URL) -> Bool {
         var all = directory, values = URLResourceValues()
         values.isExcludedFromBackup = true
         guard (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil else { return false }
@@ -200,13 +200,13 @@ final class EngineRecorder {
     }
 
     /// "2026-12-30 14.32.05 N12345 mag check"
-    private func makeFolder(_ h: EngineRecording.Header) -> URL? {
+    static func makeFolder(_ h: EngineRecording.Header, in directory: URL) -> URL? {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd HH.mm.ss"
         let who = (h.callsign.isEmpty ? h.type : h.callsign).filter { $0.isLetter || $0.isNumber || $0 == "-" }  // p10: alloc-ok once per recording
         let name = f.string(from: h.started) + (who.isEmpty ? "" : " ") + who + " " + h.kind.rawValue
-        guard makeDirectory() else { return nil }
+        guard makeDirectory(directory) else { return nil }
         for i in 1...EngineRecorder.maxTries {
             let folder = directory.appendingPathComponent(i == 1 ? name : name + " \(i)", isDirectory: true)  // p10: alloc-ok once per recording
             if (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)) != nil { return folder }
@@ -214,7 +214,7 @@ final class EngineRecorder {
         return nil
     }
 
-    private func openLog(_ folder: URL) -> FileHandle? {
+    static func openLog(_ folder: URL) -> FileHandle? {
         let url = folder.appendingPathComponent(EngineRecording.logName)
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else { return nil }
         return try? FileHandle(forWritingTo: url)
@@ -294,7 +294,7 @@ final class EngineRecorder {
         assert(!r.isMeasured || r.confidence.isFinite)
         quality.windows += 1
         if r.clipped { quality.tooLoud += 1 }
-        if r.isMeasured && r.confidence >= RoughnessMonitor.minConfidence { quality.heard += 1 }
+        if r.isMeasured && r.confidence >= EngineWindowState.minConfidence { quality.heard += 1 }
         note(.init(event: .window, rpm: tenths(r.rpm), confidence: r.confidence.isFinite ? (r.confidence * 100).rounded() / 100 : nil,
                    between: tenths(r.horDB), floor: tenths(r.floorDB), fire: tenths(r.fireDB), clipped: r.clipped, loud: isLoud ? true : nil))
     }

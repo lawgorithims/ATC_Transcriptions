@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The run-up mag check, measured by ear. The pilot sets run-up RPM and goes BOTH, one mag, BOTH, the other
 /// mag, BOTH: turns the switch, taps its button, and waits for the check mark (about 5 seconds). After the
-/// last BOTH the result shows itself: each mag's drop from the BOTH before it, against Lycoming's limits
+/// last BOTH the result shows itself: each mag's drop from the BOTH before it, to compare with the POH, with a warning over Lycoming's limits
 /// (SI 1132B: 175 RPM drop, 50 RPM difference), and how the mags sound. `MagCheckAssist` says what
 /// happens when the tap and the switch do not come in that order, and `MagCheckGuide` what the pilot is told.
 ///
@@ -28,20 +28,8 @@ struct MagCheckSheet: View {
                     VStack(spacing: 16) {
                         EngineGroundNote(onTheGround: listener.magSummary == nil ? "On the ground only. Do your normal mag check first, by tach and "
                             + "POH: they decide. This is a second opinion." : nil)
-                        if isTwin { twinNote(p) }
-                        if let s = listener.magSummary {
-                            Card(title: "Result") { result(s, p) }
-                            // Without a last BOTH the throttle is most often closed by now, and the tach shows that. The notes ask it later.
-                            if s.isConfirmed, let folder = listener.recorder?.withResult {
-                                EngineTachQuestion(folder: folder, both: MagCheckWords.engineRPM(s.lastReading.both, gearRatio))
-                            }
-                        } else {
-                            // The buttons come first and the words that change below them, so a button is never
-                            // somewhere else when the pilot reaches for it.
-                            Card(title: "Mag switch position") { positions(p) }
-                            Card(title: "Live") { live(p) }
-                        }
-                        startOver(p)
+                        // In the air no steps and no buttons: with the switch on a dead mag the engine stops.
+                        if !model.isMovingFast { check(p) }
                         soundLink
                         Text("Advisory only. Your tachometer and your POH limits decide. This listens for RPM drop"
                              + (MagCheckAssist.comparesSound(engine) ? " and uneven firing, and it can miss a fouled plug" : " only")
@@ -64,8 +52,7 @@ struct MagCheckSheet: View {
             }
             .background(p.bg)
             .safeAreaInset(edge: .bottom, spacing: 0) { EngineRecordingBar() }
-            // iOS plays no alert sound while the microphone is open.
-            .safeAreaInset(edge: .bottom, spacing: 0) { ConvectiveAlertStrip().dynamicTypeSize(...DynamicTypeSize.accessibility1) }
+            .safeAreaInset(edge: .bottom, spacing: 0) { PageWarnings() }
             .navigationTitle("Mag check")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -89,6 +76,23 @@ struct MagCheckSheet: View {
             listener.endMagCheck()
             model.isEngineScreenOpen = false
         }
+    }
+
+    @ViewBuilder private func check(_ p: Palette) -> some View {
+        if isTwin { twinNote(p) }
+        if let s = listener.magSummary {
+            Card(title: "Result") { result(s, p) }
+            // Without a last BOTH the throttle is most often closed by now, and the tach shows that. The notes ask it later.
+            if s.isConfirmed, let folder = listener.recorder?.withResult {
+                EngineTachQuestion(folder: folder, both: MagCheckWords.engineRPM(s.lastReading.both, gearRatio))
+            }
+        } else {
+            // The buttons come first and the words that change below them, so a button is never
+            // somewhere else when the pilot reaches for it.
+            Card(title: "Mag switch position") { positions(p) }
+            Card(title: "Live") { live(p) }
+        }
+        startOver(p)
     }
 
     private var engine: PowerplantSpec { aircraft.powerplant ?? PowerplantSpec() }
@@ -156,7 +160,7 @@ struct MagCheckSheet: View {
             if listener.latest?.clipped == true && g.canMoveDevice && MagCheckAssist.comparesSound(engine) {
                 Text(MagCheckWords.tooLoud).font(EngineType.reading).foregroundStyle(p.warn).fixedSize(horizontal: false, vertical: true)
             }
-            Text("If the engine quits or nearly quits on one mag, stop the check and go by your POH: that mag is bad, or the switch was on OFF.")
+            Text("If the engine quits or nearly quits on one mag, stop the check and go by your POH: that mag does not fire as it should, or the switch was on OFF.")
                 .font(EngineType.reading).foregroundStyle(p.text)
                 .fixedSize(horizontal: false, vertical: true)
             if g.position == nil {      // nobody reads this with the switch on one mag
@@ -236,7 +240,7 @@ struct MagCheckSheet: View {
                 Image(systemName: MagCheckWords.symbol(s))
                 Text(MagCheckWords.verdict(s)).font(EngineType.isLarge ? .title3.weight(.semibold) : .callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
             }
-            .foregroundStyle(color(MagCheckWords.tone(s), p))
+            .foregroundStyle(MagCheckWords.isWarning(s) ? p.warn : p.text)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("magcheck-verdict")
             if s.findings.isEmpty, MagCheckAssist.comparesSound(s.engine), listener.magComb?.isCompared == true {
@@ -272,14 +276,6 @@ struct MagCheckSheet: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("magcheck-result")
-    }
-
-    private func color(_ t: MagCheckWords.Tone, _ p: Palette) -> Color {
-        switch t {
-        case .good: return p.good
-        case .open: return p.text
-        case .bad: return p.warn
-        }
     }
 
     /// One averaged comb per switch position, with BOTH's level marked on each mag's between-firing tones. A
@@ -330,8 +326,9 @@ enum EngineType {
 /// iOS asks for the microphone only once. After a no, only the Settings app can allow it.
 struct MicrophoneSettingsButton: View {
     let id: String
+    static var isRefused: Bool { AVAudioApplication.shared.recordPermission == .denied }
     /// Asked each time the page makes this view. In the body it would be asked only once: nothing else here changes.
-    private let isRefused = AVAudioApplication.shared.recordPermission == .denied
+    private let isRefused = Self.isRefused
     @Environment(\.openURL) private var openURL
 
     init(id: String) { self.id = id }
@@ -344,8 +341,8 @@ struct MicrophoneSettingsButton: View {
     }
 }
 
-/// First on both engine screens. A rough engine in the air is when a pilot tries the mags, and there this is no help: a dead mag
-/// stops the engine, and nothing here was tried in flight.
+/// First on the mag check; the sound page has `EngineFlightCard` in its place. A rough engine in the air is when a pilot tries the mags,
+/// and there this is no help: a dead mag stops the engine, and nothing here was tried in flight.
 struct EngineGroundNote: View {
     @EnvironmentObject var model: AppModel
     /// What stands here on the ground, or nil. An iPad without GPS never knows that it is in the air.
@@ -358,22 +355,6 @@ struct EngineGroundNote: View {
                 .foregroundStyle(isAirborne ? p.bad : p.text)
                 .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("engine-ground-only")
-        }
-    }
-}
-
-extension EngineListener.Status {
-    /// One line a pilot can act on. `listening` is the caller's text for the normal case.
-    func pilotText(listening: String) -> String {
-        switch self {
-        case .off: return "Not listening."
-        case .listening: return listening
-        case .waiting: return Features.engineInFlightListening ? "Waiting. The microphone is off between listening windows."
-            : "The microphone is off."
-        case .paused(.lowPowerMode): return "Paused: Low Power Mode is on."
-        case .paused(.hot): return "Paused: the device is too hot. Put it in the shade."
-        case .paused(.lowBattery): return "Paused: battery below 20%. Charge the device."
-        case .unavailable(let why): return why
         }
     }
 }

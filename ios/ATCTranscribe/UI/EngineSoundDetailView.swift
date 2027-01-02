@@ -1,14 +1,11 @@
 import SwiftUI
 
-/// The engine-sound screen: what the listener hears, and why it says what it says. Three parts,
-/// top to bottom, from conclusion to raw evidence:
-///  1. **Verdict and evidence.** Each condition the detector needs, ticked or flagged, with numbers.
-///     "Not judging" is shown with its reason, and so is a microphone that is off, so silence is never
+/// The engine-sound screen: what the listener hears. Top to bottom:
+///  1. **This flight**, while it listens in flight: what it does now, and what it noticed (`EngineFlightCard`).
+///  2. **Engine.** Is it heard, and at what RPM. A microphone that is off is shown with its reason, so silence is never
 ///     mistaken for "engine fine".
-///  2. **Order comb.** Every half-order line, against this engine's own normal range once that has been
-///     learned (in flight, so only where `Features.engineInFlightListening` is on). A cylinder not doing
-///     its share shows as between-firing bars climbing.
-///  3. **Spectrum and waterfall.** The sound as heard, in Hz, with the engine's lines marked, and
+///  3. **Order comb.** Every half-order line. A cylinder not doing its share shows as between-firing bars climbing.
+///  4. **Spectrum and waterfall.** The sound as heard, in Hz, with the engine's lines marked, and
 ///     the last 30 seconds of it.
 ///
 /// The microphone listens continuously while this screen is open (`EngineListener.beginWatching`),
@@ -23,15 +20,15 @@ struct EngineSoundDetailContent: View {
         let f = listener.display
         ScrollView {
             VStack(spacing: 16) {
-                if !Features.engineInFlightListening { EngineGroundNote(onTheGround: nil) }
-                Card(title: Features.engineInFlightListening ? "Verdict" : "Engine") {
+                EngineFlightCard(status: listener.status)
+                Card(title: "Engine") {
                     EngineEvidenceView(listener: listener, frame: f, gearRatio: aircraft.powerplant?.gearRatio ?? 1, palette: p)
                 }
                 Card(title: "Engine orders") {
                     VStack(alignment: .leading, spacing: 8) {
                         OrderCombView(frame: f, palette: p, revision: listener.displayRevision)
                             .frame(height: EngineType.isLarge ? 260 : 190)
-                        OrderCombLegend(palette: p, hasBand: f.normalHighDB.isFinite)
+                        OrderCombLegend(palette: p)
                         Text(Self.combCaption(f))
                             .font(EngineType.small).foregroundStyle(p.textDim)
                             .fixedSize(horizontal: false, vertical: true)
@@ -56,8 +53,7 @@ struct EngineSoundDetailContent: View {
         .background(p.bg)
         .safeAreaInset(edge: .top, spacing: 0) { MagCheckStrip(engine: aircraft.powerplant ?? PowerplantSpec()) }
         .safeAreaInset(edge: .bottom, spacing: 0) { EngineRecordingBar() }
-        // iOS plays no alert sound while the microphone is open.
-        .safeAreaInset(edge: .bottom, spacing: 0) { ConvectiveAlertStrip().dynamicTypeSize(...DynamicTypeSize.accessibility1) }
+        .safeAreaInset(edge: .bottom, spacing: 0) { PageWarnings() }
         .navigationTitle("Engine sound · \(aircraft.callsign.isEmpty ? aircraft.type : aircraft.callsign)")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { listener.beginWatching(aircraft) }
@@ -66,19 +62,11 @@ struct EngineSoundDetailContent: View {
 
     static func combCaption(_ f: EngineDisplayFrame) -> String {
         guard f.hasLock else { return "Waiting for the engine's tones. The comb fills once the RPM is found." }
-        let base = "Gray bars are the firing and prop tones every engine makes. Colored bars sit between "
+        return "Gray bars are the firing and prop tones every engine makes. Colored bars sit between "
             + "them, where a healthy engine is quiet, each measured against the firing tones on either "
-            + "side so a cabin resonance does not tip the comparison."
-        guard f.normalHighDB.isFinite else {
-            guard Features.engineInFlightListening else {
-                return base + " A cylinder that does not fire lifts them, but so do wind and cabin noise: high bars do "
-                    + "not prove a fault, and low bars do not prove that the engine is healthy."
-            }
-            return base + " The normal strip appears once this engine's normal has been learned in flight "
-                + "near this RPM (\(f.baselineWindows) of \(PowerplantBaseline.minWindows) windows)."
-        }
-        return base + " The shaded strip is where their average normally sits at this RPM, and the solid "
-            + "line is where it is now. They turn amber when the average is well above normal."
+            + "side so a cabin resonance does not tip the comparison. The solid line is their average. "
+            + "A cylinder that does not fire lifts them, but so do wind and cabin noise: high bars do "
+            + "not prove a fault, and low bars do not prove that the engine is healthy."
     }
 }
 
@@ -143,7 +131,7 @@ struct OrderCombView: View {
             let plot = CGRect(x: 30, y: 4, width: size.width - 34, height: size.height - 22)
             grid(ctx, plot)
             guard frame.hasLock else { return }
-            band(ctx, plot)
+            averageLine(ctx, plot)
             floorLine(ctx, plot)
             let slot = plot.width / CGFloat(EngineDisplayFrame.slots)
             for i in 0..<EngineDisplayFrame.slots { bar(ctx, plot, slot, i) }
@@ -173,33 +161,19 @@ struct OrderCombView: View {
         }
     }
 
-    /// This engine's normal range for the between-firing AVERAGE, as one strip, and where that
-    /// average is now, as a solid line. The detector judges the average, so that is what is drawn
-    /// against the band; single bars scatter around it.
-    private func band(_ ctx: GraphicsContext, _ plot: CGRect) {
-        if frame.normalHighDB.isFinite {
-            let strip = CGRect(x: plot.minX, y: y(frame.normalHighDB, plot), width: plot.width,
-                               height: y(frame.normalLowDB, plot) - y(frame.normalHighDB, plot))
-            ctx.fill(Path(strip), with: .color(palette.textDim.opacity(0.18)))
-            ctx.stroke(Path(strip), with: .color(palette.textDim), style: StrokeStyle(lineWidth: 0.8, dash: [3, 2]))
-        }
-        guard frame.betweenLevelDB.isFinite else { return }
-        let yy = y(frame.betweenLevelDB, plot)
-        let c = Self.betweenColor(palette, flagged: flagged)
+    /// The average of the bars between firing. Single bars scatter around it.
+    private func averageLine(_ ctx: GraphicsContext, _ plot: CGRect) {
+        guard frame.horDB.isFinite else { return }
+        let yy = y(frame.horDB, plot)
         ctx.stroke(Path { $0.move(to: CGPoint(x: plot.minX, y: yy)); $0.addLine(to: CGPoint(x: plot.maxX, y: yy)) },
-                   with: .color(c), lineWidth: 1.5)
+                   with: .color(palette.accent), lineWidth: 1.5)
     }
-
-    /// The detector's own call on this window, not a per-bar comparison.
-    private var flagged: Bool { frame.zHOR.isFinite && frame.zHOR > RoughnessMonitor.zAlert }
 
     private func floorLine(_ ctx: GraphicsContext, _ plot: CGRect) {
         guard frame.floorDB.isFinite else { return }
-        let high = frame.floorNormalHighDB.isFinite && frame.floorDB > frame.floorNormalHighDB
         let yy = y(frame.floorDB, plot)
         ctx.stroke(Path { $0.move(to: CGPoint(x: plot.minX, y: yy)); $0.addLine(to: CGPoint(x: plot.maxX, y: yy)) },
-                   with: .color(high ? palette.warn : palette.textDim),
-                   style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                   with: .color(palette.textDim), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
     }
 
     private func bar(_ ctx: GraphicsContext, _ plot: CGRect, _ slot: CGFloat, _ i: Int) {
@@ -216,48 +190,27 @@ struct OrderCombView: View {
         switch kind {
         case .firing: return palette.textDim
         case .prop: return palette.textDim.opacity(0.6)
-        case .between: return Self.betweenColor(palette, flagged: flagged)
+        case .between: return palette.accent        // not green, which says that all is well
         }
-    }
-
-    /// Green says "normal", so only a build that has learned what normal is may use it.
-    static func betweenColor(_ p: Palette, flagged: Bool = false) -> Color {
-        flagged ? p.warn : (Features.engineInFlightListening ? p.good : p.accent)
     }
 
     private var accessibilitySummary: String {
         guard frame.hasLock else { return "Engine orders: waiting for the engine's tones." }
-        guard frame.horDeltaDB.isFinite else {
-            guard Features.engineInFlightListening else {
-                return String(format: "Engine orders: between-firing tones %+.0f dB against the firing tones.", frame.horDB)
-            }
-            return "Engine orders: normal range still being learned."
-        }
-        return String(format: "Engine orders: between-firing tones %+.0f dB from this engine's normal.", frame.horDeltaDB)
+        return String(format: "Engine orders: between-firing tones %+.0f dB against the firing tones.", frame.horDB)
     }
 }
 
 struct OrderCombLegend: View {
     let palette: Palette
-    let hasBand: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
                 swatch(palette.textDim, "Firing and prop")
-                swatch(OrderCombView.betweenColor(palette), "Between firing")
-                if hasBand { swatch(palette.warn, "Well above normal") }
+                swatch(palette.accent, "Between firing")
             }
             HStack(spacing: 12) {
-                line(OrderCombView.betweenColor(palette), dashed: false, "Between-firing average now")
-                if hasBand {
-                    HStack(spacing: 4) {
-                        Rectangle().fill(palette.textDim.opacity(0.18))
-                            .overlay(Rectangle().stroke(palette.textDim, style: StrokeStyle(lineWidth: 0.8, dash: [3, 2])))
-                            .frame(width: 14, height: 8)
-                        Text("Its normal range").font(.dsLabelS).foregroundStyle(palette.textDim)
-                    }
-                }
+                line(palette.accent, dashed: false, "Between-firing average")
                 line(palette.textDim, dashed: true, "Noise floor")
             }
         }
@@ -338,11 +291,9 @@ struct LiveSpectrumView: View {
             let hz = 0.5 * Double(i + 1) * e
             guard hz >= PowerplantDSP.fMin, hz <= PowerplantDSP.fMax else { continue }
             let kind = frame.kinds[i]
-            let hot = kind == .between && frame.zHOR.isFinite && frame.zHOR > RoughnessMonitor.zAlert
-            let c = kind == .between ? OrderCombView.betweenColor(palette, flagged: hot) : palette.textDim
             let xx = Self.x(hz, plot)
             ctx.stroke(Path { $0.move(to: CGPoint(x: xx, y: 0)); $0.addLine(to: CGPoint(x: xx, y: 8)) },
-                       with: .color(c), lineWidth: kind == .between ? 1.5 : 1)
+                       with: .color(kind == .between ? palette.accent : palette.textDim), lineWidth: kind == .between ? 1.5 : 1)
         }
     }
 }

@@ -80,6 +80,9 @@ struct ATCTranscribeApp: App {
                     // Features.engineListener. Not observed here: it publishes several times a second while
                     // it listens, and the whole app would be evaluated again each time.
                     EngineListener.shared.context = model
+                    #if DEBUG
+                    EngineFlightDemo.runIfAsked(model, EngineListener.shared.flight)
+                    #endif
                     EngineListener.shared.tick()
                     // Tag each battery sample with what the app is doing (transcription/map/GPS/Stratux).
                     battery.snapshotProvider = { [weak model] in model?.batterySnapshot ?? .placeholder }
